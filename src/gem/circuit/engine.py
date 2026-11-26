@@ -1,0 +1,71 @@
+"""Assemble the Design into a scikit-rf Circuit and solve it (spec §9)."""
+from __future__ import annotations
+
+from dataclasses import dataclass
+from pathlib import Path
+
+import skrf as rf
+from skrf.circuit import Circuit
+
+from ..design import Design
+from ..diagnostics import Diagnostic, error
+from ..elements import REGISTRY, ParamError
+from .models import Z_REF
+
+
+@dataclass
+class CircuitContext:
+    name: str           # network name (element reference)
+    base_dir: Path      # for relative file paths (Touchstone blocks)
+
+
+def frequency(design: Design) -> rf.Frequency:
+    sw = design.sweep
+    return rf.Frequency(sw.start, sw.stop, sw.points, unit="Hz")
+
+
+def simulate(design: Design, base_dir: Path | None = None) -> tuple[rf.Network | None, list[Diagnostic]]:
+    """Return the N-port network (port i = PORT Num i, reference Z of that PORT)."""
+    base_dir = Path(base_dir or (Path(design.source).parent if design.source else "."))
+    freq = frequency(design)
+    diags: list[Diagnostic] = []
+    nets: dict[str, list[tuple[rf.Network, int]]] = {n: [] for n in design.nets}
+    extra: list[list[tuple[rf.Network, int]]] = []
+
+    for e in design.elements:
+        cls = REGISTRY[e.type]
+        subst = design.substrates.get(e.subst) if e.subst else None
+        try:
+            ntw = cls.circuit(e.params, subst, freq, CircuitContext(e.ref, base_dir))
+        except (ParamError, NotImplementedError) as ex:
+            diags.append(error(e.ref, str(ex)))
+            continue
+        for k, pin in enumerate(cls.pins):
+            net = e.pins.get(pin)
+            if net is None:
+                extra.append([(ntw, k), (Circuit.Open(freq, name=f"open_{e.ref}_{pin}", z0=Z_REF), 0)])
+            else:
+                nets[net].append((ntw, k))
+    if diags:
+        return None, diags
+
+    port_nets = []
+    for p in sorted(design.ports, key=lambda p: p.number):
+        port = Circuit.Port(freq, name=f"P{p.number}", z0=p.z0)
+        nets[p.net].insert(0, (port, 0))
+        port_nets.append(p.net)
+
+    connections = [nets[n] for n in port_nets]
+    for name, cnx in nets.items():
+        if name in port_nets or not cnx:
+            continue
+        if design.nets[name].is_ground:
+            cnx = cnx + [(Circuit.Ground(freq, name=f"gnd_{name}", z0=Z_REF), 0)]
+        elif len(cnx) == 1:                         # pin on a label-only net: open
+            cnx = cnx + [(Circuit.Open(freq, name=f"open_{name}", z0=Z_REF), 0)]
+        connections.append(cnx)
+    connections += extra
+
+    net = Circuit(connections).network
+    net.name = design.name
+    return net, diags

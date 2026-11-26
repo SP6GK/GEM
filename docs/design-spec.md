@@ -342,6 +342,31 @@ Ftand=auto`. Absent symbol → all defaults.
   netlist is assembled with `skrf.Circuit` (ground nodes → `skrf.Circuit.Ground`,
   PORTs → `skrf.Circuit.Port` with Z).
 - Every element (physical and ideal) works in circuit mode.
+- Internally every element network is referenced to 50 Ω; the result ports
+  use each PORT's `Z`. Port order = PORT `Num`.
+
+### 9.1 Model sets
+**"ideal" (implemented, M3)** — first step, chosen to keep circuit and EM
+geometry identical while discontinuity models are added later:
+
+| Element | Model |
+|---|---|
+| MLIN, MCURVE | scikit-rf `MLine`: Hammerstad–Jensen Z0/εeff, Kirschning–Jansen dispersion, conductor + dielectric loss, frequency-invariant Er/TanD, no roughness. MCURVE = MLIN of length R·\|θ\| |
+| MBEND | MLIN along the corner centreline (pin-1 plane → corner → pin-2 plane; = W for 90°); mitre ignored |
+| MTEE, MCROSS | ideal node + MLIN arms from each reference plane to the junction centre (lengths from the §6.3 junction rectangle) |
+| MSTEP | ideal thru (step appears through the adjacent line impedances) |
+| MOPEN, MGAP | ideal open (no end-effect, no gap coupling) |
+| MVIA | Goldfarb–Pucel inductance to ground |
+| MCLIN | Kirschning–Jansen static even/odd Z0 and εeff (Hammerstad–Jensen εeff), **no dispersion yet**; conductor loss of an isolated line of width W for both modes, dielectric loss per mode |
+| TLIN, R, L, C, SnP | ideal line, ideal series lumped elements, interpolated Touchstone |
+
+Verified by tests: Hammerstad–Jensen vs scikit-rf; Kirschning–Jansen coupled
+lines vs an independent 2-D finite-difference field solver (Z within 2 %,
+εeff within 1 %); exact TEM coupled-line case; port ordering/impedances.
+
+**"hammerstad" (planned)** — discontinuity models of §6.2 (open-end ΔL, gap
+π-network, step, bend, T-junction, cross) and coupled-line dispersion.
+
 - **Future EM–circuit co-simulation** (not v1): an EM run may contain
   *internal ports* at lumped-component pads; the EM result becomes an N-port
   `SNP`-like block inside the circuit, and lumped/active models attach to it.
@@ -358,7 +383,7 @@ Ftand=auto`. Absent symbol → all defaults.
   mesh_xy.png          mesh overlay on layout (visual review)
   circuit.sNp
   em.sNp               + em/ run directories, em_log.txt (cells, timesteps, convergence)
-  plots/  s_db.png, s_phase.png, smith.png, circuit_vs_em.png
+  plots/  s_params.png (|S| dB + phase), smith.png; circuit and EM overlaid when both run
 ```
 
 ## 11. Validation (reference cases, all ≤ 3 GHz)

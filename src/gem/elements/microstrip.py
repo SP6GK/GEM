@@ -2,7 +2,7 @@
 
 Local frame: pin 1 at origin, signal travels into the element along +x,
 +y is to the left of travel. Pin headings point outward from the element.
-Circuit models are added in M3 (each type then moves to its own module).
+Circuit models: model set "ideal" (see gem.circuit.models).
 """
 from __future__ import annotations
 
@@ -11,6 +11,7 @@ from typing import Any
 
 from shapely.geometry import Polygon
 
+from ..circuit import models as cm
 from ..layout.geometry import LocalGeometry, PinFrame, Via, circle, rect
 from ..units import Kind
 from .base import FLIP, SUBST, W, Category, ElementType, Param, ParamError, register
@@ -40,6 +41,10 @@ class MLIN(_Physical):
         w, l = p["W"], p["L"]
         return LocalGeometry([rect(0, l, -w / 2, w / 2)],
                              {"1": PinFrame(0, 0, PI, w), "2": PinFrame(l, 0, 0.0, w)})
+
+    @classmethod
+    def circuit(cls, p, subst, freq, ctx):
+        return cm.mline(freq, p["W"], p["L"], subst, ctx.name)
 
 
 def bend_left(w: float, theta: float, miter: float) -> LocalGeometry:
@@ -96,6 +101,14 @@ class MBEND(_Physical):
         g = bend_left(p["W"], math.radians(abs(p["Angle"])), p["Miter"])
         return g if p["Angle"] > 0 else g.mirrored()
 
+    @classmethod
+    def circuit(cls, p, subst, freq, ctx):
+        # ideal: line along the corner centreline (pin 1 plane -> corner -> pin 2 plane); mitre ignored
+        th = math.radians(abs(p["Angle"]))
+        w = p["W"]
+        length = w / 2 * (math.sin(th) - math.tan(th / 2) * math.cos(th)) + w / 2 * math.tan(th / 2)
+        return cm.mline(freq, w, length, subst, ctx.name)
+
 
 @register
 class MCURVE(_Physical):
@@ -129,6 +142,10 @@ class MCURVE(_Physical):
                            "2": PinFrame(r * math.sin(th), r - r * math.cos(th), th, w)})
         return g if p["Angle"] > 0 else g.mirrored()
 
+    @classmethod
+    def circuit(cls, p, subst, freq, ctx):
+        return cm.mline(freq, p["W"], p["Radius"] * math.radians(abs(p["Angle"])), subst, ctx.name)
+
 
 @register
 class MSTEP(_Physical):
@@ -147,6 +164,10 @@ class MSTEP(_Physical):
     def geometry(cls, p):   # zero length: the two lines abut, centre-aligned
         return LocalGeometry([], {"1": PinFrame(0, 0, PI, p["W1"]), "2": PinFrame(0, 0, 0.0, p["W2"])})
 
+    @classmethod
+    def circuit(cls, p, subst, freq, ctx):
+        return cm.thru(freq, ctx.name)       # ideal: impedance step comes from the adjacent lines
+
 
 @register
 class MOPEN(_Physical):
@@ -161,6 +182,10 @@ class MOPEN(_Physical):
     def geometry(cls, p):   # no copper: the line simply ends here
         return LocalGeometry([], {"1": PinFrame(0, 0, PI, p["W"])})
 
+    @classmethod
+    def circuit(cls, p, subst, freq, ctx):
+        return cm.one_port(freq, None, ctx.name)      # ideal open, no end-effect
+
 
 @register
 class MGAP(_Physical):
@@ -174,6 +199,11 @@ class MGAP(_Physical):
     @classmethod
     def geometry(cls, p):   # no copper: pins are S apart
         return LocalGeometry([], {"1": PinFrame(0, 0, PI, p["W"]), "2": PinFrame(p["S"], 0, 0.0, p["W"])})
+
+    @classmethod
+    def circuit(cls, p, subst, freq, ctx):
+        return cm.rf.Network(frequency=freq, s=cm.np.tile(cm.np.eye(2), (len(freq), 1, 1)),
+                             z0=cm.Z_REF, name=ctx.name)      # ideal: two opens, no coupling
 
 
 @register
@@ -198,6 +228,12 @@ class MTEE(_Physical):
                            "3": PinFrame(w3 / 2, wm / 2, PI / 2, w3)})
         return _maybe_flip(g, p)
 
+    @classmethod
+    def circuit(cls, p, subst, freq, ctx):
+        w1, w2, w3 = p["W1"], p["W2"], p["W3"]
+        wm = max(w1, w2)
+        return cm.junction(freq, [(w1, w3 / 2), (w2, w3 / 2), (w3, wm / 2)], subst, ctx.name)
+
 
 @register
 class MCROSS(_Physical):
@@ -221,6 +257,12 @@ class MCROSS(_Physical):
                               "3": PinFrame(wx, 0, 0.0, p["W3"]),
                               "4": PinFrame(wx / 2, wy / 2, PI / 2, p["W4"])})
 
+    @classmethod
+    def circuit(cls, p, subst, freq, ctx):
+        wx, wy = max(p["W2"], p["W4"]), max(p["W1"], p["W3"])
+        return cm.junction(freq, [(p["W1"], wx / 2), (p["W2"], wy / 2), (p["W3"], wx / 2), (p["W4"], wy / 2)],
+                           subst, ctx.name)
+
 
 @register
 class MCLIN(_Physical):
@@ -240,6 +282,10 @@ class MCLIN(_Physical):
                           {"1": PinFrame(0, 0, PI, w), "2": PinFrame(l, 0, 0.0, w),
                            "3": PinFrame(l, yb, 0.0, w), "4": PinFrame(0, yb, PI, w)})
         return _maybe_flip(g, p)
+
+    @classmethod
+    def circuit(cls, p, subst, freq, ctx):
+        return cm.coupled_lines(freq, p["W"], p["S"], p["L"], subst, ctx.name)   # Flip is layout-only
 
 
 @register
@@ -269,3 +315,8 @@ class MVIA(_Physical):
         return LocalGeometry([circle(0, 0, p["Pad"] / 2)], {"1": PinFrame(0, 0, None, None)},
                              [Via(0, 0, p["D"], p["Pad"])])
 
+
+    @classmethod
+    def circuit(cls, p, subst, freq, ctx):
+        lv = cm.via_inductance(subst.h, p["D"])
+        return cm.one_port(freq, 2j * math.pi * freq.f * lv, ctx.name)

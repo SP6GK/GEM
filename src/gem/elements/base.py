@@ -102,6 +102,15 @@ class ElementType:
         """
         raise NotImplementedError(f"{cls.name} has no layout")
 
+    # ---- circuit model (M3) ----
+    @classmethod
+    def circuit(cls, params: dict[str, Any], subst, freq, ctx):
+        """skrf.Network with one port per pin, in pin order (spec §6.1, §9).
+
+        subst: Substrate or None; freq: skrf.Frequency; ctx: CircuitContext.
+        """
+        raise NotImplementedError(f"{cls.name} has no circuit model")
+
     # ---- connectivity helpers ----
     @classmethod
     def pin_width(cls, params: dict[str, Any], pin: str) -> float | None:

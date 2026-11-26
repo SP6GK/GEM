@@ -112,6 +112,42 @@ def cmd_layout(args) -> int:
     return 0
 
 
+def cmd_sim(args) -> int:
+    import warnings
+    path = Path(args.input)
+    design, diags = _load_checked(path)
+    errors = [d for d in diags if d.level == "error"]
+    if errors:
+        print("\n".join(str(d) for d in errors))
+        print("gem: fix the errors above before simulating")
+        return 1
+    for d in diags:
+        if d.level == "warning" and not d.message.startswith("EM:"):
+            print(d)
+    out = output_dir(path, design)
+    results = {}
+    if args.em or args.both:
+        print("gem: EM simulation is not implemented yet (milestone M4)")
+        if args.em:
+            return 2
+    from .circuit.engine import simulate
+    from .results import plot, write_touchstone
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")          # scikit-rf deprecation chatter
+        net, sdiags = simulate(design, path.parent)
+    for d in sdiags:
+        print(d)
+    if net is None:
+        return 1
+    ts = write_touchstone(net, out / "circuit")
+    print(f"circuit: {net.nports}-port, {len(net.f)} points, "
+          f"{net.f[0] / 1e6:g}-{net.f[-1] / 1e6:g} MHz -> {ts}")
+    results["circuit"] = net
+    for f in plot(results, out / "plots", f"{design.name} (circuit)", show=not args.no_show):
+        print(f"wrote {f}")
+    return 0
+
+
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(prog="gem", description="KiCad RF schematic → circuit / openEMS simulation")
     sub = ap.add_subparsers(dest="cmd", required=True)
@@ -122,6 +158,14 @@ def main(argv: list[str] | None = None) -> int:
     lay.add_argument("input")
     lay.add_argument("--no-show", action="store_true", help="do not open a window (PNG/SVG still written)")
     lay.set_defaults(func=cmd_layout)
+    sm = sub.add_parser("sim", help="simulate (circuit by default)")
+    sm.add_argument("input")
+    mode = sm.add_mutually_exclusive_group()
+    mode.add_argument("--circuit", action="store_true", help="circuit simulation (default)")
+    mode.add_argument("--em", action="store_true", help="openEMS simulation (M4)")
+    mode.add_argument("--both", action="store_true", help="circuit and EM, overlaid")
+    sm.add_argument("--no-show", action="store_true", help="do not open plot windows")
+    sm.set_defaults(func=cmd_sim)
     args = ap.parse_args(argv)
     try:
         return args.func(args)

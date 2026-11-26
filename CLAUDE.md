@@ -38,6 +38,8 @@ tell the user.
 - Tests: `.venv/bin/python -m pytest -q`
 - Check a schematic: `.venv/bin/gem check <file.kicad_sch>`
 - Layout (headless): `.venv/bin/gem layout --no-show <file.kicad_sch>` → `<name>.gem/layout.png`
+- Circuit sim (headless): `.venv/bin/gem sim --no-show <file.kicad_sch>` → `circuit.sNp`, `plots/`
+- Never stash or overwrite the user's edits in `examples/`; read committed versions with `git show HEAD:<path>`.
 - Regenerate symbol library: `.venv/bin/python tools/kicad_symbols.py`
 - Regenerate examples: `.venv/bin/python tools/gen_examples.py` (overwrites in place)
 - Render a schematic for visual review: `kicad-cli sch export pdf` then
