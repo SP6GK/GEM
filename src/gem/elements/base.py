@@ -1,0 +1,116 @@
+"""Element type interface and registry (spec §6.1).
+
+M1 defines parameters, pins and pin widths. Geometry (M2) and circuit
+models (M3) are added as methods on the same classes.
+"""
+from __future__ import annotations
+
+from dataclasses import dataclass
+from enum import Enum
+from typing import Any, ClassVar
+
+from ..units import Kind, UnitError, to_si
+
+
+class Category(str, Enum):
+    PHYSICAL = "physical"   # has geometry, usable in circuit and EM
+    IDEAL = "ideal"         # circuit-only ideal element (TLIN)
+    LUMPED = "lumped"       # circuit-only lumped / S-parameter block (v1)
+    PORT = "port"
+    CONTROL = "control"     # MSUB, SP, EMSETUP: no pins, configure the run
+
+
+@dataclass(frozen=True)
+class Param:
+    name: str
+    kind: Kind
+    required: bool = False
+    default: Any = None
+    min: float | None = None
+    max: float | None = None
+    exclusive_min: bool = False
+    choices: tuple[str, ...] | None = None
+    doc: str = ""
+
+
+class ParamError(ValueError):
+    """A problem with one element's parameters. Message is user-facing."""
+
+
+class ElementType:
+    """Base class; subclasses are registered by name via @register."""
+    name: ClassVar[str]
+    category: ClassVar[Category]
+    pins: ClassVar[tuple[str, ...]] = ()
+    params: ClassVar[tuple[Param, ...]] = ()
+    ref_prefix: ClassVar[str] = "X"
+    description: ClassVar[str] = ""
+    example_value: ClassVar[str] = ""
+
+    # ---- parameters ----
+    @classmethod
+    def param(cls, name: str) -> Param | None:
+        for p in cls.params:
+            if p.name.lower() == name.lower():
+                return p
+        return None
+
+    @classmethod
+    def resolve_params(cls, raw: dict[str, str]) -> dict[str, Any]:
+        """Convert raw text values to SI, apply defaults, validate ranges."""
+        out: dict[str, Any] = {}
+        for key, text in raw.items():
+            p = cls.param(key)
+            if p is None:
+                known = ", ".join(q.name for q in cls.params) or "none"
+                raise ParamError(f"unknown parameter '{key}' (valid: {known})")
+            try:
+                val = to_si(text, p.kind)
+            except UnitError as e:
+                raise ParamError(f"{p.name}: {e}") from None
+            out[p.name] = val
+        for p in cls.params:
+            if p.name not in out:
+                if p.required:
+                    raise ParamError(f"missing required parameter '{p.name}'")
+                if p.default is not None:
+                    out[p.name] = p.default
+        for p in cls.params:
+            v = out.get(p.name)
+            if v is None:
+                continue
+            if p.choices is not None and str(v).lower() not in [c.lower() for c in p.choices]:
+                raise ParamError(f"{p.name}='{v}' must be one of {', '.join(p.choices)}")
+            if p.min is not None and (v <= p.min if p.exclusive_min else v < p.min):
+                raise ParamError(f"{p.name}={v:g} is below the minimum {p.min:g} (SI)")
+            if p.max is not None and v > p.max:
+                raise ParamError(f"{p.name}={v:g} is above the maximum {p.max:g} (SI)")
+        cls.validate(out)
+        return out
+
+    @classmethod
+    def validate(cls, params: dict[str, Any]) -> None:
+        """Cross-parameter checks; override where needed."""
+
+    # ---- connectivity helpers ----
+    @classmethod
+    def pin_width(cls, params: dict[str, Any], pin: str) -> float | None:
+        """Strip width at a pin, or None if any width is acceptable."""
+        return params.get("W")
+
+
+REGISTRY: dict[str, type[ElementType]] = {}
+
+
+def register(cls: type[ElementType]) -> type[ElementType]:
+    REGISTRY[cls.name] = cls
+    return cls
+
+
+# Shared parameter definitions
+def W(name: str = "W", doc: str = "strip width") -> Param:
+    return Param(name, Kind.LENGTH, required=True, min=0, exclusive_min=True, doc=doc)
+
+
+SUBST = Param("Subst", Kind.STRING, doc="substrate reference (MSUB ref); default: the only MSUB")
+FLIP = Param("Flip", Kind.INT, default=0, min=0, max=1, doc="mirror about local x-axis")

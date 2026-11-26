@@ -34,6 +34,14 @@ tell the user.
   (port box spans the feed line, `MeasPlaneShift`, `FeedShift`).
 - Headless runs: `MPLBACKEND=Agg`, never launch AppCSXCAD.
 
+## Commands
+- Tests: `.venv/bin/python -m pytest -q`
+- Check a schematic: `.venv/bin/gem check <file.kicad_sch>`
+- Regenerate symbol library: `.venv/bin/python tools/kicad_symbols.py`
+- Regenerate examples: `.venv/bin/python tools/gen_examples.py` (overwrites in place)
+- Render a schematic for visual review: `kicad-cli sch export pdf` then
+  `pdftoppm -png` (SVG→PNG via ImageMagick garbles KiCad text).
+
 ## Testing
 - `pytest`. Every element: parameter parsing, geometry pins, circuit model vs a
   published/qucsator value.

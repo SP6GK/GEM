@@ -3,3 +3,6 @@ __pycache__/
 *.egg-info/
 *.gem/
 .pytest_cache/
+*.kicad_prl
+*-backups/
+fp-info-cache

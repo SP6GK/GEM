@@ -1,0 +1,273 @@
+"""Generate the reference-case KiCad schematics V1..V6 (spec §11) in examples/.
+
+Run:  .venv/bin/python tools/gen_examples.py
+Dimensions are FR4 (Er=4.4, H=1.6 mm) starting points from closed-form
+microstrip formulas; they are refined during validation (M5).
+"""
+from __future__ import annotations
+
+import json
+import math
+import uuid
+from pathlib import Path
+
+from kicad_symbols import FMT_VERSION, defs, pin_offsets, q, symbol_sexpr
+
+ROOT = Path(__file__).resolve().parents[1]
+LIB = "gem_rf"
+F = "(effects (font (size 1.27 1.27)))"
+F_LEFT = "(effects (font (size 1.27 1.27)) (justify left))"
+F_HIDE = "(effects (font (size 1.27 1.27)) hide)"
+FV = "(effects (font (size 1.0 1.0)))"
+CHAR_W = 0.9          # mm per character of a size-1.0 KiCad stroke-font field (measured ~0.86)
+GRID = 2.54
+
+
+def snap_up(v: float) -> float:
+    return math.ceil(v / GRID - 1e-9) * GRID
+
+FR4 = "Er=4.4, H=1.6mm, T=35um, TanD=0.02, Cond=5.8e7"
+SWEEP = "Start=10MHz, Stop=3GHz, Step=10MHz"
+W50, W35 = "3.02mm", "5.19mm"
+
+
+class Sch:
+    def __init__(self, name: str, title: str, paper: str = "A4"):
+        self.name, self.title, self.paper = name, title, paper
+        self.owner: dict[tuple, tuple[float, float]] = {}   # pin point -> (value width, half length)
+        self.root_uuid = self._uuid("root")
+        self.items: list[str] = []
+        self.used: set[str] = set()
+        self.texts: list[tuple[str, float, float]] = []
+
+    def _uuid(self, key: str) -> str:
+        return str(uuid.uuid5(uuid.NAMESPACE_URL, f"gem/{self.name}/{key}"))
+
+    @staticmethod
+    def _xform(p, rot, mirror):
+        x, y = p[0], -p[1]                      # library (y up) -> sheet (y down)
+        if mirror == "x":
+            y = -y
+        elif mirror == "y":
+            x = -x
+        a = math.radians(rot)
+        c, s = round(math.cos(a)), round(math.sin(a))
+        return (x * c + y * s, -x * s + y * c)
+
+    def place(self, sym, ref, value, *, at=None, pin=None, to=None, rot=0, mirror=None):
+        """Place a symbol by origin (at) or so that `pin` lands on point `to`."""
+        offs = {k: self._xform(v, rot, mirror) for k, v in pin_offsets(sym).items()}
+        if at is None:
+            ox, oy = offs[pin]
+            at = (to[0] - ox, to[1] - oy)
+        X, Y = round(at[0], 3), round(at[1], 3)
+        self.used.add(sym)
+        _, _, rpos, vpos = defs()[sym]
+        if rot in (90, 270):
+            # field angle is stored relative to the symbol: 90 keeps the text horizontal
+            # Field angles are relative to the symbol; 90 keeps text horizontal. The
+            # justification is mirrored too, so it differs between 90 and 270 deg.
+            j = "right" if rot == 90 else "left"
+            rf = f"(at {X + 5.08} {Y - 1.27} 90) (effects (font (size 1.27 1.27)) (justify {j}))"
+            vf = f"(at {X + 5.08} {Y + 1.27} 90) (effects (font (size 1.0 1.0)) (justify {j}))"
+        else:
+            rf = f"(at {X + rpos[0]} {Y - rpos[1]} 0) {F}"
+            vf = f"(at {X + vpos[0]} {Y - vpos[1]} 0) {FV}"
+        mir = f" (mirror {mirror})" if mirror else ""
+        pins = " ".join(f"(pin {q(n)} (uuid {q(self._uuid(ref + '/' + n))}))" for n in offs)
+        self.items.append(
+            f"  (symbol (lib_id {q(LIB + ':' + sym)}) (at {X} {Y} {rot}){mir} (unit 1)"
+            f" (exclude_from_sim yes) (in_bom no) (on_board no) (dnp no)\n"
+            f"    (uuid {q(self._uuid(ref))})\n"
+            f"    (property \"Reference\" {q(ref)} {rf})\n"
+            f"    (property \"Value\" {q(value)} {vf})\n"
+            f"    (property \"Footprint\" \"\" (at {X} {Y} 0) {F_HIDE})\n"
+            f"    (property \"Datasheet\" \"\" (at {X} {Y} 0) {F_HIDE})\n"
+            f"    {pins}\n"
+            f"    (instances (project {q(self.name)} (path {q('/' + self.root_uuid)} (reference {q(ref)}) (unit 1))))\n"
+            f"  )\n")
+        pts = {k: (round(X + v[0], 3), round(Y + v[1], 3)) for k, v in offs.items()}
+        half = max((abs(v[0]) for v in offs.values()), default=0.0) if rot in (0, 180) else 0.0
+        width = len(value) * CHAR_W if rot in (0, 180) else 0.0
+        for pt in pts.values():
+            self.owner[pt] = (width, half)
+        return pts
+
+    def wire(self, a, b):
+        if a == b:
+            return
+        segs = [(a, b)] if (a[0] == b[0] or a[1] == b[1]) else [(a, (b[0], a[1])), ((b[0], a[1]), b)]
+        for s, e in segs:
+            key = f"w{len(self.items)}"
+            self.items.append(f"  (wire (pts (xy {s[0]} {s[1]}) (xy {e[0]} {e[1]})) "
+                              f"(stroke (width 0) (type default)) (uuid {q(self._uuid(key))}))\n")
+
+    def attach(self, frm, sym, ref, value, *, pin="1", d=(1, 0), gap=None, rot=0, mirror=None, dy=0.0,
+               extra=0.0):
+        """Place `sym` so its `pin` sits `gap` away from point `frm` in direction d; wire them.
+
+        For horizontal attachment without an explicit gap, the gap is chosen so
+        the value texts of both symbols do not overlap. dy offsets the new
+        symbol vertically (L-shaped wire)."""
+        if gap is None:
+            gap = 5.08
+            if d[1] == 0 and rot in (0, 180):
+                w_prev, h_prev = self.owner.get(frm, (0.0, 0.0))
+                h_new = max((abs(v[0]) for v in pin_offsets(sym).values()), default=0.0)
+                w_new = len(value) * CHAR_W
+                gap = max(gap, snap_up((w_prev + w_new) / 2 + 2.54 - h_prev - h_new)) + extra
+        to = (round(frm[0] + d[0] * gap, 3), round(frm[1] + d[1] * gap + dy, 3))
+        pins = self.place(sym, ref, value, pin=pin, to=to, rot=rot, mirror=mirror)
+        self.wire(frm, to)
+        return pins
+
+    def text(self, s, x, y):
+        self.texts.append((s, x, y))
+
+    def header(self, title_lines):
+        self.place("MSUB", "SUB1", FR4, at=(48.26, 38.1))
+        self.place("SP", "SIM1", SWEEP, at=(124.46, 38.1))
+        for i, line in enumerate(title_lines):
+            self.text(line, 25.4, 17.78 + 3.81 * i)
+
+    def write(self, folder: Path):
+        folder.mkdir(parents=True, exist_ok=True)
+        libsyms = "".join(symbol_sexpr(n, LIB + ":") for n in sorted(self.used))
+        texts = "".join(
+            f"  (text {q(s)} (exclude_from_sim no) (at {x} {y} 0) {F_LEFT} (uuid {q(self._uuid('t' + s))}))\n"
+            for s, x, y in self.texts)
+        sch = (f"(kicad_sch (version {FMT_VERSION}) (generator \"gem_examples\") (generator_version \"1.0\")\n"
+               f"  (uuid {q(self.root_uuid)})\n  (paper {q(self.paper)})\n"
+               f"  (title_block (title {q(self.title)}))\n"
+               f"  (lib_symbols\n{libsyms}  )\n{''.join(self.items)}{texts}"
+               f"  (sheet_instances (path \"/\" (page \"1\")))\n)\n")
+        (folder / f"{self.name}.kicad_sch").write_text(sch)
+        (folder / f"{self.name}.kicad_pro").write_text(json.dumps(
+            {"meta": {"filename": f"{self.name}.kicad_pro", "version": 1}}, indent=2) + "\n")
+        (folder / "sym-lib-table").write_text(
+            '(sym_lib_table\n  (version 7)\n  (lib (name "gem_rf")(type "KiCad")'
+            '(uri "${KIPRJMOD}/../../kicad/gem_rf.kicad_sym")(options "")(descr "GEM RF elements"))\n)\n')
+
+
+Y = 101.6        # main signal row
+X0 = 30.48       # port 1 pin
+
+
+def through(s: Sch, l_in: str, l_out: str, w=W50):
+    """P1 - TL1 - <middle> - TL2 - P2 helper: returns (tl1 pins, function to finish)."""
+    p1 = s.place("PORT", "P1", "Num=1, Z=50Ohm", pin="1", to=(X0, Y))
+    tl1 = s.attach(p1["1"], "MLIN", "TL1", f"W={w}, L={l_in}")
+
+    def finish(frm, ref="TL2"):
+        tl2 = s.attach(frm, "MLIN", ref, f"W={w}, L={l_out}")
+        s.attach(tl2["2"], "PORT", "P2", "Num=2, Z=50Ohm", mirror="y")
+    return tl1, finish
+
+
+def v1():
+    s = Sch("V1_mlin50", "V1: 50 Ohm microstrip line on FR4")
+    s.header(["V1 - 50 Ohm MLIN, 50 mm, FR4 1.6 mm.",
+              "Check: Z0 and eps_eff from EM within 2 % of Hammerstad-Jensen."])
+    p1 = s.place("PORT", "P1", "Num=1, Z=50Ohm", pin="1", to=(X0, Y))
+    tl = s.attach(p1["1"], "MLIN", "TL1", f"W={W50}, L=50mm")
+    s.attach(tl["2"], "PORT", "P2", "Num=2, Z=50Ohm", mirror="y")
+    return s
+
+
+def v2():
+    s = Sch("V2_open_stub", "V2: quarter-wave open stub notch at 1 GHz")
+    s.header(["V2 - lambda/4 open stub on MTEE, notch at 1 GHz (stub shortened for open-end and junction).",
+              "Check: notch frequency circuit vs EM within 2 %."])
+    tl1, finish = through(s, "30mm", "30mm")
+    te = s.attach(tl1["2"], "MTEE", "TE1", f"W1={W50}, W2={W50}, W3={W50}")
+    stub = s.attach(te["3"], "MLIN", "TL3", f"W={W50}, L=39.5mm", d=(0, -1), rot=90)
+    s.attach(stub["2"], "MOPEN", "OP1", f"W={W50}", d=(0, -1), rot=90)
+    finish(te["2"])
+    return s
+
+
+def v3(miter: float, tag: str):
+    kind = "square" if miter == 0 else f"mitred (M={miter})"
+    s = Sch(f"V3{tag}_bend_{'square' if miter == 0 else 'mitred'}", f"V3{tag}: 90 deg {kind} bend")
+    s.header([f"V3{tag} - 90 deg {kind} MBEND between two 25 mm 50 Ohm lines.",
+              "Check: mitred bend has lower |S11| than square bend across the band."])
+    p1 = s.place("PORT", "P1", "Num=1, Z=50Ohm", pin="1", to=(X0, Y + 25.4))
+    tl1 = s.attach(p1["1"], "MLIN", "TL1", f"W={W50}, L=25mm")
+    bn = s.attach(tl1["2"], "MBEND", "BN1", f"W={W50}, Angle=90, Miter={miter}")
+    tl2 = s.attach(bn["2"], "MLIN", "TL2", f"W={W50}, L=25mm", d=(0, -1), rot=90)
+    s.attach(tl2["2"], "PORT", "P2", "Num=2, Z=50Ohm", d=(0, -1), rot=270)
+    return s
+
+
+def v4():
+    s = Sch("V4_coupled_bpf", "V4: 3rd-order edge-coupled bandpass filter, 2 GHz", paper="A3")
+    s.header(["V4 - edge-coupled BPF, 4 MCLIN sections, centre ~2 GHz (starting-point dimensions).",
+              "Check: centre frequency within 2 %, passband |S21| within 0.5 dB, circuit vs EM."])
+    sections = [("CL1", "0.2mm"), ("CL2", "1.0mm"), ("CL3", "1.0mm"), ("CL4", "0.2mm")]
+    wc, lc = "2.6mm", "21mm"
+    p1 = s.place("PORT", "P1", "Num=1, Z=50Ohm", pin="1", to=(X0, Y - 25.4))
+    tl1 = s.attach(p1["1"], "MLIN", "TL1", f"W={W50}, L=20mm")
+    st = s.attach(tl1["2"], "MSTEP", "ST1", f"W1={W50}, W2={wc}")
+    frm, n_open = st["2"], 0
+    for ref, gap in sections:
+        cl = s.attach(frm, "MCLIN", ref, f"W={wc}, S={gap}, L={lc}", dy=0 if ref == "CL1" else 12.7,
+                      extra=12.7 if ref == "CL1" else 0.0)
+        n_open += 1
+        s.attach(cl["2"], "MOPEN", f"OP{n_open}", f"W={wc}", gap=2.54)
+        n_open += 1
+        s.attach(cl["4"], "MOPEN", f"OP{n_open}", f"W={wc}", d=(-1, 0), gap=2.54, mirror="y")
+        frm = cl["3"]
+    st2 = s.attach(frm, "MSTEP", "ST2", f"W1={wc}, W2={W50}", dy=12.7)
+    tl2 = s.attach(st2["2"], "MLIN", "TL2", f"W={W50}, L=20mm")
+    s.attach(tl2["2"], "PORT", "P2", "Num=2, Z=50Ohm", mirror="y")
+    return s
+
+
+def v5():
+    s = Sch("V5_branchline", "V5: branch-line coupler, 1.5 GHz")
+    s.header(["V5 - branch-line 90 deg hybrid at 1.5 GHz. Series arms 35.4 Ohm, shunt arms 50 Ohm.",
+              "Arm lengths = lambda/4 centre-to-centre minus junction size (starting point).",
+              "Check: loop closes in layout; |S21|,|S31| within 0.5 dB of -3 dB at 1.5 GHz."])
+    xt, yt, yb = 50.8, 76.2, 127.0
+    feed = f"W={W50}, L=20mm"
+    # top row: P1 - TL1 - TE1 - TL5 (35 Ohm) - TE2 - TL2 - P2 ; branches point down (Flip=1)
+    p1 = s.place("PORT", "P1", "Num=1, Z=50Ohm", pin="1", to=(xt - 20.32, yt))
+    tl1 = s.attach(p1["1"], "MLIN", "TL1", feed)
+    te1 = s.attach(tl1["2"], "MTEE", "TE1", f"W1={W50}, W2={W35}, W3={W50}, Flip=1", mirror="x")
+    tl5 = s.attach(te1["2"], "MLIN", "TL5", f"W={W35}, L=23.7mm")
+    te2 = s.attach(tl5["2"], "MTEE", "TE2", f"W1={W35}, W2={W50}, W3={W50}, Flip=1", mirror="x")
+    tl2 = s.attach(te2["2"], "MLIN", "TL2", feed)
+    s.attach(tl2["2"], "PORT", "P2", "Num=2, Z=50Ohm", mirror="y")
+    # bottom row: P4 - TL4 - TE4 - TL6 (35 Ohm) - TE3 - TL3 - P3 ; branches point up (Flip=0)
+    p4 = s.place("PORT", "P4", "Num=4, Z=50Ohm", pin="1", to=(xt - 20.32, yb))
+    tl4 = s.attach(p4["1"], "MLIN", "TL4", feed)
+    te4 = s.attach(tl4["2"], "MTEE", "TE4", f"W1={W50}, W2={W35}, W3={W50}, Flip=0")
+    tl6 = s.attach(te4["2"], "MLIN", "TL6", f"W={W35}, L=23.7mm")
+    te3 = s.attach(tl6["2"], "MTEE", "TE3", f"W1={W35}, W2={W50}, W3={W50}, Flip=0")
+    tl3 = s.attach(te3["2"], "MLIN", "TL3", feed)
+    s.attach(tl3["2"], "PORT", "P3", "Num=3, Z=50Ohm", mirror="y")
+    # shunt arms (50 Ohm): drawn vertically between the rows
+    for ref, top, bot in (("TL7", te1, te4), ("TL8", te2, te3)):
+        mid_y = (top["3"][1] + bot["3"][1]) / 2
+        arm = s.place("MLIN", ref, f"W={W50}, L=22.3mm", at=(top["3"][0], round(mid_y / 2.54) * 2.54), rot=90)
+        s.wire(top["3"], arm["2"])
+        s.wire(arm["1"], bot["3"])
+    return s
+
+
+def v6():
+    s = Sch("V6_shorted_stub", "V6: quarter-wave shorted stub, 1 GHz")
+    s.header(["V6 - lambda/4 stub shorted by MVIA on MTEE: passes 1 GHz, rejects DC and 2 GHz.",
+              "Check: resonance within 3 % circuit vs EM."])
+    tl1, finish = through(s, "30mm", "30mm")
+    te = s.attach(tl1["2"], "MTEE", "TE1", f"W1={W50}, W2={W50}, W3={W50}")
+    stub = s.attach(te["3"], "MLIN", "TL3", f"W={W50}, L=39.5mm", d=(0, -1), rot=90)
+    s.attach(stub["2"], "MVIA", "VIA1", "D=0.8mm, Pad=1.6mm", d=(0, -1), rot=180)
+    finish(te["2"])
+    return s
+
+
+if __name__ == "__main__":
+    for sch in (v1(), v2(), v3(0, "a"), v3(0.57, "b"), v4(), v5(), v6()):
+        sch.write(ROOT / "examples" / sch.name)
+        print("wrote", sch.name)

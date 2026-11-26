@@ -1,0 +1,115 @@
+"""Front-end-independent Design model (spec §5). All values SI."""
+from __future__ import annotations
+
+import json
+from dataclasses import asdict, dataclass, field
+from pathlib import Path
+from typing import Any
+
+SCHEMA_VERSION = 1
+
+
+@dataclass
+class Substrate:
+    name: str
+    er: float
+    h: float
+    t: float
+    tand: float
+    cond: float
+
+
+@dataclass
+class Element:
+    ref: str
+    type: str
+    params: dict[str, Any]
+    pins: dict[str, str | None]      # pin number -> net name (None = unconnected)
+    subst: str | None = None
+
+
+@dataclass
+class Net:
+    name: str
+    nodes: list[tuple[str, str]]     # (ref, pin)
+    is_ground: bool = False
+
+
+@dataclass
+class Port:
+    number: int
+    ref: str
+    z0: float
+    net: str | None
+
+
+@dataclass
+class Sweep:
+    start: float = 10e6
+    stop: float = 3e9
+    points: int = 300
+
+    def freqs(self):
+        import numpy as np
+        return np.linspace(self.start, self.stop, self.points)
+
+
+@dataclass
+class EMSetup:
+    mesh_res: float = 20.0
+    margin: float | None = None      # None -> 10*H
+    air_top: float | None = None     # None -> 15*H
+    boundary: str = "MUR"
+    end_crit_db: float = -40.0
+    max_timesteps: int = 1_000_000
+    metal_model: str = "sheet"
+    losses: bool = True
+    excite: str = "all"
+    f_tand: float | None = None      # None -> sweep centre
+
+
+@dataclass
+class Design:
+    name: str
+    substrates: dict[str, Substrate] = field(default_factory=dict)
+    elements: list[Element] = field(default_factory=list)
+    nets: dict[str, Net] = field(default_factory=dict)
+    ports: list[Port] = field(default_factory=list)
+    sweep: Sweep = field(default_factory=Sweep)
+    em_setup: EMSetup = field(default_factory=EMSetup)
+    source: str = ""
+
+    def element(self, ref: str) -> Element:
+        for e in self.elements:
+            if e.ref == ref:
+                return e
+        raise KeyError(ref)
+
+    # ---- JSON round-trip ----
+    def to_dict(self) -> dict[str, Any]:
+        d = asdict(self)
+        d["schema_version"] = SCHEMA_VERSION
+        return d
+
+    def save_json(self, path: Path) -> None:
+        path.write_text(json.dumps(self.to_dict(), indent=2, ensure_ascii=False))
+
+    @classmethod
+    def from_dict(cls, d: dict[str, Any]) -> "Design":
+        if d.get("schema_version") != SCHEMA_VERSION:
+            raise ValueError(f"unsupported design schema version {d.get('schema_version')}")
+        return cls(
+            name=d["name"],
+            substrates={k: Substrate(**v) for k, v in d["substrates"].items()},
+            elements=[Element(**e) for e in d["elements"]],
+            nets={k: Net(name=v["name"], nodes=[tuple(n) for n in v["nodes"]],
+                         is_ground=v["is_ground"]) for k, v in d["nets"].items()},
+            ports=[Port(**p) for p in d["ports"]],
+            sweep=Sweep(**d["sweep"]),
+            em_setup=EMSetup(**d["em_setup"]),
+            source=d.get("source", ""),
+        )
+
+    @classmethod
+    def load_json(cls, path: Path) -> "Design":
+        return cls.from_dict(json.loads(Path(path).read_text()))
