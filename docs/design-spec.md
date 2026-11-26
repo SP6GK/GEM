@@ -1,0 +1,404 @@
+# GEM — Design Specification
+
+Status: **draft v0.2** (2026-11-26) — reviewed; M0 in progress.
+Working name **GEM** (package/CLI `gem`). Licence: **GPLv3**.
+
+## 1. Goal
+
+An external command-line tool that takes a **KiCad schematic** of a planar RF
+circuit (microstrip first, coplanar later) and:
+
+1. parses it into a front-end-independent **Design model**,
+2. runs a **circuit simulation** (closed-form models, seconds),
+3. generates the physical **layout** from the netlist,
+4. builds a **mesh** and an **openEMS** FDTD simulation of that layout,
+5. writes Touchstone results and **plots** circuit vs. EM.
+
+Default frequency range: **DC … 3 GHz**. All defaults, tolerances and reference
+cases in this document are chosen for that range.
+
+### Non-goals (v1)
+- Own schematic editor (KiCad is the front end).
+- Nonlinear / harmonic-balance simulation, active device models.
+- Lumped components *inside* an EM run (planned: EM–circuit co-simulation, §9).
+- Multilayer stackups, stripline, CPW (planned, §12).
+
+## 2. Decisions taken
+
+| # | Decision | Choice |
+|---|----------|--------|
+| D1 | Front end | KiCad schematic (`.kicad_sch`), tool runs externally |
+| D2 | Parameter entry | Symbol **Value** field string, e.g. `W=3.05mm, L=20mm` |
+| D3 | Layout direction | Explicit: start at Port 1 heading +x; only bends/tees change direction. Schematic drawing geometry is ignored |
+| D4 | Naming | ADS convention: `TLIN` = ideal line (circuit only), `MLIN`/`MBEND`/… = physical microstrip |
+| D5 | Substrate | `MSUB` pin-less symbol on the schematic |
+| D6 | EM default fidelity | Lossy, zero-thickness conducting sheet metal, lossy dielectric |
+| D7 | Language | Python ≥ 3.10, own venv |
+| D8 | Circuit engine | Native Python models on top of **scikit-rf** (no external simulator needed) |
+| D9 | EM engine | **openEMS** via its Python bindings (CSXCAD + openEMS) |
+| D10 | PORT | Dedicated symbol defining an RF port of the structure. Its schematic location **is the calibration / reference plane**. No automatic feed lines: the user draws the feed (e.g. an MLIN after the PORT) |
+| D11 | Default frequency unit | **MHz** for bare numbers |
+| D12 | Layout preview | Layout is always shown for validation before an EM run starts (§7.1) |
+| D13 | Board / losses | Laterally infinite substrate and ground; no surface-roughness model (v1) |
+| D14 | Sweeps | Linear only; log sweeps not planned |
+| D15 | Licence | GPLv3 (compatible with openEMS) |
+
+## 3. Architecture
+
+```
+.kicad_sch ──kicad-cli──► netlist XML ──► [import] ──► Design model (JSON-serialisable)
+                                                           │
+                         ┌─────────────────────────────────┼──────────────────────┐
+                         ▼                                 ▼                      ▼
+                  [circuit engine]                     [placer]               (future
+                  skrf networks per element            Layout (polygons,       front ends:
+                  → skrf.Circuit → S-matrix            pin frames)              Qucs-S, GUI)
+                         │                                 │
+                         │                       ┌─────────┴─────────┐
+                         │                       ▼                   ▼
+                         │                 [exporters]          [EM builder]
+                         │                 SVG/PNG, GDS,        mesher → CSXCAD →
+                         │                 KiCad footprint      openEMS run → S-matrix
+                         ▼                                           ▼
+                    circuit.sNp ─────────► [results / plots] ◄──── em.sNp
+```
+
+Principles:
+- **Units are converted once, at import.** Everything inside the model is SI
+  (m, Hz, Ω, rad internally; degrees only in user-facing text).
+- **The Design model is the contract.** Importers produce it; circuit, layout
+  and EM consume it. It round-trips to JSON (`design.gem.json`) so it can be
+  inspected, hand-edited, and used as input without KiCad.
+- **One element = one module** (§6.1) containing its parameter schema, pins,
+  geometry and circuit model. Adding an element never touches the engines.
+
+## 4. KiCad front end
+
+### 4.1 Symbol library
+Shipped as `kicad/gem_rf.kicad_sym`. The element type is the symbol name in
+that library (`gem_rf:MLIN` → `MLIN`). An optional field `GemType` overrides it
+(for user-copied/renamed symbols). Pin **numbers** are what matters; pin
+positions on the symbol drawing are cosmetic but should mimic the layout
+(e.g. MCLIN pins drawn in the same corners as §6.3).
+
+Standard KiCad symbols also recognised: `Device:R`, `Device:L`, `Device:C`
+(value in KiCad/SPICE notation, e.g. `4k7`, `10n`, `2.2p`) and `power:GND`.
+
+### 4.2 Reading the schematic
+Primary path: `kicad-cli sch export netlist --format kicadxml` (handles
+hierarchy, labels, power nets). The importer reads components (ref, value,
+lib/part, fields) and nets (ref + pin number per node).
+Fallback: direct S-expression parse of `.kicad_sch` for anything the netlist
+omits. **Verified in M0 (KiCad 10.0.8):** pin-less symbols (MSUB) appear in the
+netlist with value and `libsource lib/part`. Notes for the importer: net names
+carry a sheet prefix (`/IN`); unconnected pins get their own net named
+`unconnected-(REF-PadN)`; reference prefixes must not start with `#` (KiCad
+drops those from the netlist).
+
+### 4.3 Value-string grammar
+```
+value     := assign ( sep assign )*
+sep       := "," | ";" | whitespace+
+assign    := KEY ws* "=" ws* ( quantity | word )
+quantity  := NUMBER ws* [ UNIT ]          e.g. 3.05mm | 3.05 mm | 1e-3 | 1.5GHz | 50Ohm
+word      := identifier / filename        e.g. Subst=SUB1, File=amp.s2p, Dir=L
+```
+- Keys are case-insensitive; canonical spellings are those in §6.
+- Recognised units (case-insensitive): length `m mm um µm nm mil in`;
+  frequency `Hz kHz MHz GHz`; resistance `Ohm Ω kOhm`; angle `deg`;
+  conductivity `S/m`. Plain SI prefixes (`p n u m k M G`) are allowed on base
+  units, case-sensitive (`M`=mega, `m`=milli).
+- **A bare number takes the parameter's default unit**: lengths **mm**,
+  frequency **MHz**, resistance **Ω**, angle **deg**. (So `F=1500` = 1.5 GHz;
+  `F=1500Hz` must be written explicitly.)
+- Unknown key, missing required key, duplicate key, or unit of the wrong kind
+  → error naming the reference designator, e.g. `TL3: unknown parameter 'Wd'`.
+- Separate KiCad fields with the same key as a parameter are allowed (useful for
+  long values); a key defined both in Value and a field with different values
+  is an error.
+
+### 4.4 Invocation
+```
+gem check  design.kicad_sch          # parse + validate, print netlist summary
+gem layout design.kicad_sch          # layout → preview window + SVG/PNG/GDS (+ KiCad footprint later)
+gem sim    design.kicad_sch --circuit | --em | --both   (default --circuit)
+gem plot   a.s2p [b.s2p ...]         # overlay plots
+```
+Common flags: `--yes` (skip the EM confirmation prompt), `--no-show` (headless:
+write PNGs, open no windows — used by tests and agents), `--fast` (EM smoke
+mode, §8.3).
+Any command also accepts a `design.gem.json`. CLI flags override EMSETUP/SP
+values. Outputs go to `<schematic-name>.gem/` next to the schematic (§10).
+
+## 5. Design model
+
+Python dataclasses (no heavy frameworks), all values SI.
+
+```
+Design
+ ├─ substrates: {name: Substrate}
+ ├─ elements:   [Element]
+ ├─ nets:       {name: Net}
+ ├─ ports:      [Port]            # sorted by number
+ ├─ sweep:      Sweep             # from SP symbol
+ └─ em_setup:   EMSetup           # from EMSETUP symbol (all fields have defaults)
+
+Substrate(name, er, h, t, tand, cond, rough)
+Element(ref, type, params: dict[str, float|str], pins: dict[pin_no, net_name], subst: str|None)
+Net(name, nodes: [(ref, pin_no)], is_ground: bool)
+Port(number, z0, net)
+Sweep(start, stop, points)        # linear; log later
+EMSetup(mesh_res, margin, air_top, boundary, end_crit_db, max_timesteps,
+        metal_model, losses, excite, feed_length, f_tand)
+```
+
+Derived:
+- `Layout(placed: [PlacedElement], polygons_by_layer, vias, port_frames, bbox)`
+- `PlacedElement(ref, transform(x, y, angle, mirror), polygons, pin_frames)`
+- `PinFrame(position (x,y), heading_out (rad), width)`
+- Results are `skrf.Network` objects, saved as Touchstone.
+
+Ground: a net is ground if it is driven by a `power:GND` symbol or named
+`GND`/`0`. In microstrip, ground = the substrate's bottom plane.
+
+## 6. Element catalogue (v1)
+
+### 6.1 Element module interface
+Each element type is one Python module registering:
+- `params`: name, kind (length/freq/…), required/default, valid range
+- `pins`: pin numbers and role
+- `geometry(params, subst) → (polygons, pin_frames)` in the **local frame**
+- `circuit(params, subst, freqs) → skrf.Network` (N-port, port order = pin order)
+- `em_supported: bool`
+
+**Local frame:** pin 1 at origin, signal travelling **into** the element along
+**+x**, +y to the **left** of travel. `Flip=1` mirrors the element about its
+local x-axis (swaps left/right) — the only handedness control.
+
+### 6.2 Table
+
+| Type | Pins | Parameters (required **bold**, default) | Layout | Circuit model (source to be confirmed per element) |
+|---|---|---|---|---|
+| `MSUB` | – | **Er**, **H**, T=35um, TanD=0, Cond=5.8e7 S/m | – | – |
+| `SP` | – | Start=10MHz, Stop=3GHz, Step=10MHz *or* Points | – | – |
+| `EMSETUP` | – | see §8.6 | – | – |
+| `PORT` | 1 | **Num**, Z=50Ohm | reference plane marker (§6.4) | reference port, ground-referenced |
+| `MLIN` | 1,2 | **W**, **L**, Subst | rectangle | skrf `MLine`: Hammerstad–Jensen + Kirschning–Jansen dispersion, conductor/dielectric loss |
+| `MBEND` | 1,2 | **W**, Angle=90 (signed, +left, 0<\|A\|≤90), Miter=0 (0…1) | corner kite, optional miter | Kirschning–Jansen–Koster (square) / Douville–James (mitered) |
+| `MCURVE` | 1,2 | **W**, **Angle**, **Radius** (centreline) | arc | MLIN of length R·\|θ\| (approximation, documented) |
+| `MSTEP` | 1,2 | **W1**, **W2** | none (lines abut, centre-aligned) | Kirschning–Jansen–Koster step |
+| `MOPEN` | 1 | **W** | none | Kirschning open-end ΔL |
+| `MGAP` | 1,2 | **W**, **S** | none (pins S apart) | Hammerstad/Kirschning gap π-model |
+| `MTEE` | 1,2,3 | **W1**, **W2**, **W3**, Flip=0 | junction rectangle | Hammerstad T-junction |
+| `MCROSS` | 1..4 | **W1**..**W4** | junction rectangle | Gupta/Wheeler cross |
+| `MCLIN` | 1..4 | **W**, **S**, **L**, Flip=0 | two rectangles | Kirschning–Jansen coupled microstrip (even/odd) |
+| `MVIA` | 1 | **D** (drill), Pad=2·D | pad + PEC cylinder to ground | Goldfarb–Pucel L + R |
+| `TLIN` | 1,2 | **Z**, **E** (deg), **F** | **not allowed in layout/EM** | ideal line |
+| `R`/`L`/`C` | 1,2 | KiCad value | **not allowed in EM (v1)** | ideal lumped |
+| `SNP` (S1P…S4P) | 1..N (+gnd) | **File** | **not allowed in EM (v1)** | Touchstone, interpolated |
+
+Model formulas follow the Qucs Technical Documentation and the cited papers;
+each model module cites its source and has a unit test against published or
+qucsator values.
+
+### 6.3 Pin geometry (local frame)
+- **MLIN**: pin1 (0,0) out −x; pin2 (L,0) out +x.
+- **MBEND** (angle θ): reference planes are perpendicular to each arm through
+  the inner corner. For θ=+90°: square x∈[0,W], y∈[−W/2,W/2]; pin2 at
+  (W/2, W/2) out +y. Miter M removes the fraction M of the outer-corner→
+  inner-corner diagonal, measured from the outer corner (Douville–James
+  optimum ≈ 0.52+0.65·e^(−1.35·W/H)).
+- **MTEE**: main line 1→2 along x, junction x∈[0,W3], y∈[−Wm/2, Wm/2] with
+  Wm=max(W1,W2); pin3 at (W3/2, Wm/2) out +y (left). Flip puts it right.
+- **MCROSS**: pins counter-clockwise: 1 west (0,0), 2 south, 3 east, 4 north;
+  junction width max(W2,W4) along x, max(W1,W3) along y.
+- **MCLIN**: line A on y=0: pin1 (0,0), pin2 (L,0); line B on y=−(W+S):
+  pin3 (L,·), pin4 (0,·). Flip puts line B on +y.
+- **MVIA**: pin1 at pad centre; heading is free (accepts any incoming line).
+
+### 6.4 PORT semantics
+`PORT` is not a circuit element but the definition of an **RF port of the
+structure** — the point where S-parameters are referenced (calibration /
+load plane), like a port in ADS/AWR.
+- One pin; its ground reference is implicit (substrate ground plane). Its net
+  must contain exactly **one** other pin, belonging to a physical element
+  (or any element in circuit-only mode).
+- `Num` must be unique and contiguous 1…N; it sets the S-matrix index.
+  `Z` is the reference impedance for that port.
+- **The PORT location is the reference plane.** GEM never adds or de-embeds
+  feed lines on its own. Whatever the user draws between the PORT and the
+  structure (typically an MLIN) is part of the simulated network, in both
+  circuit and EM mode — so circuit and EM results are directly comparable.
+- EM requirement: the element attached to a PORT must be a straight `MLIN`
+  at least `L_port_min` long (default **max(5·H, 5·W)**; checked by `gem
+  check`), because openEMS needs a uniform line section for the port's
+  excitation and voltage/current probes (§8.4).
+- Layout direction starts from PORT 1 (§7 step 3).
+
+## 7. Layout generation (placer)
+
+1. Build the graph: elements are nodes; a net joins pins.
+2. Connectivity rules for EM-physical elements:
+   - A net may join **exactly two** physical pins, or one physical pin + one
+     PORT. More than two → error *"use MTEE/MCROSS"*.
+   - Width mismatch across a net (> 1 µm) → warning *"insert MSTEP"*; circuit
+     sim proceeds.
+   - An unconnected physical pin is an open end without end-effect → warning
+     *"add MOPEN"*.
+3. Place Port 1's element so the port pin sits at (0,0) and the element's
+   pin 1 heading is +x. Breadth-first: for each placed pin, place the
+   neighbouring element by the rigid transform that puts its pin at the same
+   point with opposite heading.
+4. **Loop closure**: reaching an already-placed element must match position
+   within **1 µm** and heading within **0.01°**; otherwise error with the
+   mismatch vector (typical cause: branch-line/rat-race arm lengths).
+5. Disconnected physical sub-networks → error (v1).
+6. Merge polygons (shapely union) per layer: `top_metal`, `via_pads`, `vias`.
+7. Exports: SVG/PNG (with refdes labels and pin markers — used for visual
+   review), GDS (gdstk, optional), KiCad footprint `.kicad_mod` (M6).
+
+### 7.1 Layout preview (validation step)
+Before any EM run, GEM shows the generated layout in a matplotlib window and
+saves it as `layout.png`:
+- copper polygons to scale (mm axes, equal aspect), vias, element outlines with
+  reference designators;
+- PORT reference planes drawn as arrows labelled `P1…PN` with Z;
+- overall dimensions (bbox) and the substrate name/parameters in the title;
+- warnings from the placer listed under the plot (width mismatch, open pins).
+
+`gem sim --em` then asks `Run EM simulation? [Y/n]` (skip with `--yes`). A
+second optional view (`--show-mesh`) overlays the generated mesh lines and
+prints cell count / estimated run time. `gem layout` shows the same preview
+without simulating. With `--no-show` nothing is displayed; the PNGs are still
+written.
+
+## 8. EM simulation (openEMS)
+
+### 8.1 Geometry
+- Drawing unit **1 mm** (`CSX` unit 1e-3).
+- Ground plane: PEC at z=0 covering the full simulation domain (bottom
+  boundary = PEC).
+- Substrate: box z∈[0,H] covering the full lateral domain (approximates a large
+  board).
+- Metal: `ConductingSheet` (conductivity = Cond, thickness = T) at z=H
+  (D6). Option `Metal=thick`: metal box z∈[H, H+T] with conductivity.
+- Dielectric loss: `kappa = 2π·f_tand·ε0·Er·TanD` with `f_tand` = SP centre
+  frequency (exact at that frequency only — documented limitation).
+- Vias: PEC cylinder z∈[0,H], pad polygon on top metal.
+- Rectilinear mesh ⇒ diagonal/curved edges (mitres, MCURVE) are staircased.
+
+### 8.2 Domain & boundaries
+- Lateral margin around the layout bbox: `Margin` default **10·H**.
+- Air above: `AirTop` default **15·H**.
+- Boundaries: bottom PEC; others **MUR** (default) or **PML_8** (option).
+- Each PORT sits on the domain boundary face its outward heading points to;
+  the margin does not apply on that side. Ports facing the same direction must
+  share the same coordinate on that axis, otherwise error *"P3 is not on the
+  domain boundary — lengthen its feed line"*.
+
+### 8.3 Mesh (auto-mesher)
+- λ_min = c / (f_stop·√Er). Max cell **λ_min / MeshRes**, MeshRes default
+  **20** (FR4 at 3 GHz → ≈2.4 mm).
+- Metal edges: thirds rule — lines at −⅓·d inside and +⅔·d outside the edge,
+  d = `edge_res` (default min(W/4, H/4)).
+- Substrate thickness: ≥ **4** cells over H (and fine cells near z=H).
+- Neighbouring cells grow by ≤ **1.5×** (`SmoothMeshLines`).
+- Collect fixed lines from all polygon edges, pin planes, port planes and via
+  extents, then smooth; report cell count and estimated timestep before
+  running.
+- A **smoke mode** (`--fast`: MeshRes=10, coarse edges, end crit −20 dB) for
+  tests and quick looks.
+
+### 8.4 Ports
+- Per D10/§6.4, no feed lines are added. The openEMS `AddMSLPort` box
+  overlays the first `L_port_min` of the user's MLIN attached to the PORT,
+  starting at the PORT location (domain boundary).
+- Voltage/current probes sit inside that uniform section; the result is
+  shifted back to the **PORT location** using the port's measured β (uniform
+  line, so the shift is exact up to mesh error). Reported S-parameters are
+  therefore referenced exactly where the PORT symbol is.
+- Reference impedance = PORT Z (default 50 Ω); S-parameters are renormalised
+  from the measured line impedance to Z.
+
+### 8.5 Excitation & run
+- Gaussian pulse covering 0…f_stop: `f0 = fc = f_stop/2`.
+- End criterion −40 dB energy decay (default), max timesteps cap with a
+  **non-convergence warning** in results.
+- `Excite=all` (default): one run per port → full S-matrix. `Excite=1`: only
+  the first column (faster for 2-ports when reciprocal/symmetric).
+- Runs in `<name>.gem/em/port_<n>/`; uses all CPU cores.
+
+### 8.6 EMSETUP parameters
+`MeshRes=20, Margin=10·H, AirTop=15·H, Boundary=MUR|PML8, EndCrit=-40dB,
+MaxTS=1e6, Metal=sheet|thick, Losses=1|0, Excite=all|<n,...>,
+Ftand=auto`. Absent symbol → all defaults.
+
+## 9. Circuit simulation
+
+- Each element returns an `skrf.Network` on the SP frequency grid; the
+  netlist is assembled with `skrf.Circuit` (ground nodes → `skrf.Circuit.Ground`,
+  PORTs → `skrf.Circuit.Port` with Z).
+- Every element (physical and ideal) works in circuit mode.
+- **Future EM–circuit co-simulation** (not v1): an EM run may contain
+  *internal ports* at lumped-component pads; the EM result becomes an N-port
+  `SNP`-like block inside the circuit, and lumped/active models attach to it.
+  The Design model already allows this (an EM region = subset of elements).
+
+## 10. Outputs
+
+```
+<name>.gem/
+  design.gem.json      resolved Design model
+  check.txt            netlist summary + warnings
+  layout.svg / .png    preview (§7.1): refdes, pin markers, port planes
+  layout.gds           (optional)
+  mesh_xy.png          mesh overlay on layout (visual review)
+  circuit.sNp
+  em.sNp               + em/ run directories, em_log.txt (cells, timesteps, convergence)
+  plots/  s_db.png, s_phase.png, smith.png, circuit_vs_em.png
+```
+
+## 11. Validation (reference cases, all ≤ 3 GHz)
+
+Substrate for all unless noted: FR4, Er=4.4, H=1.6 mm, T=35 µm, TanD=0.02.
+Example KiCad projects live in `examples/`.
+
+| ID | Structure | Pass criterion |
+|---|---|---|
+| V1 | 50 Ω MLIN (W≈3.05 mm, L=50 mm) | EM Z0 within 2 % of Hammerstad; εeff within 2 % |
+| V2 | λ/4 open stub via MTEE, f0=1 GHz | Notch frequency circuit vs EM within 2 % |
+| V3 | Square vs mitred 90° MBEND in a line | EM \|S11\| of mitred < square across band |
+| V4 | 3-section MCLIN edge-coupled BPF, ~2 GHz | Centre freq within 2 %, passband \|S21\| within 0.5 dB, circuit vs EM |
+| V5 | Branch-line coupler 1.5 GHz (MTEE ×4, MBEND) | Loop closes; coupling within 0.5 dB at f0 |
+| V6 | MLIN shorted by MVIA (λ/4 at 1 GHz) | Resonance within 3 % circuit vs EM |
+
+Circuit models are additionally unit-tested against published values /
+qucsator where available.
+
+## 12. Roadmap
+
+| M | Content | Exit criterion |
+|---|---|---|
+| M0 | venv, openEMS build with Python bindings, verify kicad-cli netlist contents | openEMS Python MSL example runs; netlist shows MSUB/SP |
+| M1 | Symbol library, value parser, netlist importer, Design model, `gem check` | `examples/V1..V6` import with correct params & nets |
+| M2 | Element geometry + placer + SVG/PNG/GDS | V1–V6 layouts visually approved by the user |
+| M3 | Circuit engine + element models | V1–V6 circuit S-params plotted; model unit tests pass |
+| M4 | Mesher + openEMS builder + MSL ports + runner | V1 passes |
+| M5 | Validation suite V2–V6, overlay plots | All pass or deviations explained |
+| M6 | KiCad footprint export | Generated footprint imports into pcbnew |
+| later | CPW/CPWG (+via fence), EM–circuit co-sim with lumped parts, multilayer, sweeps/optimisation, PySide6 GUI, nonlinear (Xyce/qucsator) | — |
+
+M3 and M4 can run in parallel after M2.
+
+## 13. Engineering questions
+
+Resolved (2026-11-26): no surface roughness (D13); infinite board (D13);
+PORT = reference plane, user draws feed lines (D10); no log sweeps (D14);
+GPLv3 (D15); pin conventions §6.3 accepted.
+
+Open (defaults in place, revisit when relevant):
+1. Should MTEE/MCROSS junctions in EM include the junction rectangle as drawn,
+   or extend arms to the ADS reference-plane convention for better circuit/EM
+   agreement? (revisit in M5 with V2/V5 results)
+2. Is `L_port_min = max(5·H, 5·W)` comfortable, or too restrictive for compact
+   layouts? (revisit in M4)

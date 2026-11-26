@@ -1,0 +1,43 @@
+# GEM — agent instructions
+
+External Python tool: KiCad RF schematic → Design model → circuit sim (scikit-rf)
+and layout → mesh → openEMS → Touchstone → plots.
+**`docs/design-spec.md` is the source of truth.** Read the relevant section before
+changing behaviour; if code must deviate, update the spec in the same change and
+tell the user.
+
+## Working mode
+- The user supervises direction and owns RF/physics judgement. Ask them
+  engineering questions (model choice, tolerances, conventions); decide software
+  structure yourself.
+- Work milestone by milestone (spec §12). Finish a milestone's exit criterion
+  before starting the next; report results with evidence (test output, plots).
+- Never claim EM or model accuracy without a comparison against a reference
+  case (spec §11). Report deviations honestly.
+
+## Conventions
+- Python ≥ 3.10, project venv at `.venv/`. Never use system site-packages.
+- Units: SI everywhere inside the code. Conversion only in the value parser /
+  importer and in user-facing output (mm, GHz, dB, degrees).
+- One element type = one module in `src/gem/elements/` implementing the
+  interface in spec §6.1. Engines must not special-case element types.
+- Local element frame: pin 1 at origin, travel +x, +y = left (spec §6.1).
+- Errors name the reference designator and the offending parameter.
+- Dataclasses, type hints, no heavy frameworks.
+
+## Environment (set up in M0, 2026-11-26)
+- KiCad 10.0.8, `kicad-cli` on PATH.
+- openEMS built from source: source `~/opt/src/openEMS-Project`, install
+  `~/opt/openEMS` (binaries + AppCSXCAD). Python bindings `CSXCAD`/`openEMS`
+  are installed **in `.venv`** — always run with `.venv/bin/python`.
+- Reference for MSL ports: `~/opt/src/openEMS-Project/openEMS/python/Tutorials/MSL_NotchFilter.py`
+  (port box spans the feed line, `MeasPlaneShift`, `FeedShift`).
+- Headless runs: `MPLBACKEND=Agg`, never launch AppCSXCAD.
+
+## Testing
+- `pytest`. Every element: parameter parsing, geometry pins, circuit model vs a
+  published/qucsator value.
+- EM tests use smoke mode (`--fast`) so they finish in seconds; full-accuracy
+  runs are for validation (V1–V6), not CI.
+- For geometry or mesh changes, render the PNG and look at it before
+  reporting done.
