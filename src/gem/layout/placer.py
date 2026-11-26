@@ -1,0 +1,170 @@
+"""Netlist -> layout placement (spec §7).
+
+Starting at PORT 1 (reference plane at the origin, signal travelling +x),
+elements are placed breadth-first: a neighbour is rotated/translated so its
+pin sits on the already placed pin with opposite heading. Reaching an
+already placed element must close within POS_TOL / ANG_TOL.
+"""
+from __future__ import annotations
+
+import math
+from collections import deque
+from dataclasses import dataclass, field
+
+from shapely import set_precision, unary_union
+from shapely.geometry.base import BaseGeometry
+
+from ..design import Design, Substrate
+from ..diagnostics import Diagnostic, error, warning
+from ..elements import REGISTRY, Category, ParamError
+from .geometry import LocalGeometry, PinFrame, Via, angle_diff, wrap
+
+POS_TOL = 1e-6                    # m   (1 µm)
+ANG_TOL = math.radians(0.01)      # rad (0.01°)
+GRID = 1e-9                       # m, precision grid for the copper union
+
+
+@dataclass
+class PlacedElement:
+    ref: str
+    type: str
+    x: float
+    y: float
+    angle: float                  # rad
+    geom: LocalGeometry           # in board coordinates
+
+
+@dataclass
+class PortFrame:
+    number: int
+    ref: str
+    z0: float
+    frame: PinFrame               # heading points away from the structure
+
+
+@dataclass
+class Layout:
+    name: str
+    substrate: Substrate
+    elements: list[PlacedElement] = field(default_factory=list)
+    ports: list[PortFrame] = field(default_factory=list)
+    copper: BaseGeometry | None = None
+    vias: list[Via] = field(default_factory=list)
+
+    @property
+    def bbox(self) -> tuple[float, float, float, float]:
+        xs, ys = [], []
+        if self.copper is not None and not self.copper.is_empty:
+            x0, y0, x1, y1 = self.copper.bounds
+            xs += [x0, x1]
+            ys += [y0, y1]
+        for p in self.ports:
+            xs.append(p.frame.x)
+            ys.append(p.frame.y)
+        return min(xs), min(ys), max(xs), max(ys)
+
+
+def place(design: Design) -> tuple[Layout | None, list[Diagnostic]]:
+    diags: list[Diagnostic] = []
+    els = {e.ref: e for e in design.elements}
+    others = [e for e in design.elements if REGISTRY[e.type].category is not Category.PHYSICAL]
+    if others:
+        names = ", ".join(f"{e.ref} ({e.type})" for e in others)
+        return None, [error(None, f"layout not possible, circuit-only elements present: {names}")]
+    port1 = next((p for p in design.ports if p.number == 1), None)
+    if port1 is None or port1.net is None:
+        return None, [error(None, "layout needs a connected PORT with Num=1")]
+
+    local: dict[str, LocalGeometry] = {}
+    for e in design.elements:
+        try:
+            local[e.ref] = REGISTRY[e.type].geometry(e.params)
+        except ParamError as ex:
+            diags.append(error(e.ref, str(ex)))
+    if diags:
+        return None, diags
+
+    def neighbours(ref: str, pin: str):
+        net = els[ref].pins.get(pin)
+        if net is None:
+            return []
+        return [n for n in design.nets[net].nodes if n != (ref, pin) and n[0] in els]
+
+    placed: dict[str, PlacedElement] = {}
+
+    def put(ref: str, pin: str, target: PinFrame) -> None:
+        """Place `ref` so that its `pin` meets `target` (target heading = desired pin heading)."""
+        lp = local[ref].pins[pin]
+        phi = 0.0 if lp.heading is None or target.heading is None else wrap(target.heading - lp.heading)
+        c, s = math.cos(phi), math.sin(phi)
+        tx = target.x - (c * lp.x - s * lp.y)
+        ty = target.y - (s * lp.x + c * lp.y)
+        placed[ref] = PlacedElement(ref, els[ref].type, tx, ty, phi, local[ref].transformed(tx, ty, phi))
+
+    # start: element attached to PORT 1, its pin heading back towards the port (-x)
+    start = [n for n in design.nets[port1.net].nodes if n[0] in els]
+    if len(start) != 1:
+        return None, [error(port1.ref, "PORT 1 must connect to exactly one element pin")]
+    put(start[0][0], start[0][1], PinFrame(0.0, 0.0, math.pi, None))
+
+    queue = deque([start[0][0]])
+    while queue:
+        ref = queue.popleft()
+        here = placed[ref]
+        for pin, pf in here.geom.pins.items():
+            for nref, npin in neighbours(ref, pin):
+                want_h = None if pf.heading is None else wrap(pf.heading + math.pi)
+                if nref not in placed:
+                    put(nref, npin, PinFrame(pf.x, pf.y, want_h, None))
+                    queue.append(nref)
+                    continue
+                got = placed[nref].geom.pins[npin]
+                dx, dy = got.x - pf.x, got.y - pf.y
+                ang_bad = (want_h is not None and got.heading is not None
+                           and angle_diff(want_h, got.heading) > ANG_TOL)
+                if math.hypot(dx, dy) > POS_TOL or ang_bad:
+                    msg = (f"loop does not close between {ref}.{pin} and {nref}.{npin}: "
+                           f"offset ({dx * 1e3:+.4f}, {dy * 1e3:+.4f}) mm")
+                    if ang_bad:
+                        msg += f", angle error {math.degrees(angle_diff(want_h, got.heading)):.3f}°"
+                    msg += " - check arm lengths / bend angles"
+                    if not any(d.message == msg for d in diags):
+                        diags.append(error(None, msg))
+
+    missing = sorted(set(els) - set(placed))
+    if missing:
+        diags.append(error(None, f"not connected to PORT 1, cannot be placed: {', '.join(missing)}"))
+    if any(d.level == "error" for d in diags):
+        return None, diags
+
+    # ports
+    ports: list[PortFrame] = []
+    for p in design.ports:
+        nodes = [n for n in design.nets[p.net].nodes if n[0] in els] if p.net else []
+        if len(nodes) == 1:
+            ports.append(PortFrame(p.number, p.ref, p.z0, placed[nodes[0][0]].geom.pins[nodes[0][1]]))
+
+    elements = [placed[e.ref] for e in design.elements]
+    polys = [poly for pe in elements for poly in pe.geom.polygons]
+    copper = set_precision(unary_union(polys), GRID) if polys else None
+    subst = design.substrates[els[start[0][0]].subst]
+    layout = Layout(design.name, subst, elements, ports, copper,
+                    [v for pe in elements for v in pe.geom.vias])
+    diags += _overlaps(design, elements)
+    return layout, diags
+
+
+def _overlaps(design: Design, elements: list[PlacedElement]) -> list[Diagnostic]:
+    """Warn when copper of elements that are not directly connected overlaps."""
+    out = []
+    nets_of = {e.ref: {n for n in e.pins.values() if n} for e in design.elements}
+    shapes = {pe.ref: unary_union(pe.geom.polygons) for pe in elements if pe.geom.polygons}
+    refs = sorted(shapes)
+    for i, a in enumerate(refs):
+        for b in refs[i + 1:]:
+            if nets_of[a] & nets_of[b]:
+                continue
+            inter = shapes[a].intersection(shapes[b])
+            if inter.area > 1e-12:          # > 1 µm²
+                out.append(warning(None, f"copper of {a} and {b} overlaps ({inter.area * 1e6:.3g} mm²)"))
+    return out

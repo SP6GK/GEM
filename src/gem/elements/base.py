@@ -92,6 +92,16 @@ class ElementType:
     def validate(cls, params: dict[str, Any]) -> None:
         """Cross-parameter checks; override where needed."""
 
+    # ---- layout (M2) ----
+    @classmethod
+    def geometry(cls, params: dict[str, Any]):
+        """Local-frame geometry (spec §6.1): pin 1 at origin, travel +x, +y left.
+
+        Returns gem.layout.geometry.LocalGeometry. Only physical elements
+        implement this.
+        """
+        raise NotImplementedError(f"{cls.name} has no layout")
+
     # ---- connectivity helpers ----
     @classmethod
     def pin_width(cls, params: dict[str, Any], pin: str) -> float | None:

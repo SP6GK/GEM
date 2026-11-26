@@ -37,6 +37,7 @@ tell the user.
 ## Commands
 - Tests: `.venv/bin/python -m pytest -q`
 - Check a schematic: `.venv/bin/gem check <file.kicad_sch>`
+- Layout (headless): `.venv/bin/gem layout --no-show <file.kicad_sch>` → `<name>.gem/layout.png`
 - Regenerate symbol library: `.venv/bin/python tools/kicad_symbols.py`
 - Regenerate examples: `.venv/bin/python tools/gen_examples.py` (overwrites in place)
 - Render a schematic for visual review: `kicad-cli sch export pdf` then

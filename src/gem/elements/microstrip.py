@@ -1,18 +1,29 @@
-"""Physical microstrip elements (spec §6.2, §6.3).
+"""Physical microstrip elements (spec §6.2, §6.3): parameters, pins, geometry.
 
-Kept in one module while elements only carry parameters and pins; each type
-moves to its own module once it gains geometry and a circuit model.
+Local frame: pin 1 at origin, signal travels into the element along +x,
++y is to the left of travel. Pin headings point outward from the element.
+Circuit models are added in M3 (each type then moves to its own module).
 """
 from __future__ import annotations
 
+import math
 from typing import Any
 
+from shapely.geometry import Polygon
+
+from ..layout.geometry import LocalGeometry, PinFrame, Via, circle, rect
 from ..units import Kind
 from .base import FLIP, SUBST, W, Category, ElementType, Param, ParamError, register
+
+PI = math.pi
 
 
 class _Physical(ElementType):
     category = Category.PHYSICAL
+
+
+def _maybe_flip(g: LocalGeometry, params: dict[str, Any]) -> LocalGeometry:
+    return g.mirrored() if params.get("Flip") else g
 
 
 @register
@@ -24,6 +35,45 @@ class MLIN(_Physical):
     description = "Microstrip line"
     example_value = "W=3.05mm, L=20mm"
 
+    @classmethod
+    def geometry(cls, p):
+        w, l = p["W"], p["L"]
+        return LocalGeometry([rect(0, l, -w / 2, w / 2)],
+                             {"1": PinFrame(0, 0, PI, w), "2": PinFrame(l, 0, 0.0, w)})
+
+
+def bend_left(w: float, theta: float, miter: float) -> LocalGeometry:
+    """Corner of a left turn by theta (0 < theta <= 90 deg, radians).
+
+    Reference planes are perpendicular to each arm through the inner corner
+    I, which sits at x = 0 (spec §6.3). Miter removes the fraction `miter`
+    of the outer-corner -> inner-corner diagonal, measured from the outer
+    corner.
+    """
+    u = (math.cos(theta), math.sin(theta))          # outgoing direction
+    n = (-u[1], u[0])                               # left normal of outgoing arm
+    t = w / 2 * math.tan(theta / 2)
+    c = w / 2 * (math.sin(theta) - math.tan(theta / 2) * math.cos(theta))   # centreline corner x
+    inner = (0.0, w / 2)
+    p2 = (c + t * u[0], t * u[1])
+    outer2 = (p2[0] - n[0] * w / 2, p2[1] - n[1] * w / 2)
+    q = (c - n[0] * w / 2 - t * u[0], -n[1] * w / 2 - t * u[1])            # outer corner
+    poly = Polygon([(0.0, -w / 2), q, outer2, inner])
+    if miter > 0:
+        d = math.dist(q, inner)
+        e = ((inner[0] - q[0]) / d, (inner[1] - q[1]) / d)
+        cut = (q[0] + e[0] * miter * d, q[1] + e[1] * miter * d)
+        big = 10 * w
+        # half-plane {p : (p - cut) . e >= 0}
+        half = Polygon([(cut[0] - e[1] * big, cut[1] + e[0] * big),
+                        (cut[0] + e[1] * big, cut[1] - e[0] * big),
+                        (cut[0] + e[1] * big + e[0] * big, cut[1] - e[0] * big + e[1] * big),
+                        (cut[0] - e[1] * big + e[0] * big, cut[1] + e[0] * big + e[1] * big)])
+        poly = poly.intersection(half)
+        if poly.is_empty or poly.area < 1e-15:
+            raise ParamError("Miter removes the whole corner")
+    return LocalGeometry([poly], {"1": PinFrame(0, 0, PI, w), "2": PinFrame(p2[0], p2[1], theta, w)})
+
 
 @register
 class MBEND(_Physical):
@@ -31,7 +81,7 @@ class MBEND(_Physical):
     pins = ("1", "2")
     params = (W(), Param("Angle", Kind.ANGLE, default=90.0, min=-90, max=90,
                          doc="signed turn, + = left"),
-              Param("Miter", Kind.NUMBER, default=0.0, min=0, max=1), SUBST)
+              Param("Miter", Kind.NUMBER, default=0.0, min=0, max=0.95), SUBST)
     ref_prefix = "BN"
     description = "Microstrip bend (square or mitred corner)"
     example_value = "W=3.05mm, Angle=90"
@@ -40,6 +90,11 @@ class MBEND(_Physical):
     def validate(cls, p: dict[str, Any]) -> None:
         if p["Angle"] == 0:
             raise ParamError("Angle must not be 0")
+
+    @classmethod
+    def geometry(cls, p):
+        g = bend_left(p["W"], math.radians(abs(p["Angle"])), p["Miter"])
+        return g if p["Angle"] > 0 else g.mirrored()
 
 
 @register
@@ -52,6 +107,7 @@ class MCURVE(_Physical):
     ref_prefix = "BN"
     description = "Curved microstrip line"
     example_value = "W=3.05mm, Angle=90, Radius=10mm"
+    SEG_DEG = 3.0          # polygon segment angle
 
     @classmethod
     def validate(cls, p: dict[str, Any]) -> None:
@@ -59,6 +115,19 @@ class MCURVE(_Physical):
             raise ParamError("Angle must not be 0")
         if p["Radius"] <= p["W"] / 2:
             raise ParamError("Radius must be larger than W/2")
+
+    @classmethod
+    def geometry(cls, p):
+        w, r, th = p["W"], p["Radius"], math.radians(abs(p["Angle"]))
+        n = max(8, math.ceil(math.degrees(th) / cls.SEG_DEG))
+        angs = [th * i / n for i in range(n + 1)]
+        # left turn: arc centre at (0, r); point at angle a: (r sin a, r - r cos a)
+        outer = [((r + w / 2) * math.sin(a), r - (r + w / 2) * math.cos(a)) for a in angs]
+        inner = [((r - w / 2) * math.sin(a), r - (r - w / 2) * math.cos(a)) for a in reversed(angs)]
+        g = LocalGeometry([Polygon(outer + inner)],
+                          {"1": PinFrame(0, 0, PI, w),
+                           "2": PinFrame(r * math.sin(th), r - r * math.cos(th), th, w)})
+        return g if p["Angle"] > 0 else g.mirrored()
 
 
 @register
@@ -74,6 +143,10 @@ class MSTEP(_Physical):
     def pin_width(cls, p, pin):
         return p["W1"] if pin == "1" else p["W2"]
 
+    @classmethod
+    def geometry(cls, p):   # zero length: the two lines abut, centre-aligned
+        return LocalGeometry([], {"1": PinFrame(0, 0, PI, p["W1"]), "2": PinFrame(0, 0, 0.0, p["W2"])})
+
 
 @register
 class MOPEN(_Physical):
@@ -84,6 +157,10 @@ class MOPEN(_Physical):
     description = "Microstrip open end"
     example_value = "W=3.05mm"
 
+    @classmethod
+    def geometry(cls, p):   # no copper: the line simply ends here
+        return LocalGeometry([], {"1": PinFrame(0, 0, PI, p["W"])})
+
 
 @register
 class MGAP(_Physical):
@@ -93,6 +170,10 @@ class MGAP(_Physical):
     ref_prefix = "GP"
     description = "Microstrip series gap"
     example_value = "W=3.05mm, S=0.2mm"
+
+    @classmethod
+    def geometry(cls, p):   # no copper: pins are S apart
+        return LocalGeometry([], {"1": PinFrame(0, 0, PI, p["W"]), "2": PinFrame(p["S"], 0, 0.0, p["W"])})
 
 
 @register
@@ -108,6 +189,15 @@ class MTEE(_Physical):
     def pin_width(cls, p, pin):
         return p["W" + pin]
 
+    @classmethod
+    def geometry(cls, p):
+        w1, w2, w3 = p["W1"], p["W2"], p["W3"]
+        wm = max(w1, w2)
+        g = LocalGeometry([rect(0, w3, -wm / 2, wm / 2)],
+                          {"1": PinFrame(0, 0, PI, w1), "2": PinFrame(w3, 0, 0.0, w2),
+                           "3": PinFrame(w3 / 2, wm / 2, PI / 2, w3)})
+        return _maybe_flip(g, p)
+
 
 @register
 class MCROSS(_Physical):
@@ -122,6 +212,15 @@ class MCROSS(_Physical):
     def pin_width(cls, p, pin):
         return p["W" + pin]
 
+    @classmethod
+    def geometry(cls, p):
+        wx, wy = max(p["W2"], p["W4"]), max(p["W1"], p["W3"])
+        return LocalGeometry([rect(0, wx, -wy / 2, wy / 2)],
+                             {"1": PinFrame(0, 0, PI, p["W1"]),
+                              "2": PinFrame(wx / 2, -wy / 2, -PI / 2, p["W2"]),
+                              "3": PinFrame(wx, 0, 0.0, p["W3"]),
+                              "4": PinFrame(wx / 2, wy / 2, PI / 2, p["W4"])})
+
 
 @register
 class MCLIN(_Physical):
@@ -132,6 +231,15 @@ class MCLIN(_Physical):
     ref_prefix = "CL"
     description = "Coupled microstrip lines (1-2 line A, 4-3 line B)"
     example_value = "W=2.8mm, S=0.5mm, L=21mm"
+
+    @classmethod
+    def geometry(cls, p):
+        w, s, l = p["W"], p["S"], p["L"]
+        yb = -(w + s)
+        g = LocalGeometry([rect(0, l, -w / 2, w / 2), rect(0, l, yb - w / 2, yb + w / 2)],
+                          {"1": PinFrame(0, 0, PI, w), "2": PinFrame(l, 0, 0.0, w),
+                           "3": PinFrame(l, yb, 0.0, w), "4": PinFrame(0, yb, PI, w)})
+        return _maybe_flip(g, p)
 
 
 @register
@@ -155,3 +263,9 @@ class MVIA(_Physical):
     @classmethod
     def pin_width(cls, p, pin):
         return None  # a via pad accepts any incoming line width
+
+    @classmethod
+    def geometry(cls, p):   # pin at pad centre, any heading
+        return LocalGeometry([circle(0, 0, p["Pad"] / 2)], {"1": PinFrame(0, 0, None, None)},
+                             [Via(0, 0, p["D"], p["Pad"])])
+

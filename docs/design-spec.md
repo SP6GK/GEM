@@ -184,7 +184,7 @@ local x-axis (swaps left/right) — the only handedness control.
 | `EMSETUP` | – | see §8.6 | – | – |
 | `PORT` | 1 | **Num**, Z=50Ohm | reference plane marker (§6.4) | reference port, ground-referenced |
 | `MLIN` | 1,2 | **W**, **L**, Subst | rectangle | skrf `MLine`: Hammerstad–Jensen + Kirschning–Jansen dispersion, conductor/dielectric loss |
-| `MBEND` | 1,2 | **W**, Angle=90 (signed, +left, 0<\|A\|≤90), Miter=0 (0…1) | corner kite, optional miter | Kirschning–Jansen–Koster (square) / Douville–James (mitered) |
+| `MBEND` | 1,2 | **W**, Angle=90 (signed, +left, 0<\|A\|≤90), Miter=0 (0…0.95) | corner kite, optional miter | Kirschning–Jansen–Koster (square) / Douville–James (mitered) |
 | `MCURVE` | 1,2 | **W**, **Angle**, **Radius** (centreline) | arc | MLIN of length R·\|θ\| (approximation, documented) |
 | `MSTEP` | 1,2 | **W1**, **W2** | none (lines abut, centre-aligned) | Kirschning–Jansen–Koster step |
 | `MOPEN` | 1 | **W** | none | Kirschning open-end ΔL |
@@ -255,7 +255,10 @@ load plane), like a port in ADS/AWR.
 5. Disconnected physical sub-networks → error (v1).
 6. Merge polygons (shapely union) per layer: `top_metal`, `via_pads`, `vias`.
 7. Exports: SVG/PNG (with refdes labels and pin markers — used for visual
-   review), GDS (gdstk, optional), KiCad footprint `.kicad_mod` (M6).
+   review), GDS (optional `gdstk`; µm units, layer 1/0 top metal, layer 2/0
+   via drills), KiCad footprint `.kicad_mod` (M6).
+8. Copper of elements that are not directly connected must not overlap
+   (warning with area). Copper is unioned on a 1 nm grid.
 
 ### 7.1 Layout preview (validation step)
 Before any EM run, GEM shows the generated layout in a matplotlib window and

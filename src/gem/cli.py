@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import argparse
+import math
 import sys
 from pathlib import Path
 
@@ -65,8 +66,7 @@ def format_report(d: Design, diags: list[Diagnostic]) -> str:
 
 def cmd_check(args) -> int:
     path = Path(args.input)
-    design, diags = load_design(path)
-    diags = diags + check_design(design)
+    design, diags = _load_checked(path)
     report = format_report(design, diags)
     print(report)
     out = output_dir(path, design)
@@ -75,12 +75,53 @@ def cmd_check(args) -> int:
     return 1 if has_errors(diags) else 0
 
 
+def _load_checked(path: Path):
+    design, diags = load_design(path)
+    diags = diags + check_design(design)
+    return design, diags
+
+
+def cmd_layout(args) -> int:
+    from .layout.placer import place
+    from .layout.preview import render
+    path = Path(args.input)
+    design, diags = _load_checked(path)
+    errors = [d for d in diags if d.level == "error"]
+    if errors:
+        print("\n".join(str(d) for d in errors))
+        print("gem: fix the errors above before generating a layout")
+        return 1
+    layout, ldiags = place(design)
+    diags = [d for d in diags if d.level == "warning" and not d.message.startswith("EM:")] + ldiags
+    for d in diags:
+        print(d)
+    if layout is None:
+        return 1
+    x0, y0, x1, y1 = layout.bbox
+    print(f"layout {design.name}: {len(layout.elements)} elements, {len(layout.ports)} ports, "
+          f"bbox {(x1 - x0) * 1e3:.3f} x {(y1 - y0) * 1e3:.3f} mm")
+    for p in layout.ports:
+        print(f"  P{p.number}: ({p.frame.x * 1e3:.3f}, {p.frame.y * 1e3:.3f}) mm, "
+              f"facing {math.degrees(p.frame.heading):.1f} deg")
+    out = output_dir(path, design)
+    from .layout.export import write_gds
+    gds = write_gds(layout, out / "layout.gds")
+    print(f"wrote {gds}" if gds else "note: install 'gdstk' for GDS export")
+    for f in render(layout, diags, out, show=not args.no_show):
+        print(f"wrote {f}")
+    return 0
+
+
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(prog="gem", description="KiCad RF schematic → circuit / openEMS simulation")
     sub = ap.add_subparsers(dest="cmd", required=True)
     c = sub.add_parser("check", help="parse and validate a schematic")
     c.add_argument("input")
     c.set_defaults(func=cmd_check)
+    lay = sub.add_parser("layout", help="generate and preview the layout")
+    lay.add_argument("input")
+    lay.add_argument("--no-show", action="store_true", help="do not open a window (PNG/SVG still written)")
+    lay.set_defaults(func=cmd_layout)
     args = ap.parse_args(argv)
     try:
         return args.func(args)
