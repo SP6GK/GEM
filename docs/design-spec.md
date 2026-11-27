@@ -180,18 +180,18 @@ local x-axis (swaps left/right) — the only handedness control.
 | Type | Pins | Parameters (required **bold**, default) | Layout | Circuit model (source to be confirmed per element) |
 |---|---|---|---|---|
 | `MSUB` | – | **Er**, **H**, T=35um, TanD=0, Cond=5.8e7 S/m | – | – |
-| `SP` | – | Start=10MHz, Stop=3GHz, Step=10MHz *or* Points | – | – |
+| `SP` | – | Start=10MHz, Stop=3GHz, Step=10MHz *or* Points, Model=hammerstad (`hammerstad`\|`ideal`, §9.1) | – | – |
 | `EMSETUP` | – | see §8.6 | – | – |
 | `PORT` | 1 | **Num**, Z=50Ohm | reference plane marker (§6.4) | reference port, ground-referenced |
 | `MLIN` | 1,2 | **W**, **L**, Subst | rectangle | skrf `MLine`: Hammerstad–Jensen + Kirschning–Jansen dispersion, conductor/dielectric loss |
-| `MBEND` | 1,2 | **W**, Angle=90 (signed, +left, 0<\|A\|≤90), Miter=0 (0…0.95) | corner kite, optional miter | Kirschning–Jansen–Koster (square) / Douville–James (mitered) |
+| `MBEND` | 1,2 | **W**, Angle=90 (signed, +left, 0<\|A\|≤90), Miter=0 (0…0.95) | corner kite, optional miter | 90°: Gupta square corner / mitred bend (L–C–L), blended linearly in Miter 0…0.5; other angles: centreline line |
 | `MCURVE` | 1,2 | **W**, **Angle**, **Radius** (centreline) | arc | MLIN of length R·\|θ\| (approximation, documented) |
-| `MSTEP` | 1,2 | **W1**, **W2** | none (lines abut, centre-aligned) | Kirschning–Jansen–Koster step |
-| `MOPEN` | 1 | **W** | none | Kirschning open-end ΔL |
-| `MGAP` | 1,2 | **W**, **S** | none (pins S apart) | Hammerstad/Kirschning gap π-model |
-| `MTEE` | 1,2,3 | **W1**, **W2**, **W3**, Flip=0 | junction rectangle | Hammerstad T-junction |
-| `MCROSS` | 1..4 | **W1**..**W4** | junction rectangle | Gupta/Wheeler cross |
-| `MCLIN` | 1..4 | **W**, **S**, **L**, Flip=0 | two rectangles | Kirschning–Jansen coupled microstrip (even/odd) |
+| `MSTEP` | 1,2 | **W1**, **W2** | none (lines abut, centre-aligned) | Gupta (Gupta–Garg–Bahl) step: L1–C–L2 |
+| `MOPEN` | 1 | **W** | none | Kirschning–Jansen–Koster open-end ΔL → shunt C |
+| `MGAP` | 1,2 | **W**, **S** | none (pins S apart) | Kirschning–Jansen–Koster gap π-network |
+| `MTEE` | 1,2,3 | **W1**, **W2**, **W3**, Flip=0 | junction rectangle | Hammerstad T-junction (transformers, shunt B, arm lines) |
+| `MCROSS` | 1..4 | **W1**..**W4** | junction rectangle | Gupta/Wheeler cross, Er-corrected (qucsator) |
+| `MCLIN` | 1..4 | **W**, **S**, **L**, Flip=0 | two rectangles | Kirschning–Jansen coupled microstrip (even/odd), KJ 1984 dispersion |
 | `MVIA` | 1 | **D** (drill), Pad=2·D | pad + PEC cylinder to ground | Goldfarb–Pucel L + R |
 | `TLIN` | 1,2 | **Z**, **E** (deg), **F** | **not allowed in layout/EM** | ideal line |
 | `R`/`L`/`C` | 1,2 | KiCad value | **not allowed in EM (v1)** | ideal lumped |
@@ -361,8 +361,37 @@ Ftand=auto`. Absent symbol → all defaults.
   use each PORT's `Z`. Port order = PORT `Num`.
 
 ### 9.1 Model sets
-**"ideal" (implemented, M3)** — first step, chosen to keep circuit and EM
-geometry identical while discontinuity models are added later:
+Selected with `SP Model=hammerstad|ideal` or `gem sim --model …`; default
+**hammerstad**. Lines, vias and lumped/SnP blocks are the same in both sets;
+they differ only in the discontinuities. Model-validity remarks (fit range,
+fallbacks) are reported as `info` diagnostics.
+
+**"hammerstad" (default, M5)** — closed-form discontinuity models as
+implemented in qucsator (Qucs technical documentation), ported in
+`gem.circuit.hammerstad`. Reference planes are the §6.3 layout pins, so the
+circuit and EM describe the same copper.
+
+| Element | Model |
+|---|---|
+| MOPEN | Kirschning–Jansen–Koster end extension ΔL(u, εr, εeff(f)) → shunt C = ΔL·√εeff/(c0·Z0) |
+| MGAP | Kirschning–Jansen–Koster π-network: series Cs, shunt C1/C2 (open-end C scaled) |
+| MSTEP | Gupta: shunt C at the step, series L split by the per-unit-length L of the two lines; C and L clamped ≥ 0 (the fits go negative for W_wide/W_narrow ≲ 1.3, i.e. the step is negligible there) |
+| MBEND 90° | Gupta square corner (Miter=0) and mitred bend (fit for Miter≈0.5): series L – shunt C – series L, no line length; for 0<M<0.5 C and L blend linearly; M>0.7 noted as extrapolation |
+| MBEND ≠90° | no model: ideal centreline line, with an info note |
+| MTEE | Hammerstad: arm lines W3/2−d_a, W3/2−d_b, max(W1,W2)/2−d_2 (reference-plane displacements), turn ratios Ta², Tb², shunt susceptance Bt |
+| MCROSS | Gupta/Wheeler cross with qucsator's asymmetric widths and Er correction (fit for Er=9.9, scaled by Z0/√εeff ratio); fit range 0.3 ≤ W/H ≤ 3 |
+| MCLIN | as "ideal" plus Kirschning–Jansen (1984) dispersion of even/odd εeff and Z0. Deviation from qucsator: P1 of the even/odd εeff dispersion uses the single-line form `0.27488 + (…)·u` (qucsator has `0.27488 · (…)·u`); with it both modes reduce to the single-line dispersion for S→∞ (tested). Impedance dispersion uses the single-line Z_L(f), εeff(f) of width W. |
+| MCURVE | MLIN of length R·\|θ\| (no curvature correction) |
+
+Tests (no qucsator available): open-end ΔL vs the Hammerstad–Jensen ΔL fit
+(within 8 %), open end ≡ line extension ΔL, gap → two open ends for large S,
+step W1=W2 → thru and mirror symmetry, corner C/L hand calculation, lossless
+tee/cross cores unitary and → ideal node at DC, coupled dispersion → static
+at f→0 and → single line for S→∞, single-line dispersion port vs scikit-rf.
+Agreement with openEMS: §11.
+
+**"ideal" (M3)** — first step, kept for comparison and for designing
+from line lengths only:
 
 | Element | Model |
 |---|---|
@@ -372,15 +401,12 @@ geometry identical while discontinuity models are added later:
 | MSTEP | ideal thru (step appears through the adjacent line impedances) |
 | MOPEN, MGAP | ideal open (no end-effect, no gap coupling) |
 | MVIA | Goldfarb–Pucel inductance to ground |
-| MCLIN | Kirschning–Jansen static even/odd Z0 and εeff (Hammerstad–Jensen εeff), **no dispersion yet**; conductor loss of an isolated line of width W for both modes, dielectric loss per mode |
+| MCLIN | Kirschning–Jansen static even/odd Z0 and εeff (Hammerstad–Jensen εeff), no dispersion; conductor loss of an isolated line of width W for both modes, dielectric loss per mode |
 | TLIN, R, L, C, SnP | ideal line, ideal series lumped elements, interpolated Touchstone |
 
 Verified by tests: Hammerstad–Jensen vs scikit-rf; Kirschning–Jansen coupled
 lines vs an independent 2-D finite-difference field solver (Z within 2 %,
 εeff within 1 %); exact TEM coupled-line case; port ordering/impedances.
-
-**"hammerstad" (planned)** — discontinuity models of §6.2 (open-end ΔL, gap
-π-network, step, bend, T-junction, cross) and coupled-line dispersion.
 
 - **Future EM–circuit co-simulation** (not v1): an EM run may contain
   *internal ports* at lumped-component pads; the EM result becomes an N-port
@@ -416,9 +442,36 @@ V4/V5 dimensions are starting points to be tuned in M5).
 | V4 | 3-section MCLIN edge-coupled BPF, ~2 GHz | Centre freq within 2 %, passband \|S21\| within 0.5 dB, circuit vs EM |
 | V5 | Branch-line coupler 1.5 GHz (MTEE ×4, MBEND) | Loop closes; coupling within 0.5 dB at f0 |
 | V6 | MLIN shorted by MVIA (λ/4 at 1 GHz) | Resonance within 3 % circuit vs EM |
+| V7 | MGAP S=0.3 mm between 50 Ω lines | \|S21\| circuit vs EM within 1 dB |
+| V8 | MCROSS with open stubs 20/30 mm | Notch frequencies circuit vs EM within 2 % |
 
 Circuit models are additionally unit-tested against published values /
 qucsator where available.
+
+**Results (M5, 2026-11-27)** — openEMS at default settings (PML8, MeshRes 20,
+−40 dB) vs circuit, `tools/validate_models.py`. Frequencies are the |S|
+extremum with parabolic refinement; 300-point sweep.
+
+| ID | Quantity | ideal | hammerstad | EM | Verdict |
+|---|---|---|---|---|---|
+| V1 | Port line Z0 / εeff (EM) | — | — | 50.4 Ω / 3.36 | pass (HJ 50.4 Ω / 3.32) |
+| V2 | notch | 1.003 GHz (−2.9 %) | 1.039 GHz (+0.6 %) | 1.033 GHz | pass |
+| V3a | \|S11\| square @1.5 / 3 GHz | −61 / −57 dB | −23.5 / −17.9 dB | −24.1 / −17.0 dB | pass |
+| V3b | \|S11\| mitred M=0.57 @1.5 / 3 GHz | −61 / −57 dB | −34.1 / −28.4 dB | −33.1 / −27.6 dB | pass; mitred < square in EM |
+| V3 | S21 phase @3 GHz, square / mitred | −350.7° | −340.5° / −340.1° | −345.7° / −343.5° | bend L–C–L model has no length: ~3–5° short at 3 GHz |
+| V4 | centre / −3 dB BW / IL | 1.985 GHz (+4.7 %) / 350 MHz / 3.0 dB | 1.920 GHz (+1.3 %) / 340 MHz / 2.9 dB | 1.895 GHz / 370 MHz / 2.2 dB | centre pass; IL differs (EM dielectric loss exact at 1.5 GHz only, §13 Q3) |
+| V5 | isolation minimum | 1.498 GHz (−7.1 %) | 1.629 GHz (+1.0 %) | 1.612 GHz | pass |
+| V6 | passband peak / 2f0 notch | 0.938 (−5.6 %) / 1.953 GHz (−3.7 %) | 0.991 (−0.4 %) / 2.050 GHz (+1.1 %) | 0.994 / 2.028 GHz | pass |
+| V7 | \|S21\| @1 / 3 GHz | open | −24.8 / −15.6 dB | −23.1 / −13.9 dB (1× mesh); −23.6 / −14.4 dB (3×); ≈ −23.9 / −14.8 dB extrapolated | 0.9 dB low vs converged EM: gap Cs ≈ 10 % low |
+| V8 | notches | 1.303 (−3.2 %) / 1.907 GHz (−6.5 %) | 1.347 (0.0 %) / 2.030 GHz (−0.4 %) | 1.347 / 2.039 GHz | pass |
+
+Notes: the ideal set is consistently 3–7 % off wherever there are tees,
+crosses or open ends; the hammerstad set brings all resonances within 1.3 %.
+V5 is mesh-converged (1×/2×/4×: isolation minimum stays at 1.610 GHz). V7
+shows that a 2-cell gap biases EM coupling high by ~0.8 dB at the default
+mesh, so V4 (0.2 mm gaps) EM bandwidth is likely slightly wide as well. EM
+|S| below ~0.3 GHz and stopband levels below ~−35 dB are numerical floors
+(§8.5 pulse), not physics.
 
 ## 12. Roadmap
 
@@ -429,7 +482,7 @@ qucsator where available.
 | M2 | Element geometry + placer + SVG/PNG/GDS | V1–V6 layouts visually approved by the user |
 | M3 | Circuit engine + element models | V1–V6 circuit S-params plotted; model unit tests pass |
 | M4 | Mesher + openEMS builder + MSL ports + runner | V1 passes — **done**: port-line Z0 within 0.1 %, εeff within 1.5 % of Hammerstad–Jensen; S21 phase within 0.5 % |
-| M5 | Validation suite V2–V6, overlay plots | All pass or deviations explained |
+| M5 | "hammerstad" discontinuity models, validation suite V1–V8, overlay plots | All pass or deviations explained — **done**: resonances within 1.3 % of EM; known deviations: gap Cs ≈ 10 % low, bend phase, EM dielectric loss |
 | M6 | KiCad footprint export | Generated footprint imports into pcbnew |
 | later | CPW/CPWG (+via fence), EM–circuit co-sim with lumped parts, multilayer, sweeps/optimisation, PySide6 GUI, nonlinear (Xyce/qucsator) | — |
 
@@ -442,10 +495,16 @@ PORT = reference plane, user draws feed lines (D10); no log sweeps (D14);
 GPLv3 (D15); pin conventions §6.3 accepted.
 
 Open (defaults in place, revisit when relevant):
-1. Should MTEE/MCROSS junctions in EM include the junction rectangle as drawn,
-   or extend arms to the ADS reference-plane convention for better circuit/EM
-   agreement? (revisit in M5 with V2/V5 results)
+1. ~~Junction reference planes~~ — resolved in M5: EM uses the junction
+   rectangle as drawn; the Hammerstad/Gupta models use the same planes and
+   agree with EM within 1 % (V2, V5, V6, V8).
 2. ~~`L_port_min`~~ — resolved in M4: ports use a de-embedded numerical
    section outside the reference plane; no minimum line length.
-3. EM dielectric loss over frequency (§8.1): keep single-frequency
-   conductivity, or fit a wideband (Debye/Djordjevic–Sarkar) model?
+3. EM dielectric loss over frequency (§8.1): decided 2026-11-27 to keep the
+   single-frequency conductivity for now (exact at `Ftand`); revisit when loss
+   accuracy matters.
+4. Gap model: Kirschning–Jansen–Koster Cs is ~10 % below converged EM for
+   S/H=0.19 on FR4 (V7). Keep, or add an empirical correction / alternative
+   gap model?
+5. Bends ≠ 90° and 90° bends with Miter outside 0…0.7 have no closed-form
+   model yet (centreline line / extrapolation).

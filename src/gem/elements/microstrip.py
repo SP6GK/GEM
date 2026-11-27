@@ -2,7 +2,8 @@
 
 Local frame: pin 1 at origin, signal travels into the element along +x,
 +y is to the left of travel. Pin headings point outward from the element.
-Circuit models: model set "ideal" (see gem.circuit.models).
+Circuit models: model sets "ideal" (gem.circuit.models) and "hammerstad"
+(gem.circuit.hammerstad), selected by ctx.model (spec §9.1).
 """
 from __future__ import annotations
 
@@ -11,6 +12,7 @@ from typing import Any
 
 from shapely.geometry import Polygon
 
+from ..circuit import hammerstad as hm
 from ..circuit import models as cm
 from ..layout.geometry import LocalGeometry, PinFrame, Via, circle, rect
 from ..units import Kind
@@ -25,6 +27,14 @@ class _Physical(ElementType):
 
 def _maybe_flip(g: LocalGeometry, params: dict[str, Any]) -> LocalGeometry:
     return g.mirrored() if params.get("Flip") else g
+
+
+def _range_note(ctx, what: str, u: float, u_rng, er: float | None, er_rng) -> None:
+    """Note when a closed-form model is used outside its fitted range."""
+    if not u_rng[0] <= u <= u_rng[1]:
+        ctx.note(f"{what} model fitted for {u_rng[0]:g} <= W/H <= {u_rng[1]:g}, got {u:.3g}")
+    if er is not None and not er_rng[0] <= er <= er_rng[1]:
+        ctx.note(f"{what} model fitted for {er_rng[0]:g} <= Er <= {er_rng[1]:g}, got {er:g}")
 
 
 @register
@@ -103,9 +113,17 @@ class MBEND(_Physical):
 
     @classmethod
     def circuit(cls, p, subst, freq, ctx):
-        # ideal: line along the corner centreline (pin 1 plane -> corner -> pin 2 plane); mitre ignored
         th = math.radians(abs(p["Angle"]))
         w = p["W"]
+        if ctx.hammerstad:
+            if abs(abs(p["Angle"]) - 90) < 1e-9:
+                _range_note(ctx, "bend", w / subst.h, (0.2, 6.0), subst.er, (2.36, 10.4))
+                if p["Miter"] > 0.7:
+                    ctx.note(f"Miter={p['Miter']:g} beyond the mitred-bend fit (about 0.5); model extrapolated")
+                return hm.bend90(freq, w, subst, p["Miter"], ctx.name)
+            ctx.note(f"no discontinuity model for a {abs(p['Angle']):g} deg bend; using the ideal "
+                     f"centreline line")
+        # ideal: line along the corner centreline (pin 1 plane -> corner -> pin 2 plane); mitre ignored
         length = w / 2 * (math.sin(th) - math.tan(th / 2) * math.cos(th)) + w / 2 * math.tan(th / 2)
         return cm.mline(freq, w, length, subst, ctx.name)
 
@@ -166,6 +184,8 @@ class MSTEP(_Physical):
 
     @classmethod
     def circuit(cls, p, subst, freq, ctx):
+        if ctx.hammerstad:
+            return hm.step(freq, p["W1"], p["W2"], subst, ctx.name)
         return cm.thru(freq, ctx.name)       # ideal: impedance step comes from the adjacent lines
 
 
@@ -184,6 +204,8 @@ class MOPEN(_Physical):
 
     @classmethod
     def circuit(cls, p, subst, freq, ctx):
+        if ctx.hammerstad:
+            return hm.open_end(freq, p["W"], subst, ctx.name)
         return cm.one_port(freq, None, ctx.name)      # ideal open, no end-effect
 
 
@@ -202,6 +224,8 @@ class MGAP(_Physical):
 
     @classmethod
     def circuit(cls, p, subst, freq, ctx):
+        if ctx.hammerstad:
+            return hm.gap(freq, p["W"], p["S"], subst, ctx.name)
         return cm.rf.Network(frequency=freq, s=cm.np.tile(cm.np.eye(2), (len(freq), 1, 1)),
                              z0=cm.Z_REF, name=ctx.name)      # ideal: two opens, no coupling
 
@@ -231,6 +255,8 @@ class MTEE(_Physical):
     @classmethod
     def circuit(cls, p, subst, freq, ctx):
         w1, w2, w3 = p["W1"], p["W2"], p["W3"]
+        if ctx.hammerstad:
+            return hm.tee(freq, w1, w2, w3, subst, ctx.name)
         wm = max(w1, w2)
         return cm.junction(freq, [(w1, w3 / 2), (w2, w3 / 2), (w3, wm / 2)], subst, ctx.name)
 
@@ -259,6 +285,11 @@ class MCROSS(_Physical):
 
     @classmethod
     def circuit(cls, p, subst, freq, ctx):
+        if ctx.hammerstad:
+            ws = (p["W1"], p["W2"], p["W3"], p["W4"])
+            _range_note(ctx, "cross", min(ws) / subst.h, (0.3, 3.0), None, None)
+            _range_note(ctx, "cross", max(ws) / subst.h, (0.3, 3.0), None, None)
+            return hm.cross(freq, ws, subst, ctx.name)
         wx, wy = max(p["W2"], p["W4"]), max(p["W1"], p["W3"])
         return cm.junction(freq, [(p["W1"], wx / 2), (p["W2"], wy / 2), (p["W3"], wx / 2), (p["W4"], wy / 2)],
                            subst, ctx.name)
@@ -286,7 +317,8 @@ class MCLIN(_Physical):
 
     @classmethod
     def circuit(cls, p, subst, freq, ctx):
-        return cm.coupled_lines(freq, p["W"], p["S"], p["L"], subst, ctx.name)   # Flip is layout-only
+        # Flip is layout-only
+        return cm.coupled_lines(freq, p["W"], p["S"], p["L"], subst, ctx.name, dispersion=ctx.hammerstad)
 
 
 @register

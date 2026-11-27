@@ -270,7 +270,31 @@ def v6():
     return s
 
 
+def v7():
+    s = Sch("V7_series_gap", "V7: series gap between two 50 Ohm lines")
+    s.header(["V7 - MGAP S=0.3 mm between two 25 mm 50 Ohm lines (gap model check).",
+              "Check: |S21| circuit (hammerstad) vs EM within 1 dB."])
+    tl1, finish = through(s, "25mm", "25mm")
+    gp = s.attach(tl1["2"], "MGAP", "GP1", f"W={W50}, S=0.3mm")
+    finish(gp["2"])
+    return s
+
+
+def v8():
+    s = Sch("V8_cross_stubs", "V8: cross junction with two open stubs")
+    s.header(["V8 - MCROSS with open stubs of 20 mm (north) and 30 mm (south): two notches.",
+              "Check: notch frequencies circuit (hammerstad) vs EM within 2 %."])
+    tl1, finish = through(s, "25mm", "25mm")
+    cr = s.attach(tl1["2"], "MCROSS", "CR1", f"W1={W50}, W2={W50}, W3={W50}, W4={W50}")
+    up = s.attach(cr["4"], "MLIN", "TL3", f"W={W50}, L=20mm", d=(0, -1), rot=90)
+    s.attach(up["2"], "MOPEN", "OP1", f"W={W50}", d=(0, -1), rot=90)
+    dn = s.attach(cr["2"], "MLIN", "TL4", f"W={W50}, L=30mm", d=(0, 1), rot=270)
+    s.attach(dn["2"], "MOPEN", "OP2", f"W={W50}", d=(0, 1), rot=270)
+    finish(cr["3"])
+    return s
+
+
 if __name__ == "__main__":
-    for sch in (v1(), v2(), v3(0, "a"), v3(0.57, "b"), v4(), v5(), v6()):
+    for sch in (v1(), v2(), v3(0, "a"), v3(0.57, "b"), v4(), v5(), v6(), v7(), v8()):
         sch.write(ROOT / "examples" / sch.name)
         print("wrote", sch.name)

@@ -45,7 +45,9 @@ class SP(ElementType):
     params = (Param("Start", Kind.FREQ, default=10e6, min=0),
               Param("Stop", Kind.FREQ, default=3e9, min=0, exclusive_min=True),
               Param("Step", Kind.FREQ, min=0, exclusive_min=True),
-              Param("Points", Kind.INT, min=2))
+              Param("Points", Kind.INT, min=2),
+              Param("Model", Kind.STRING, default="hammerstad", choices=("hammerstad", "ideal"),
+                    doc="circuit model set for discontinuities"))
     ref_prefix = "SIM"
     description = "S-parameter sweep (linear)"
     example_value = "Start=10MHz, Stop=3GHz, Step=10MHz"

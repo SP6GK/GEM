@@ -1,22 +1,34 @@
 """Assemble the Design into a scikit-rf Circuit and solve it (spec §9)."""
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 
 import skrf as rf
 from skrf.circuit import Circuit
 
 from ..design import Design
-from ..diagnostics import Diagnostic, error
+from ..diagnostics import Diagnostic, error, info
 from ..elements import REGISTRY, ParamError
 from .models import Z_REF
 
 
+MODEL_SETS = ("hammerstad", "ideal")
+
+
 @dataclass
 class CircuitContext:
-    name: str           # network name (element reference)
-    base_dir: Path      # for relative file paths (Touchstone blocks)
+    name: str                       # network name (element reference)
+    base_dir: Path                  # for relative file paths (Touchstone blocks)
+    model: str = "hammerstad"       # model set (spec §9.1)
+    notes: list[str] = field(default_factory=list)   # model-validity remarks -> info diagnostics
+
+    @property
+    def hammerstad(self) -> bool:
+        return self.model == "hammerstad"
+
+    def note(self, msg: str) -> None:
+        self.notes.append(msg)
 
 
 def frequency(design: Design) -> rf.Frequency:
@@ -24,22 +36,33 @@ def frequency(design: Design) -> rf.Frequency:
     return rf.Frequency(sw.start, sw.stop, sw.points, unit="Hz")
 
 
-def simulate(design: Design, base_dir: Path | None = None) -> tuple[rf.Network | None, list[Diagnostic]]:
-    """Return the N-port network (port i = PORT Num i, reference Z of that PORT)."""
+def simulate(design: Design, base_dir: Path | None = None,
+             model: str | None = None) -> tuple[rf.Network | None, list[Diagnostic]]:
+    """Return the N-port network (port i = PORT Num i, reference Z of that PORT).
+
+    model overrides design.sweep.model. Model-validity remarks come back as
+    info diagnostics.
+    """
     base_dir = Path(base_dir or (Path(design.source).parent if design.source else "."))
+    model = (model or design.sweep.model).lower()
+    if model not in MODEL_SETS:
+        return None, [error(None, f"unknown circuit model set '{model}' (use {' or '.join(MODEL_SETS)})")]
     freq = frequency(design)
     diags: list[Diagnostic] = []
+    notes: list[Diagnostic] = []
     nets: dict[str, list[tuple[rf.Network, int]]] = {n: [] for n in design.nets}
     extra: list[list[tuple[rf.Network, int]]] = []
 
     for e in design.elements:
         cls = REGISTRY[e.type]
         subst = design.substrates.get(e.subst) if e.subst else None
+        ctx = CircuitContext(e.ref, base_dir, model)
         try:
-            ntw = cls.circuit(e.params, subst, freq, CircuitContext(e.ref, base_dir))
+            ntw = cls.circuit(e.params, subst, freq, ctx)
         except (ParamError, NotImplementedError) as ex:
             diags.append(error(e.ref, str(ex)))
             continue
+        notes += [info(e.ref, n) for n in ctx.notes]
         for k, pin in enumerate(cls.pins):
             net = e.pins.get(pin)
             if net is None:
@@ -68,4 +91,4 @@ def simulate(design: Design, base_dir: Path | None = None) -> tuple[rf.Network |
 
     net = Circuit(connections).network
     net.name = design.name
-    return net, diags
+    return net, notes

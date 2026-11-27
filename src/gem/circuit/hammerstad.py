@@ -1,0 +1,418 @@
+"""Model set "hammerstad": microstrip discontinuity models (spec §9.1).
+
+Closed-form models as implemented in qucsator (Qucs technical documentation),
+ported to numpy. Reference planes coincide with the §6.3 layout pins.
+
+- open end      Kirschning, Jansen, Koster (1981) end extension dL
+                -> C_end = dL * sqrt(eeff(f)) / (c0 * Z0(f))
+- gap           Kirschning, Jansen, Koster pi-network (Cs series, C1/C2 shunt)
+- step          Gupta, Garg, Bahl: shunt C at the step, series L split by the
+                per-unit-length inductance of the two lines
+- 90° corner    Gupta (square corner), 90° mitred bend: Gupta; T-network L-C-L
+- tee           Hammerstad (1981): transformers + shunt susceptance + arm lines
+- cross         Gupta/Wheeler with qucsator's asymmetric extension and
+                Er correction
+- coupled lines Kirschning & Jansen (1984) dispersion of even/odd eeff and Z0
+
+Line parameters (Z0(f), eeff(f)) come from the same scikit-rf MLine used for
+MLIN (Hammerstad-Jensen + Kirschning-Jansen dispersion).
+"""
+from __future__ import annotations
+
+import math
+
+import numpy as np
+import skrf as rf
+from skrf.circuit import Circuit
+
+from ..design import Substrate
+from . import models as cm
+from .models import C0, ETA0, Z_REF
+
+TINY = 1e-30
+
+
+# ---- helpers ----------------------------------------------------------------
+
+def line_props(freq: rf.Frequency, w: float, s: Substrate, er: float | None = None):
+    """Real, dispersive (Z0(f), eeff(f)) of a lossless microstrip of width w."""
+    sub = s if er is None else Substrate(s.name, er, s.h, s.t, 0.0, s.cond)
+    m = cm.mline_media(freq, w, sub, lossy=False)
+    return np.real(m.z0_characteristic), np.real(m.ep_reff_f)
+
+
+def _abcd_network(freq: rf.Frequency, abcd: np.ndarray, name: str) -> rf.Network:
+    return rf.Network(frequency=freq, s=rf.network.a2s(abcd, Z_REF), z0=Z_REF, name=name)
+
+
+def _series(z: np.ndarray) -> np.ndarray:
+    a = np.zeros((len(z), 2, 2), dtype=complex)
+    a[:, 0, 0] = a[:, 1, 1] = 1
+    a[:, 0, 1] = z
+    return a
+
+
+def _shunt(y: np.ndarray) -> np.ndarray:
+    a = np.zeros((len(y), 2, 2), dtype=complex)
+    a[:, 0, 0] = a[:, 1, 1] = 1
+    a[:, 1, 0] = y
+    return a
+
+
+def _tee_lcl(freq: rf.Frequency, l1, c, l2, name: str) -> rf.Network:
+    """Series L1 - shunt C - series L2 (all may be arrays)."""
+    w = 2 * np.pi * freq.f
+    a = _series(1j * w * l1) @ _shunt(1j * w * c) @ _series(1j * w * l2)
+    return _abcd_network(freq, a, name)
+
+
+def _attach_lines(core: rf.Network, lines: list[rf.Network], name: str) -> rf.Network:
+    """External port k -> lines[k] (port 0 outer, port 1 inner) -> core port k."""
+    freq = core.frequency
+    cnx = []
+    for k, ln in enumerate(lines):
+        cnx.append([(Circuit.Port(freq, f"{name}_p{k + 1}", z0=Z_REF), 0), (ln, 0)])
+        cnx.append([(ln, 1), (core, k)])
+    net = Circuit(cnx).network
+    net.name = name
+    return net
+
+
+# ---- open end ---------------------------------------------------------------
+
+def open_end_dl(u: float, er: float, eeff):
+    """Kirschning/Jansen/Koster end extension dL/h (eeff may be dispersive)."""
+    q6 = eeff ** 0.81
+    q7 = u ** 0.8544
+    q1 = 0.434907 * (q6 + 0.26) / (q6 - 0.189) * (q7 + 0.236) / (q7 + 0.87)
+    q2 = u ** 0.371 / (2.358 * er + 1) + 1
+    q3 = np.arctan(0.084 * u ** (1.9413 / q2)) * 0.5274 / eeff ** 0.9236 + 1
+    q4 = 0.0377 * (6 - 5 * math.exp(0.036 * (1 - er))) * math.atan(0.067 * u ** 1.456) + 1
+    q5 = 1 - 0.218 * math.exp(-7.5 * u)
+    return q1 * q3 * q5 / q4
+
+
+def open_end_c(freq: rf.Frequency, w: float, s: Substrate) -> np.ndarray:
+    zl, ee = line_props(freq, w, s)
+    return open_end_dl(w / s.h, s.er, ee) * s.h * np.sqrt(ee) / (C0 * zl)
+
+
+def open_end(freq: rf.Frequency, w: float, s: Substrate, name: str) -> rf.Network:
+    c = open_end_c(freq, w, s)
+    return cm.one_port(freq, 1 / (2j * np.pi * freq.f * c), name)
+
+
+# ---- gap ----------------------------------------------------------------------
+
+def gap_caps(freq: rf.Frequency, w1: float, w2: float, sgap: float, s: Substrate):
+    """(Cs series, C1 shunt at pin 1, C2 shunt at pin 2) of a series gap."""
+    flip = w2 < w1
+    if flip:
+        w1, w2 = w2, w1
+    c1 = open_end_c(freq, w1, s)
+    c2 = open_end_c(freq, w2, s)
+    r, u, g = w2 / w1, w1 / s.h, sgap / s.h
+    q5 = 1.23 / (1 + 0.12 * (r - 1) ** 0.9)
+    q1 = 0.04598 * (0.03 + u ** q5) * (0.272 + 0.07 * s.er)
+    q2 = 0.107 * (u + 9) * g ** 3.23 + 2.09 * g ** 1.05 * (1.5 + 0.3 * u) / (1 + 0.6 * u)
+    q3 = math.exp(-0.5978 * r ** 1.35) - 0.55
+    q4 = math.exp(-0.5978 * r ** -1.35) - 0.55
+    cs = 5e-10 * s.h * math.exp(-1.86 * g) * q1 * (1 + 4.19 * (1 - math.exp(-0.785 * math.sqrt(1 / u) * r)))
+    c1 = c1 * (q2 + q3) / (q2 + 1)
+    c2 = c2 * (q2 + q4) / (q2 + 1)
+    if flip:
+        c1, c2 = c2, c1
+    return cs, c1, c2
+
+
+def gap(freq: rf.Frequency, w: float, sgap: float, s: Substrate, name: str) -> rf.Network:
+    cs, c1, c2 = gap_caps(freq, w, w, sgap, s)
+    jw = 2j * np.pi * freq.f
+    y = np.empty((len(freq), 2, 2), dtype=complex)
+    y[:, 0, 0] = jw * (c1 + cs)
+    y[:, 1, 1] = jw * (c2 + cs)
+    y[:, 0, 1] = y[:, 1, 0] = -jw * cs
+    return rf.Network(frequency=freq, s=rf.network.y2s(y, Z_REF), z0=Z_REF, name=name)
+
+
+# ---- step ---------------------------------------------------------------------
+
+def step_lc(freq: rf.Frequency, w1: float, w2: float, s: Substrate):
+    """(L1, C, L2) of a width step; C and the total L are clamped at >= 0
+    (the Gupta fits go negative for W_wide/W_narrow below ~1.3)."""
+    r = max(w1, w2) / min(w1, w2)
+    t1 = math.log10(s.er)
+    c = max(0.0, math.sqrt(w1 * w2) * (r * (10.1 * t1 + 2.33) - 12.6 * t1 - 3.17) * 1e-12)
+    ls = max(0.0, s.h * ((r - 1) * (40.5 + 0.2 * (r - 1)) - 75 * math.log10(r)) * 1e-9)
+    z1, e1 = line_props(freq, w1, s)
+    z2, e2 = line_props(freq, w2, s)
+    lw1, lw2 = z1 * np.sqrt(e1) / C0, z2 * np.sqrt(e2) / C0       # per-unit-length L
+    return ls * lw1 / (lw1 + lw2), c, ls * lw2 / (lw1 + lw2)
+
+
+def step(freq: rf.Frequency, w1: float, w2: float, s: Substrate, name: str) -> rf.Network:
+    l1, c, l2 = step_lc(freq, w1, w2, s)
+    return _tee_lcl(freq, l1, np.full(len(freq), c), l2, name)
+
+
+# ---- 90° bends ----------------------------------------------------------------
+
+def corner_lc(w: float, s: Substrate) -> tuple[float, float]:
+    """Square 90° corner (Gupta): (L per side, shunt C)."""
+    u = w / s.h
+    c = w * ((10.35 * s.er + 2.5) * u + (2.6 * s.er + 5.64)) * 1e-12
+    l = 220 * s.h * (1 - 1.35 * math.exp(-0.18 * u ** 1.39)) * 1e-9
+    return l, c
+
+
+def mitred_lc(w: float, s: Substrate) -> tuple[float, float]:
+    """Mitred (~50 %) 90° bend (Gupta): (L per side, shunt C)."""
+    u = w / s.h
+    c = w * ((3.93 * s.er + 0.62) * u + (7.6 * s.er + 3.80)) * 1e-12
+    l = 440 * s.h * (1 - 1.062 * math.exp(-0.177 * u ** 0.947)) * 1e-9
+    return l, c
+
+
+MITRE_FIT = 0.5            # mitre fraction the Gupta mitred-bend fit stands for
+
+
+def bend90_lc(w: float, s: Substrate, miter: float) -> tuple[float, float]:
+    """Linear blend between the square corner (M=0) and the mitred fit (M>=0.5)."""
+    lq, cq = corner_lc(w, s)
+    lm, cmit = mitred_lc(w, s)
+    k = min(miter / MITRE_FIT, 1.0)
+    return lq + k * (lm - lq), cq + k * (cmit - cq)
+
+
+def bend90(freq: rf.Frequency, w: float, s: Substrate, miter: float, name: str) -> rf.Network:
+    l, c = bend90_lc(w, s, miter)
+    n = len(freq)
+    return _tee_lcl(freq, np.full(n, l), np.full(n, c), np.full(n, l), name)
+
+
+# ---- T-junction (Hammerstad) --------------------------------------------------
+
+def tee_core(freq: rf.Frequency, wa: float, wb: float, w2: float, s: Substrate):
+    """Hammerstad tee: (S core, La, Lb, L2 arrays). Main arm a = pin 1, b = pin 2, branch = pin 3."""
+    f = freq.f
+    zla, era = line_props(freq, wa, s)
+    zlb, erb = line_props(freq, wb, s)
+    zl2, er2 = line_props(freq, w2, s)
+    h, er = s.h, s.er
+    da_ = ETA0 / zla * h / np.sqrt(era)            # parallel-plate equivalent widths
+    db_ = ETA0 / zlb * h / np.sqrt(erb)
+    d2_ = ETA0 / zl2 * h / np.sqrt(er2)
+    fpa = 0.4e6 * zla / h                           # first higher-order mode cut-offs
+    fpb = 0.4e6 * zlb / h
+    lda = C0 / np.sqrt(era) / f
+    ldb = C0 / np.sqrt(erb) / f
+    da = 0.055 * d2_ * zla / zl2 * (1 - 2 * zla / zl2 * (f / fpa) ** 2)
+    db = 0.055 * d2_ * zlb / zl2 * (1 - 2 * zlb / zl2 * (f / fpb) ** 2)
+    la = 0.5 * w2 - da
+    lb = 0.5 * w2 - db
+    r = np.sqrt(zla * zlb) / zl2
+    q = f ** 2 / fpa / fpb
+    d2 = np.sqrt(da_ * db_) * (0.5 - r * (0.05 + 0.7 * np.exp(-1.6 * r) + 0.25 * r * q - 0.17 * np.log(r)))
+    l2 = 0.5 * max(wa, wb) - d2
+    ta2 = np.maximum(1 - np.pi * (f / fpa) ** 2 * ((zla / zl2) ** 2 / 12 + (0.5 - d2 / da_) ** 2), TINY)
+    tb2 = np.maximum(1 - np.pi * (f / fpb) ** 2 * ((zlb / zl2) ** 2 / 12 + (0.5 - d2 / db_) ** 2), TINY)
+    bt = (5.5 * (er + 2) / er * 0.5 * (da * da_ / (ta2 * lda) + db * db_ / (tb2 * ldb)) / (d2_ * zl2)
+          * (1 + 0.9 * np.log(r) + 4.5 * r * q - 4.4 * np.exp(-1.3 * r) - 20 * (zl2 / ETA0) ** 2))
+    jb = 1j * bt * Z_REF
+    n1 = ta2 * (1 + 1 / tb2 + jb)
+    n2 = tb2 * (1 + 1 / ta2 + jb)
+    n3 = 1 / ta2 + 1 / tb2 + jb
+    S = np.empty((len(f), 3, 3), dtype=complex)
+    S[:, 0, 0] = (1 - n1) / (1 + n1)
+    S[:, 1, 1] = (1 - n2) / (1 + n2)
+    S[:, 2, 2] = (1 - n3) / (1 + n3)
+    S[:, 0, 2] = S[:, 2, 0] = 2 * np.sqrt(ta2) / (1 + n1)
+    S[:, 1, 2] = S[:, 2, 1] = 2 * np.sqrt(tb2) / (1 + n2)
+    S[:, 0, 1] = S[:, 1, 0] = 2 / (np.sqrt(ta2 * tb2) * (1 + jb) + np.sqrt(ta2 / tb2) + np.sqrt(tb2 / ta2))
+    return S, la, lb, l2
+
+
+def tee(freq: rf.Frequency, wa: float, wb: float, w2: float, s: Substrate, name: str) -> rf.Network:
+    S, la, lb, l2 = tee_core(freq, wa, wb, w2, s)
+    core = rf.Network(frequency=freq, s=S, z0=Z_REF, name=f"{name}_core")
+    lines = [_var_line(freq, wa, la, s, f"{name}_a"), _var_line(freq, wb, lb, s, f"{name}_b"),
+             _var_line(freq, w2, l2, s, f"{name}_2")]
+    return _attach_lines(core, lines, name)
+
+
+def _var_line(freq: rf.Frequency, w: float, length: np.ndarray, s: Substrate, name: str) -> rf.Network:
+    """Lossy line section, length per frequency point (may be negative: plane shift)."""
+    m = cm.mline_media(freq, w, s)
+    g, z = m.gamma, m.z0_characteristic
+    a = np.empty((len(freq), 2, 2), dtype=complex)
+    a[:, 0, 0] = a[:, 1, 1] = np.cosh(g * length)
+    a[:, 0, 1] = z * np.sinh(g * length)
+    a[:, 1, 0] = np.sinh(g * length) / z
+    return _abcd_network(freq, a, name)
+
+
+# ---- cross (Gupta / Wheeler, qucsator variant) ---------------------------------
+
+def _cross_cap(w1: float, h: float, w2: float) -> float:
+    u1, u2 = w1 / h, w2 / h
+    x = math.log10(u1) * (86.6 * u2 - 30.9 * math.sqrt(u2) + 367) + u2 ** 3 + 74 * u2 + 130
+    return 1e-12 * w1 * (0.25 * x * u1 ** (-1 / 3) - 60 + 1 / u2 / 2 - 0.375 * u1 * (1 - u2))
+
+
+def _cross_ind(w1: float, h: float, w2: float) -> float:
+    u1, u2 = w1 / h, w2 / h
+    y = 165.6 * u2 + 31.2 * math.sqrt(u2) - 11.8 * u2 ** 2
+    return 1e-9 * h * (y * u1 - 32 * u2 + 3) * u1 ** -1.5
+
+
+def cross(freq: rf.Frequency, ws: tuple[float, float, float, float], s: Substrate, name: str) -> rf.Network:
+    """Pins 1..4 counter-clockwise (1/3 and 2/4 opposite)."""
+    w1, w2, w3, w4 = ws
+    h = s.h
+    u13, u24 = (w1 + w3) / 2 / h, (w2 + w4) / 2 / h
+    caps = [_cross_cap(w1, h, (w2 + w4) / 2), _cross_cap(w2, h, (w1 + w3) / 2),
+            _cross_cap(w3, h, (w2 + w4) / 2), _cross_cap(w4, h, (w1 + w3) / 2)]
+    inds = [_cross_ind(w1, h, (w2 + w4) / 2), _cross_ind(w2, h, (w1 + w3) / 2),
+            _cross_ind(w3, h, (w2 + w4) / 2), _cross_ind(w4, h, (w1 + w3) / 2)]
+    l5 = 0.8 * 1e-9 * h * (5 * u24 * math.cos(math.pi / 2 * (1.5 - u13)) - (1 + 7 / u13) / u24 - 337.5)
+
+    def corr(w):            # formulas are fitted for Er = 9.9
+        z1, e1 = line_props(freq, w, s, er=9.9)
+        z2, e2 = line_props(freq, w, s)
+        return z1 / z2 * np.sqrt(e2 / e1)
+
+    o = 2 * np.pi * freq.f
+    yc = [1j * o * c * corr(w) for c, w in zip(caps, ws)]
+    yl = [1 / (1j * o * l) for l in inds]
+    yl5 = 1 / (1j * o * l5)
+    n = len(freq)
+    Y = np.zeros((n, 6, 6), dtype=complex)
+    centre = [4, 5, 4, 5]               # pins 1,3 -> node 5; pins 2,4 -> node 6
+    for k in range(4):
+        c = centre[k]
+        Y[:, k, k] = yl[k] + yc[k]
+        Y[:, k, c] = Y[:, c, k] = -yl[k]
+        Y[:, c, c] += yl[k]
+    Y[:, 4, 5] = Y[:, 5, 4] = -yl5
+    Y[:, 4, 4] += yl5
+    Y[:, 5, 5] += yl5
+    # Kron reduction of the two internal nodes
+    yee, yei, yie, yii = Y[:, :4, :4], Y[:, :4, 4:], Y[:, 4:, :4], Y[:, 4:, 4:]
+    yr = yee - yei @ np.linalg.solve(yii, yie)
+    return rf.Network(frequency=freq, s=rf.network.y2s(yr, Z_REF), z0=Z_REF, name=name)
+
+
+# ---- coupled-line dispersion (Kirschning & Jansen 1984) -------------------------
+
+def _kj_er_single(u, fn, er, eeff0):
+    """Single-line eeff(fn), Kirschning & Jansen (1982)."""
+    p1 = 0.27488 + (0.6315 + 0.525 / (1 + 0.0157 * fn) ** 20) * u - 0.065683 * math.exp(-8.7513 * u)
+    p2 = 0.33622 * (1 - math.exp(-0.03442 * er))
+    p3 = 0.0363 * math.exp(-4.6 * u) * (1 - np.exp(-(fn / 38.7) ** 4.97))
+    p4 = 1 + 2.751 * (1 - math.exp(-(er / 15.916) ** 8))
+    p = p1 * p2 * ((0.1844 + p3 * p4) * fn) ** 1.5763
+    return er - (er - eeff0) / (1 + p)
+
+
+def _kj_zl_single(u, fn, er, eeff0, eeff_f, z0):
+    """Single-line Z0(fn) and exponent R17, Kirschning & Jansen (1982)."""
+    r1 = 0.03891 * er ** 1.4
+    r2 = 0.267 * u ** 7
+    r3 = 4.766 * math.exp(-3.228 * u ** 0.641)
+    r4 = 0.016 + (0.0514 * er) ** 4.524
+    r5 = (fn / 28.843) ** 12
+    r6 = 22.20 * u ** 1.92
+    r7 = 1.206 - 0.3144 * math.exp(-r1) * (1 - math.exp(-r2))
+    r8 = 1 + 1.275 * (1 - np.exp(-0.004625 * r3 * er ** 1.674 * (fn / 18.365) ** 2.745))
+    r9 = (5.086 * r4 * r5 / (0.3838 + 0.386 * r4) * math.exp(-r6) / (1 + 1.2992 * r5)
+          * (er - 1) ** 6 / (1 + 10 * (er - 1) ** 6))
+    r10 = 0.00044 * er ** 2.136 + 0.0184
+    r11 = (fn / 19.47) ** 6 / (1 + 0.0962 * (fn / 19.47) ** 6)
+    r12 = 1 / (1 + 0.00245 * u ** 2)
+    r13 = 0.9408 * eeff_f ** r8 - 0.9603
+    r14 = (0.9408 - r9) * eeff0 ** r8 - 0.9603
+    r15 = 0.707 * r10 * (fn / 12.3) ** 1.097
+    r16 = 1 + 0.0503 * er ** 2 * r11 * (1 - math.exp(-(u / 15) ** 6))
+    r17 = r7 * (1 - 1.1241 * r12 / r16 * np.exp(-0.026 * fn ** 1.15656 - r15))
+    return z0 * (r13 / r14) ** r17, r17
+
+
+def kj_coupled_dispersion(u: float, g: float, er: float, fn: np.ndarray,
+                          z0e: float, z0o: float, ee: float, eo: float):
+    """Frequency-dependent (Z0e, Z0o, eeff_e, eeff_o); fn = f*h in GHz*mm, zero strip thickness.
+
+    Follows qucsator's mscoupled, except P1 of the even/odd eeff dispersion,
+    which is taken from the single-line formula (0.27488 + ...*u) as in
+    Kirschning & Jansen; qucsator has 0.27488 * (...) there. With this, both
+    modes reduce to the single-line dispersion for g -> infinity (tested).
+    Impedance dispersion uses the single-line Z_L(fn), eeff(fn) of width W.
+    """
+    fn = np.asarray(fn, dtype=float)
+    zl0, el0 = cm.hj_single(u, er)
+    el_f = _kj_er_single(u, fn, er, el0)
+    zl_f, q0 = _kj_zl_single(u, fn, er, el0, el_f, zl0)
+
+    p1 = 0.27488 + (0.6315 + 0.525 / (1 + 0.0157 * fn) ** 20) * u - 0.065683 * math.exp(-8.7513 * u)
+    p2 = 0.33622 * (1 - math.exp(-0.03442 * er))
+    p3 = 0.0363 * math.exp(-4.6 * u) * (1 - np.exp(-(fn / 38.7) ** 4.97))
+    p4 = 1 + 2.751 * (1 - math.exp(-(er / 15.916) ** 8))
+    p5 = 0.334 * math.exp(-3.3 * (er / 15) ** 3) + 0.746
+    p6 = p5 * np.exp(-(fn / 18) ** 0.368)
+    p7 = 1 + 4.069 * p6 * g ** 0.479 * math.exp(-1.347 * g ** 0.595 - 0.17 * g ** 2.5)
+    fe = p1 * p2 * ((p3 * p4 + 0.1844 * p7) * fn) ** 1.5763
+    ee_f = er - (er - ee) / (1 + fe)
+
+    p8 = 0.7168 * (1 + 1.076 / (1 + 0.0576 * (er - 1)))
+    p9 = p8 - 0.7913 * (1 - np.exp(-(fn / 20) ** 1.424)) * math.atan(2.481 * (er / 8) ** 0.946)
+    p10 = 0.242 * (er - 1) ** 0.55
+    p11 = 0.6366 * (np.exp(-0.3401 * fn) - 1) * math.atan(1.263 * (u / 3) ** 1.629)
+    p12 = p9 + (1 - p9) / (1 + 1.183 * u ** 1.376)
+    p13 = 1.695 * p10 / (0.414 + 1.605 * p10)
+    p14 = 0.8928 + 0.1072 * (1 - np.exp(-0.42 * (fn / 20) ** 3.215))
+    p15 = np.abs(1 - 0.8928 * (1 + p11) * math.exp(-p13 * g ** 1.092) * p12 / p14)
+    fo = p1 * p2 * ((p3 * p4 + 0.1844) * fn * p15) ** 1.5763
+    eo_f = er - (er - eo) / (1 + fo)
+
+    # even-mode impedance
+    q11 = 0.893 * (1 - 0.3 / (1 + 0.7 * (er - 1)))
+    t = (fn / 20) ** 4.91
+    q12 = 2.121 * t / (1 + q11 * t) * math.exp(-2.87 * g) * g ** 0.902
+    q13 = 1 + 0.038 * (er / 8) ** 5.1
+    t = (er / 15) ** 4
+    q14 = 1 + 1.203 * t / (1 + t)
+    q15 = (1.887 * math.exp(-1.5 * g ** 0.84) * g ** q14
+           / (1 + 0.41 * (fn / 15) ** 3 * u ** (2 / q13) / (0.125 + u ** (1.626 / q13))))
+    q16 = q15 * (1 + 9 / (1 + 0.403 * (er - 1) ** 2))
+    q17 = 0.394 * (1 - math.exp(-1.47 * (u / 7) ** 0.672)) * (1 - np.exp(-4.25 * (fn / 20) ** 1.87))
+    q18 = 0.61 * (1 - math.exp(-2.31 * (u / 8) ** 1.593)) / (1 + 6.544 * g ** 4.17)
+    q19 = 0.21 * g ** 4 / (1 + 0.18 * g ** 4.9) / (1 + 0.1 * u ** 2) / (1 + (fn / 24) ** 3)
+    q20 = q19 * (0.09 + 1 / (1 + 0.1 * (er - 1) ** 2.7))
+    t = u ** 2.5
+    q21 = abs(1 - 42.54 * g ** 0.133 * math.exp(-0.812 * g) * t / (1 + 0.033 * t))
+    re = (fn / 28.843) ** 12
+    qe = 0.016 + (0.0514 * er * q21) ** 4.524
+    pe = 4.766 * math.exp(-3.228 * u ** 0.641)
+    t = (er - 1) ** 6
+    de = (5.086 * qe * re / (0.3838 + 0.386 * qe) * math.exp(-22.2 * u ** 1.92)
+          / (1 + 1.2992 * re) * t / (1 + 10 * t))
+    ce = (1 + 1.275 * (1 - np.exp(-0.004625 * pe * er ** 1.674 * (fn / 18.365) ** 2.745))
+          - q12 + q16 - q17 + q18 + q20)
+    z0e_f = z0e * ((0.9408 * el_f ** ce - 0.9603) / ((0.9408 - de) * el0 ** ce - 0.9603)) ** q0
+
+    # odd-mode impedance
+    q29 = 15.16 / (1 + 0.196 * (er - 1) ** 2)
+    t = (er - 1) ** 2
+    q25 = 0.3 * fn ** 2 / (10 + fn ** 2) * (1 + 2.333 * t / (5 + t))
+    t = ((er - 1) / 13) ** 12
+    q26 = 30 - 22.2 * t / (1 + 3 * t) - q29
+    t = (er - 1) ** 1.5
+    q27 = 0.4 * g ** 0.84 * (1 + 2.5 * t / (5 + t))
+    t = (er - 1) ** 3
+    q28 = 0.149 * t / (94.5 + 0.038 * t)
+    q22 = 0.925 * (fn / q26) ** 1.536 / (1 + 0.3 * (fn / 30) ** 1.536)
+    q23 = 1 + 0.005 * fn * q27 / (1 + 0.812 * (fn / 15) ** 1.9) / (1 + 0.025 * u ** 2)
+    t = u ** 0.894
+    q24 = 2.506 * q28 * t / (3.575 + t) * ((1 + 1.3 * u) * fn / 99.25) ** 4.29
+    z0o_f = zl_f + (z0o * (eo_f / eo) ** q22 - zl_f * q23) / (1 + q24 + (0.46 * g) ** 2.2 * q25)
+    return z0e_f, z0o_f, ee_f, eo_f
+

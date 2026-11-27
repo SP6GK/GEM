@@ -135,7 +135,8 @@ def parse_netlist(xml_text: str, name: str = "design", source: str = "") -> tupl
                                                tand=params["TanD"], cond=params["Cond"])
         elif etype == "SP":
             sps.append(ref)
-            design.sweep = Sweep(start=params["Start"], stop=params["Stop"], points=params["Points"])
+            design.sweep = Sweep(start=params["Start"], stop=params["Stop"], points=params["Points"],
+                                 model=params["Model"].lower())
         elif etype == "EMSETUP":
             ems.append(ref)
             design.em_setup = EMSetup(

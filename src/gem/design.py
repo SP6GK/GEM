@@ -48,6 +48,7 @@ class Sweep:
     start: float = 10e6
     stop: float = 3e9
     points: int = 300
+    model: str = "hammerstad"        # circuit model set (spec §9.1): "hammerstad" | "ideal"
 
     def freqs(self):
         import numpy as np

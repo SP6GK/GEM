@@ -1,0 +1,251 @@
+"""Model set "hammerstad": discontinuity models (spec §9.1).
+
+No qucsator is available here, so each model is checked against an
+independent formula, a physical limit or a hand calculation. Agreement with
+openEMS is recorded in spec §11 and checked in TestExamplesVsEM.
+"""
+import math
+import shutil
+import warnings
+from pathlib import Path
+
+import numpy as np
+import pytest
+import skrf as rf
+
+from gem.circuit import hammerstad as hm
+from gem.circuit import models as cm
+from gem.circuit.engine import simulate
+from gem.design import Substrate
+from gem.kicad import parse_netlist
+from netlist_util import SUB, make_netlist
+
+warnings.filterwarnings("ignore", category=DeprecationWarning)
+warnings.filterwarnings("ignore", category=FutureWarning)
+warnings.filterwarnings("ignore", category=RuntimeWarning)
+
+FR4 = Substrate("SUB1", er=4.4, h=1.6e-3, t=35e-6, tand=0.02, cond=5.8e7)
+FR4_T0 = Substrate("T0", er=4.4, h=1.6e-3, t=0.0, tand=0.0, cond=1e12)
+W50 = 3.02e-3
+EXAMPLES = Path(__file__).resolve().parents[1] / "examples"
+
+
+def fr(*f):
+    return rf.Frequency.from_f(np.array(f, dtype=float), unit="Hz")
+
+
+def unitary(s, tol=1e-9):
+    return np.allclose(s.conj().transpose(0, 2, 1) @ s, np.eye(s.shape[1]), atol=tol)
+
+
+# ---- open end ----------------------------------------------------------------
+
+@pytest.mark.parametrize("u", [0.5, 1.0, 1.89, 3.0])
+def test_open_end_vs_hammerstad_jensen(u):
+    """Kirschning-Jansen-Koster dL vs the older Hammerstad-Jensen fit
+    dL/h = 0.412 (ee+0.3)/(ee-0.258) (u+0.264)/(u+0.8): same physics, within 8 %."""
+    _, ee = cm.hj_single(u, 4.4)
+    hj = 0.412 * (ee + 0.3) / (ee - 0.258) * (u + 0.264) / (u + 0.8)
+    assert hm.open_end_dl(u, 4.4, ee) == pytest.approx(hj, rel=0.08)
+
+
+def test_open_end_equals_line_extension():
+    """C_end is defined so that the open end looks like a line extended by dL."""
+    f = fr(100e6, 1e9)
+    zl, ee = hm.line_props(f, W50, FR4_T0)
+    dl = hm.open_end_dl(W50 / FR4_T0.h, 4.4, ee) * FR4_T0.h
+    op = hm.open_end(f, W50, FR4_T0, "op")
+    ext = cm.mline_media(f, W50, FR4_T0, lossy=False).line(dl[0], "m") ** cm.one_port(f, None, "o")
+    assert np.allclose(np.angle(op.s[:, 0, 0]), np.angle(ext.s[:, 0, 0]), atol=2e-3)
+    assert 0.25 < dl[0] / FR4_T0.h < 0.5           # usual range of dL/h
+
+
+# ---- gap -------------------------------------------------------------------------
+
+def test_gap_wide_tends_to_two_open_ends():
+    f = fr(1e9, 2e9)
+    cs, c1, c2 = hm.gap_caps(f, W50, W50, 20e-3, FR4)
+    ce = hm.open_end_c(f, W50, FR4)
+    assert cs < 1e-18 and np.allclose(c1, ce, rtol=1e-3) and np.allclose(c2, ce, rtol=1e-3)
+
+
+def test_gap_coupling_falls_with_spacing():
+    f = fr(2e9)
+    s21 = [abs(hm.gap(f, W50, s, FR4, "g").s[0, 1, 0]) for s in (0.1e-3, 0.3e-3, 1e-3)]
+    assert s21[0] > s21[1] > s21[2]
+    assert unitary(hm.gap(f, W50, 0.3e-3, FR4, "g").s)          # lossless pi of capacitors
+
+
+# ---- step ----------------------------------------------------------------------
+
+def test_step_equal_widths_is_thru():
+    n = hm.step(fr(1e9, 3e9), W50, W50, FR4, "st")
+    assert np.allclose(n.s, cm.thru(n.frequency, "t").s, atol=1e-12)
+
+
+def test_step_mirror_and_values():
+    f = fr(2e9)
+    a, b = hm.step(f, 5.19e-3, W50, FR4, "a"), hm.step(f, W50, 5.19e-3, FR4, "b")
+    assert a.s[0, 0, 0] == pytest.approx(b.s[0, 1, 1]) and a.s[0, 1, 0] == pytest.approx(b.s[0, 1, 0])
+    l1, c, l2 = hm.step_lc(f, 5.19e-3, W50, FR4)
+    # hand calculation, Gupta: C/sqrt(W1 W2) = r(10.1 log er + 2.33) - 12.6 log er - 3.17 [pF/m]
+    r, t = 5.19 / 3.02, math.log10(4.4)
+    assert c == pytest.approx(math.sqrt(5.19e-3 * 3.02e-3) * (r * (10.1 * t + 2.33) - 12.6 * t - 3.17) * 1e-12)
+    assert l2[0] > l1[0] > 0                         # narrow side carries more of the inductance
+
+
+# ---- 90° bends -----------------------------------------------------------------
+
+def test_corner_values_fr4():
+    """Hand-evaluated Gupta corner for W=3.02 mm on FR4 1.6 mm: C = 0.326 pF, L = 0.0446 nH."""
+    l, c = hm.corner_lc(W50, FR4)
+    assert c == pytest.approx(0.326e-12, rel=5e-3)
+    assert l == pytest.approx(0.0446e-9, rel=1e-2)
+
+
+def test_bend_mitre_blend():
+    assert hm.bend90_lc(W50, FR4, 0.0) == hm.corner_lc(W50, FR4)
+    assert hm.bend90_lc(W50, FR4, 0.5) == pytest.approx(hm.mitred_lc(W50, FR4))
+    assert hm.bend90_lc(W50, FR4, 0.8) == pytest.approx(hm.mitred_lc(W50, FR4))
+    lq, cq = hm.corner_lc(W50, FR4)
+    lm, cmit = hm.mitred_lc(W50, FR4)
+    l, c = hm.bend90_lc(W50, FR4, 0.25)
+    assert c == pytest.approx((cq + cmit) / 2) and l == pytest.approx((lq + lm) / 2)
+    assert cmit < cq                                 # mitring removes excess capacitance
+
+
+# ---- tee / cross ------------------------------------------------------------------
+
+def test_tee_core_lossless_and_low_frequency_limit():
+    f = fr(1e6, 2e9, 3e9)
+    S, la, lb, l2 = hm.tee_core(f, W50, 5.19e-3, W50, FR4)
+    assert unitary(S)
+    assert np.allclose(S, S.transpose(0, 2, 1))
+    assert S[0, 0, 0] == pytest.approx(-1 / 3, abs=1e-3)          # ideal 3-way node at DC
+    assert abs(S[0, 1, 0]) == pytest.approx(2 / 3, abs=1e-3)
+    # arm lines: reference planes of §6.3 minus the Hammerstad displacements
+    assert 0 < la[0] < W50 / 2 and 0 < l2[0] < 5.19e-3 / 2
+
+
+def test_cross_low_frequency_and_lossless():
+    f = fr(1e6, 2e9)
+    n = hm.cross(f, (W50,) * 4, FR4, "cr")
+    assert unitary(n.s, tol=1e-6)
+    assert n.s[0, 0, 0] == pytest.approx(-0.5, abs=5e-3)            # ideal 4-way node at DC
+    assert abs(n.s[0, 2, 0]) == pytest.approx(0.5, abs=5e-3)
+
+
+# ---- coupled-line dispersion ---------------------------------------------------------
+
+def test_single_line_dispersion_port_matches_skrf():
+    """Our port of the Kirschning-Jansen single-line formulas vs scikit-rf (t=0)."""
+    f = np.array([0.5e9, 2e9, 3e9, 10e9])
+    u = W50 / FR4_T0.h
+    z0, e0 = cm.hj_single(u, 4.4)
+    fn = f * FR4_T0.h * 1e-6
+    ef = hm._kj_er_single(u, fn, 4.4, e0)
+    zf, _ = hm._kj_zl_single(u, fn, 4.4, e0, ef, z0)
+    m = cm.mline_media(fr(*f), W50, FR4_T0, lossy=False)
+    assert np.allclose(ef, np.real(m.ep_reff_f), rtol=2e-3)
+    assert np.allclose(zf, np.real(m.z0_characteristic), rtol=2e-3)
+
+
+def test_coupled_dispersion_limits():
+    u, er = 1.6, 4.4
+    fn = np.array([1e-6, 3.2, 8.0])
+    # static at fn -> 0
+    z0e, z0o, ee, eo = cm.kj_coupled(u, 0.2, er)
+    ze, zo, eef, eof = hm.kj_coupled_dispersion(u, 0.2, er, fn, z0e, z0o, ee, eo)
+    assert (ze[0], zo[0], eef[0], eof[0]) == pytest.approx((z0e, z0o, ee, eo), rel=1e-4)
+    assert eef[1] > ee and eof[1] > eo                # eeff grows with frequency
+    # wide gap -> both modes follow the single-line dispersion
+    z0e, z0o, ee, eo = cm.kj_coupled(u, 30.0, er)
+    _, _, eef, eof = hm.kj_coupled_dispersion(u, 30.0, er, fn, z0e, z0o, ee, eo)
+    _, e0 = cm.hj_single(u, er)
+    single = hm._kj_er_single(u, fn, er, e0)
+    assert np.allclose(eef, single, rtol=2e-3) and np.allclose(eof, single, rtol=2e-3)
+
+
+# ---- engine / model-set plumbing ---------------------------------------------------------
+
+def run(comps, nets, model=None, sweep="Start=100MHz, Stop=3GHz, Points=30"):
+    d, _ = parse_netlist(make_netlist([SUB, ("SIM1", "SP", sweep), *comps], nets), name="t")
+    return simulate(d, Path("."), model=model)
+
+
+BEND = ([("P1", "PORT", "Num=1"), ("P2", "PORT", "Num=2"), ("BN1", "MBEND", "W=3.02mm, Angle=45")],
+        {"a": [("P1", "1"), ("BN1", "1")], "b": [("BN1", "2"), ("P2", "1")]})
+
+
+def test_default_model_set_and_override():
+    sq = ([("P1", "PORT", "Num=1"), ("P2", "PORT", "Num=2"), ("BN1", "MBEND", "W=3.02mm")], BEND[1])
+    ham, notes = run(*sq)
+    ideal, _ = run(*sq, model="ideal")
+    assert notes == []
+    assert ham.s_db[-1, 0, 0] > -25 > ideal.s_db[-1, 0, 0]          # square corner reflects
+    d, _ = parse_netlist(make_netlist([SUB, ("SIM1", "SP", "Model=ideal"), *sq[0]], sq[1]), name="t")
+    assert d.sweep.model == "ideal"
+    assert run(*sq, model="bogus")[0] is None
+
+
+def test_non_90_bend_falls_back_with_note():
+    ham, notes = run(*BEND)
+    ideal, _ = run(*BEND, model="ideal")
+    assert np.allclose(ham.s, ideal.s)
+    assert any("45 deg bend" in str(n) and n.level == "info" for n in notes)
+
+
+# ---- examples vs EM reference values (openEMS, full accuracy; spec §11) ------------------
+
+def peak(f, y, mode):
+    i = int(np.argmin(y) if mode == "min" else np.argmax(y))
+    a, b, c = y[i - 1], y[i], y[i + 1]
+    return f[i] + 0.5 * (a - c) / (a - 2 * b + c) * (f[1] - f[0])
+
+
+@pytest.mark.skipif(shutil.which("kicad-cli") is None, reason="kicad-cli not installed")
+class TestExamplesVsEM:
+    def sim(self, name):
+        from gem.kicad import load_schematic
+        d, _ = load_schematic(EXAMPLES / name / f"{name}.kicad_sch")
+        net, _ = simulate(d, model="hammerstad")
+        return net.f / 1e9, net.s_db
+
+    def test_v2_notch(self):
+        f, s = self.sim("V2_open_stub")
+        assert peak(f, s[:, 1, 0], "min") == pytest.approx(1.033, rel=0.015)
+
+    def test_v3a_square_bend_reflection(self):
+        f, s = self.sim("V3a_bend_square")
+        assert s[-1, 0, 0] == pytest.approx(-17.0, abs=1.5)
+
+    def test_v4_centre(self):
+        f, s = self.sim("V4_coupled_bpf")
+        band = f[s[:, 1, 0] > s[:, 1, 0].max() - 3]
+        assert (band.min() + band.max()) / 2 == pytest.approx(1.895, rel=0.015)
+
+    def test_v5_isolation(self):
+        f, s = self.sim("V5_branchline")
+        assert peak(f, s[:, 3, 0], "min") == pytest.approx(1.612, rel=0.015)
+
+    def test_v6_peak_and_notch(self):
+        f, s = self.sim("V6_shorted_stub")
+        assert peak(f, s[:, 1, 0], "max") == pytest.approx(0.994, rel=0.015)
+        hi = f > 1.5
+        assert peak(f[hi], s[hi, 1, 0], "min") == pytest.approx(2.028, rel=0.015)
+
+    def test_v3b_mitred_bend_reflection(self):
+        f, s = self.sim("V3b_bend_mitred")
+        assert s[-1, 0, 0] == pytest.approx(-27.6, abs=1.5)
+
+    def test_v8_cross_notches(self):
+        f, s = self.sim("V8_cross_stubs")
+        lo, hi = f < 1.6, f >= 1.6
+        assert peak(f[lo], s[lo, 1, 0], "min") == pytest.approx(1.347, rel=0.015)
+        assert peak(f[hi], s[hi, 1, 0], "min") == pytest.approx(2.039, rel=0.015)
+
+    def test_v7_gap_coupling(self):
+        """EM reference from the 3x refined mesh (-23.6 dB; extrapolated ~-23.9 dB)."""
+        f, s = self.sim("V7_series_gap")
+        k = int(np.argmin(abs(f - 1.0)))
+        assert s[k, 1, 0] == pytest.approx(-23.6, abs=1.5)

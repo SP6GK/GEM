@@ -41,6 +41,8 @@ tell the user.
 - Circuit sim (headless): `.venv/bin/gem sim --no-show <file.kicad_sch>` → `circuit.sNp`, `plots/`
 - EM (headless): `.venv/bin/gem sim --em --yes --no-show [--fast] <file>`; openEMS logs in `<name>.gem/em/port_N.log`.
 - Never stash or overwrite the user's edits in `examples/`; read committed versions with `git show HEAD:<path>`.
+- Circuit model sets vs EM (needs `em.sNp` from `gem sim --em` in each example):
+  `.venv/bin/python tools/validate_models.py [--plots]` → table + `<name>.gem/models/`.
 
 ## openEMS pitfalls (learned in M4)
 - `FDTD.Run()` chdirs into the sim dir and `cleanup=True` empties it: use absolute paths, keep logs outside.

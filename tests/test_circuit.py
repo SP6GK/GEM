@@ -87,10 +87,10 @@ def test_ideal_tee_low_frequency():
 
 # ---- engine ----
 
-def run(comps, nets, sweep="Start=100MHz, Stop=2GHz, Points=20"):
+def run(comps, nets, sweep="Start=100MHz, Stop=2GHz, Points=20", model="ideal"):
     d, diags = parse_netlist(make_netlist([SUB, ("SIM1", "SP", sweep), *comps], nets), name="t")
     assert [x for x in diags + check_design(d) if x.level == "error"] == []
-    net, sd = simulate(d, Path("."))
+    net, sd = simulate(d, Path("."), model=model)
     assert sd == []
     return net
 
@@ -149,10 +149,10 @@ def test_touchstone_block(tmp_path):
 
 @pytest.mark.skipif(shutil.which("kicad-cli") is None, reason="kicad-cli not installed")
 class TestExamples:
-    def sim(self, name):
+    def sim(self, name):        # example dimensions were designed with the "ideal" set
         from gem.kicad import load_schematic
         d, _ = load_schematic(EXAMPLES / name / f"{name}.kicad_sch")
-        net, sd = simulate(d)
+        net, sd = simulate(d, model="ideal")
         assert sd == []
         return net
 

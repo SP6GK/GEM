@@ -1,6 +1,7 @@
 """Circuit-model building blocks (spec §9). All networks use Z_REF port impedance.
 
-Model set "ideal" (M3, first step):
+Model set "ideal" (M3, first step; "hammerstad" discontinuities live in
+gem.circuit.hammerstad):
 - lines: scikit-rf MLine (Hammerstad-Jensen + Kirschning-Jansen dispersion,
   conductor and dielectric loss, frequency-invariant Er/TanD);
 - junctions (tee, cross, bend): ideal node joined by line sections that span the
@@ -139,10 +140,17 @@ def kj_coupled(u: float, g: float, er: float) -> tuple[float, float, float, floa
 
 
 def coupled_lines(freq: rf.Frequency, w: float, sgap: float, length: float, s: Substrate,
-                  name: str) -> rf.Network:
-    """4-port symmetric coupled lines; pins 1-2 line A, 4-3 line B (1 and 4 at x=0)."""
+                  name: str, dispersion: bool = False) -> rf.Network:
+    """4-port symmetric coupled lines; pins 1-2 line A, 4-3 line B (1 and 4 at x=0).
+
+    dispersion=True adds Kirschning-Jansen (1984) frequency dependence of the
+    even/odd Z0 and eeff (model set "hammerstad").
+    """
     z0e, z0o, ee, eo = kj_coupled(w / s.h, sgap / s.h, s.er)
     f = freq.f
+    if dispersion:
+        from .hammerstad import kj_coupled_dispersion
+        z0e, z0o, ee, eo = kj_coupled_dispersion(w / s.h, sgap / s.h, s.er, f * s.h * 1e-6, z0e, z0o, ee, eo)
     # conductor loss of an isolated line of the same width (approximation for both modes)
     # (scikit-rf's MLine divides by Er-1 in its dielectric-loss term, so keep Er > 1 here)
     alpha_c = np.real(mline_media(freq, w, Substrate(s.name, max(s.er, 1.001), s.h, s.t, 0.0, s.cond)).gamma)

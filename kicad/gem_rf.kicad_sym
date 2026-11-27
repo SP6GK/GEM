@@ -213,7 +213,7 @@
   )
   (symbol "EMSETUP" (pin_numbers hide) (pin_names hide) (exclude_from_sim yes) (in_bom no) (on_board no)
     (property "Reference" "EM" (at 0 3.81 0) (effects (font (size 1.27 1.27))))
-    (property "Value" "MeshRes=20, Boundary=MUR" (at 0 -3.81 0) (effects (font (size 1.27 1.27))))
+    (property "Value" "MeshRes=20, Boundary=PML8" (at 0 -3.81 0) (effects (font (size 1.27 1.27))))
     (property "Footprint" "" (at 0 0 0) (effects (font (size 1.27 1.27)) hide))
     (property "Datasheet" "" (at 0 0 0) (effects (font (size 1.27 1.27)) hide))
     (property "Description" "EM (openEMS) simulation settings" (at 0 0 0) (effects (font (size 1.27 1.27)) hide))

@@ -37,7 +37,8 @@ def format_report(d: Design, diags: list[Diagnostic]) -> str:
     if not d.substrates:
         lines.append("  (none)")
     sw = d.sweep
-    lines.append(f"Sweep: {fmt(sw.start, Kind.FREQ)} … {fmt(sw.stop, Kind.FREQ)}, {sw.points} points")
+    lines.append(f"Sweep: {fmt(sw.start, Kind.FREQ)} … {fmt(sw.stop, Kind.FREQ)}, {sw.points} points, "
+                 f"circuit models '{sw.model}'")
     lines.append("Ports:")
     for p in d.ports:
         net = d.nets.get(p.net) if p.net else None
@@ -112,18 +113,18 @@ def cmd_layout(args) -> int:
     return 0
 
 
-def _run_circuit(design, path, out):
+def _run_circuit(design, path, out, model=None):
     import warnings
     from .circuit.engine import simulate
     from .results import write_touchstone
     with warnings.catch_warnings():
         warnings.simplefilter("ignore")          # scikit-rf deprecation / validity chatter
-        net, sdiags = simulate(design, path.parent)
+        net, sdiags = simulate(design, path.parent, model=model)
     for d in sdiags:
         print(d)
     if net is not None:
         ts = write_touchstone(net, out / "circuit")
-        print(f"circuit: {net.nports}-port, {len(net.f)} points, "
+        print(f"circuit ({model or design.sweep.model}): {net.nports}-port, {len(net.f)} points, "
               f"{net.f[0] / 1e6:g}-{net.f[-1] / 1e6:g} MHz -> {ts}")
     return net
 
@@ -189,7 +190,7 @@ def cmd_sim(args) -> int:
     out = output_dir(path, design)
     results = {}
     if not args.em:
-        net = _run_circuit(design, path, out)
+        net = _run_circuit(design, path, out, args.model)
         if net is None:
             return 1
         results["circuit"] = net
@@ -225,6 +226,8 @@ def main(argv: list[str] | None = None) -> int:
     sm.add_argument("--yes", action="store_true", help="run EM without asking for confirmation")
     sm.add_argument("--fast", action="store_true", help="EM smoke mode: coarse mesh, -20 dB end criterion")
     sm.add_argument("--show-mesh", action="store_true", help="also show the EM mesh preview window")
+    sm.add_argument("--model", choices=("hammerstad", "ideal"),
+                    help="circuit model set, overrides SP Model= (default hammerstad)")
     sm.set_defaults(func=cmd_sim)
     args = ap.parse_args(argv)
     try:
