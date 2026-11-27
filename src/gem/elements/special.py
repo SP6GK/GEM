@@ -69,6 +69,8 @@ class EMSETUP(ElementType):
     name = "EMSETUP"
     category = Category.CONTROL
     params = (Param("MeshRes", Kind.NUMBER, default=20.0, min=5),
+              Param("GapCells", Kind.INT, default=4, min=1, max=20,
+                    doc="cells across gaps narrower than H (local refinement)"),
               Param("Margin", Kind.LENGTH, min=0, doc="default 10*H"),
               Param("AirTop", Kind.LENGTH, min=0, doc="default 15*H"),
               Param("Boundary", Kind.STRING, default="PML8", choices=("PML8", "MUR"),

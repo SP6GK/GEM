@@ -186,6 +186,8 @@ local x-axis (swaps left/right) — the only handedness control.
 | `MLIN` | 1,2 | **W**, **L**, Subst | rectangle | skrf `MLine`: Hammerstad–Jensen + Kirschning–Jansen dispersion, conductor/dielectric loss |
 | `MBEND` | 1,2 | **W**, Angle=90 (signed, +left, 0<\|A\|≤90), Miter=0 (0…0.95) | corner kite, optional miter | 90°: Gupta square corner / mitred bend (L–C–L), blended linearly in Miter 0…0.5; other angles: centreline line |
 | `MCURVE` | 1,2 | **W**, **Angle**, **Radius** (centreline) | arc | MLIN of length R·\|θ\| (approximation, documented) |
+| `MTAPER` | 1,2 | **W1**, **W2**, **L** | trapezoid (linear taper, centre-aligned) | cascade of ≥20 MLIN sections, each ≤ λg/50 at f_stop |
+| `MRSTUB` | 1 | **Wi** (feed width), **L** (input edge → outer arc, on axis), Angle=60 (sector, 0<A<180) | sector, input = straight edge of width Wi | March radial line (Bessel J/Y) with effective radii (qucsator msrstub) |
 | `MSTEP` | 1,2 | **W1**, **W2** | none (lines abut, centre-aligned) | Gupta (Gupta–Garg–Bahl) step: L1–C–L2 |
 | `MOPEN` | 1 | **W** | none | Kirschning–Jansen–Koster open-end ΔL → shunt C |
 | `MGAP` | 1,2 | **W**, **S** | none (pins S apart) | Kirschning–Jansen–Koster gap π-network |
@@ -215,6 +217,12 @@ qucsator values.
 - **MCLIN**: line A on y=0: pin1 (0,0), pin2 (L,0); line B on y=−(W+S):
   pin3 (L,·), pin4 (0,·). Flip puts line B on +y.
 - **MVIA**: pin1 at pad centre; heading is free (accepts any incoming line).
+- **MTAPER**: pin1 (0,0) out −x, width W1; pin2 (L,0) out +x, width W2;
+  straight edges from (0, ±W1/2) to (L, ±W2/2).
+- **MRSTUB**: pin1 (0,0) out −x, width Wi. Apex at x = −d0, d0 = Wi/2/tan(A/2);
+  the sector sides pass through (0, ±Wi/2); outer arc radius r_o = d0 + L
+  about the apex, so the stub reaches x = L on its axis. Inner radius
+  r_i = Wi/(2·sin(A/2)).
 
 ### 6.4 PORT semantics
 `PORT` is not a circuit element but the definition of an **RF port of the
@@ -284,7 +292,15 @@ written.
 - Substrate: box z∈[0,H] covering the full lateral domain (approximates a large
   board).
 - Metal: `ConductingSheet` (conductivity = Cond, thickness = T) at z=H
-  (D6). Option `Metal=thick`: metal box z∈[H, H+T] with conductivity.
+  (D6, default: zero geometric thickness). Option **`Metal=thick`**
+  (EMSETUP, or `gem sim --metal thick`): copper extruded z∈[H, H+T] —
+  conductive material (Cond) when lossy, PEC when `Losses=0`; the z mesh gets
+  its own line at H+T. The numerical port sections stay sheet (a thick strip
+  would cut the port's current probe), so there is a small sheet→thick
+  transition at each reference plane. Cost ≈1.3–1.8× run time (35 µm z cell).
+  Effect (M6): V1 S21 phase at 3 GHz −332.4° sheet / −331.9° thick / −330.7°
+  circuit; V7 \|S21\| at 1 GHz −23.71 / −23.51 / −23.46 dB — with thick
+  metal, circuit (which always uses T) and EM agree within 0.05 dB.
 - Dielectric loss: `kappa = 2π·f_tand·ε0·Er·TanD` with `f_tand` = SP centre
   frequency. **Exact at that frequency only**: the conductivity gives a nearly
   frequency-independent attenuation, so EM overstates dielectric loss below
@@ -310,8 +326,17 @@ written.
 - λ_min = c / (f_stop·√Er). Max cell **λ_min / MeshRes**, MeshRes default
   **20** (FR4 at 3 GHz → ≈2.4 mm).
 - Metal edges: thirds rule — lines at −⅓·d inside and +⅔·d outside the edge,
-  d = `edge_res` (default min(W/4, H/4)).
-- Substrate thickness: ≥ **4** cells over H (and fine cells near z=H).
+  d = min(W_min/4, H/4).
+- **Gaps** (M6): facing parallel copper edges closer than H get **GapCells**
+  (default 4) uniform cells across the gap, and their thirds rule uses that
+  cell; the rest of the board keeps d. Narrow gaps between non-parallel edges
+  fall back to a global d = gap/GapCells.
+- Substrate thickness: ≥ **4** cells over H. The z mesh is **graded (×1.4)
+  down to the finest lateral cell at the copper plane**, above and below it.
+  Without this, the fringing field across a gap is resolved by ~H/8 cells and
+  EM gap coupling is ~0.8 dB too high on FR4 (V7, M6 convergence study:
+  GapCells 2/4/6/8 → |S21| −23.66/−23.71/−23.74/−23.75 dB at 1 GHz; the
+  old global refinement needed 3× (15 min) to reach −23.6 dB).
 - Neighbouring cells grow by ≤ **1.5×** (`SmoothMeshLines`).
 - Collect fixed lines from all polygon edges, pin planes, port planes and via
   extents, then smooth; report cell count and estimated timestep before
@@ -347,7 +372,7 @@ written.
 - Runs in `<name>.gem/em/port_<n>/`; uses all CPU cores.
 
 ### 8.6 EMSETUP parameters
-`MeshRes=20, Margin=10·H, AirTop=15·H, Boundary=PML8|MUR, EndCrit=-40dB,
+`MeshRes=20, GapCells=4, Margin=10·H, AirTop=15·H, Boundary=PML8|MUR, EndCrit=-40dB,
 MaxTS=1e6, Metal=sheet|thick, Losses=1|0, Excite=all|<n,...>,
 Ftand=auto`. Absent symbol → all defaults.
 
@@ -374,7 +399,7 @@ circuit and EM describe the same copper.
 | Element | Model |
 |---|---|
 | MOPEN | Kirschning–Jansen–Koster end extension ΔL(u, εr, εeff(f)) → shunt C = ΔL·√εeff/(c0·Z0) |
-| MGAP | Kirschning–Jansen–Koster π-network: series Cs, shunt C1/C2 (open-end C scaled) |
+| MGAP | π-network. **Series Cs from an openEMS characterisation table (M6)**: 54 cases, Er 2.2/4.4/10 × W/H 0.3/1/3 × S/H 0.05/0.1/0.2/0.4/0.7/1 (lossless, sheet metal, GapCells=4 + z grading, 10·H feeds de-embedded with the EM-measured line), interpolated as ln(Cs/(ε0·W)) — natural cubic spline in ln(S/H), quadratic in ln(W/H) and ln(Er). Plus the copper side-wall term **ε0·T·W/S** (verified with 35 µm copper in EM: within 0.3 % for S/H 0.05–1). Outside the table: EM/KJK ratio at the nearest table point applied to KJK (info note). Shunt C1/C2: Kirschning–Jansen–Koster (open-end C scaled). Data `docs/data/gap_em_*.json`, regenerate with `tools/gap_sweep.py`. |
 | MSTEP | Gupta: shunt C at the step, series L split by the per-unit-length L of the two lines; C and L clamped ≥ 0 (the fits go negative for W_wide/W_narrow ≲ 1.3, i.e. the step is negligible there) |
 | MBEND 90° | Gupta square corner (Miter=0) and mitred bend (fit for Miter≈0.5): series L – shunt C – series L, no line length; for 0<M<0.5 C and L blend linearly; M>0.7 noted as extrapolation |
 | MBEND ≠90° | no model: ideal centreline line, with an info note |
@@ -382,6 +407,18 @@ circuit and EM describe the same copper.
 | MCROSS | Gupta/Wheeler cross with qucsator's asymmetric widths and Er correction (fit for Er=9.9, scaled by Z0/√εeff ratio); fit range 0.3 ≤ W/H ≤ 3 |
 | MCLIN | as "ideal" plus Kirschning–Jansen (1984) dispersion of even/odd εeff and Z0. Deviation from qucsator: P1 of the even/odd εeff dispersion uses the single-line form `0.27488 + (…)·u` (qucsator has `0.27488 · (…)·u`); with it both modes reduce to the single-line dispersion for S→∞ (tested). Impedance dispersion uses the single-line Z_L(f), εeff(f) of width W. |
 | MCURVE | MLIN of length R·\|θ\| (no curvature correction) |
+| MTAPER | same in both sets: cascade of uniform MLIN sections |
+| MRSTUB | same in both sets: March radial line, input impedance at r_ie of a radial line open at r_oe; r_ie from the thickness-corrected feed width, r_oe with the circular-disc fringing correction √(1 + 2H/(π εr r)(ln(πr/2H) + 1.7726)) (with εr, Wheeler/Shen; qucsator's "Giannini" variant omits εr); εeff of a line as wide as the mean chord; parallel-plate conductor loss + dielectric loss |
+
+Gap model accuracy (M6): KJK Cs is 3–65 % *below* converged openEMS over the
+table (U-shaped in S/H: closest near S/H≈0.2–0.4, worst for narrow lines on
+low Er and for S/H→0.05 or 1). The table reproduces 10 independent off-grid
+EM points within +3.8/−1.9 % (8 of 10 within 1.3 %); KJK misses them by
+−10…−41 %. The shunt part could not be extracted better than ±10 fF (it is a
+small part of S11≈−1 and follows the ripple of the measured port-line
+impedance), so KJK C1/C2 are kept; EM says they are too large (e.g. 7 vs
+20 fF at the V7 geometry) and can go negative for S/H→0 (missing strip
+capacitance between the reference planes).
 
 Tests (no qucsator available): open-end ΔL vs the Hammerstad–Jensen ΔL fit
 (within 8 %), open end ≡ line extension ΔL, gap → two open ends for large S,
@@ -456,14 +493,22 @@ extremum with parabolic refinement; 300-point sweep.
 |---|---|---|---|---|---|
 | V1 | Port line Z0 / εeff (EM) | — | — | 50.4 Ω / 3.36 | pass (HJ 50.4 Ω / 3.32) |
 | V2 | notch | 1.003 GHz (−2.9 %) | 1.039 GHz (+0.6 %) | 1.033 GHz | pass |
-| V3a | \|S11\| square @1.5 / 3 GHz | −61 / −57 dB | −23.5 / −17.9 dB | −24.1 / −17.0 dB | pass |
-| V3b | \|S11\| mitred M=0.57 @1.5 / 3 GHz | −61 / −57 dB | −34.1 / −28.4 dB | −33.1 / −27.6 dB | pass; mitred < square in EM |
-| V3 | S21 phase @3 GHz, square / mitred | −350.7° | −340.5° / −340.1° | −345.7° / −343.5° | bend L–C–L model has no length: ~3–5° short at 3 GHz |
+| V3a | \|S11\| square @1.5 / 3 GHz | −61 / −57 dB | −23.5 / −17.9 dB | −23.8 / −17.9 dB (3× mesh; 1×: −24.1 / −17.0) | pass |
+| V3b | \|S11\| mitred M=0.57 @1.5 / 3 GHz | −61 / −57 dB | −34.1 / −28.4 dB | −38.1 / −35.9 dB (M6, 3× mesh, converged) | mitred < square in EM; Gupta mitred fit (M≈0.5) reflects ~7 dB more than EM at this low level (\|Γ\| 0.038 vs 0.016) |
+| V3 | S21 phase @3 GHz, square / mitred | −350.7° | −340.5° / −340.1° | −345.1° / −344.1° (3× mesh) | bend L–C–L model has no length: ~4° short at 3 GHz |
 | V4 | centre / −3 dB BW / IL | 1.985 GHz (+4.7 %) / 350 MHz / 3.0 dB | 1.920 GHz (+1.3 %) / 340 MHz / 2.9 dB | 1.895 GHz / 370 MHz / 2.2 dB | centre pass; IL differs (EM dielectric loss exact at 1.5 GHz only, §13 Q3) |
 | V5 | isolation minimum | 1.498 GHz (−7.1 %) | 1.629 GHz (+1.0 %) | 1.612 GHz | pass |
 | V6 | passband peak / 2f0 notch | 0.938 (−5.6 %) / 1.953 GHz (−3.7 %) | 0.991 (−0.4 %) / 2.050 GHz (+1.1 %) | 0.994 / 2.028 GHz | pass |
-| V7 | \|S21\| @1 / 3 GHz | open | −24.8 / −15.6 dB | −23.1 / −13.9 dB (1× mesh); −23.6 / −14.4 dB (3×); ≈ −23.9 / −14.8 dB extrapolated | 0.9 dB low vs converged EM: gap Cs ≈ 10 % low |
+| V7 | \|S21\| @1 / 3 GHz | open | KJK (M5): −24.8 / −15.6 dB; EM table (M6): −23.46 / −14.32 dB | M6 mesh: −23.71 / −14.59 dB (GapCells 4), −23.85 dB converged (sheet) | M5: 1.0 dB low (Cs 12 % low). M6: within 0.12 dB of converged EM + thickness term (circuit includes 35 µm copper, default EM is sheet: +0.27 dB) |
 | V8 | notches | 1.303 (−3.2 %) / 1.907 GHz (−6.5 %) | 1.347 (0.0 %) / 2.030 GHz (−0.4 %) | 1.347 / 2.039 GHz | pass |
+| V9 | radial-stub notch (M6) | 1.944 GHz (−9.1 %, ideal tee) | 2.131 GHz (−0.4 %) | 2.140 GHz | pass (March model); notch depth −28 vs −33.5 dB (EM dielectric loss, §13 Q3) |
+| V10 | taper pair: S11 peak / max, S21 phase @3 GHz (M6) | — | 1.187 GHz / −7.0 dB / −451.6° | 1.188 GHz / −7.1 dB / −460.0° | pass on S11; phase 1.9 % short (0.5 % from sheet vs 35 µm copper, 1.4 % unexplained: narrow-line εeff or taper staircase) |
+| V11 | 90° MCURVE R=6 mm (R/W≈2) S11 @1.5 / 3 GHz, S21 phase (M6) | — | −52.7 / −46.7 dB, −393.1° | −29.9 / −29.0 dB, −393.4° (3× mesh; 1×: −29.5 / −26.5 dB) | phase pass (0.3°); EM reflection ≈ −29…−30 dB is not in the MCURVE line model (curvature changes the local impedance) |
+
+Mesh note (M6): staircased diagonal/curved edges converge slowly — at the
+default mesh the mitred bend's S11 is −30.5 dB at 3 GHz vs −35.9 dB converged
+(the square corner and the curve are within 1–2.5 dB). Low-level reflections
+of mitred/curved geometry need a refined mesh.
 
 Notes: the ideal set is consistently 3–7 % off wherever there are tees,
 crosses or open ends; the hammerstad set brings all resonances within 1.3 %.
@@ -483,7 +528,9 @@ mesh, so V4 (0.2 mm gaps) EM bandwidth is likely slightly wide as well. EM
 | M3 | Circuit engine + element models | V1–V6 circuit S-params plotted; model unit tests pass |
 | M4 | Mesher + openEMS builder + MSL ports + runner | V1 passes — **done**: port-line Z0 within 0.1 %, εeff within 1.5 % of Hammerstad–Jensen; S21 phase within 0.5 % |
 | M5 | "hammerstad" discontinuity models, validation suite V1–V8, overlay plots | All pass or deviations explained — **done**: resonances within 1.3 % of EM; known deviations: gap Cs ≈ 10 % low, bend phase, EM dielectric loss |
-| M6 | KiCad footprint export | Generated footprint imports into pcbnew |
+| M6 | MTAPER, MRSTUB, 90° MCURVE example; gap-aware EM mesh; EM-fitted MGAP Cs; `Metal=thick` option | V9–V11 circuit vs EM; gap model within 0.3 dB of converged EM over the fitted range — **done**: off-grid Cs within 3.8 % (KJK −10…−41 %), V7 within 0.05 dB of thick-metal EM |
+| M7 | Lumped R/L/C in layout and EM (pads + openEMS lumped element), mixed lumped/microstrip examples (Wilkinson, coupled-resonator filter); EM-characterised MCURVE correction | Circuit vs EM for the mixed examples; MCURVE S11 within 2 dB of converged EM |
+| M8 | KiCad footprint export | Generated footprint imports into pcbnew |
 | later | CPW/CPWG (+via fence), EM–circuit co-sim with lumped parts, multilayer, sweeps/optimisation, PySide6 GUI, nonlinear (Xyce/qucsator) | — |
 
 M3 and M4 can run in parallel after M2.
@@ -503,8 +550,18 @@ Open (defaults in place, revisit when relevant):
 3. EM dielectric loss over frequency (§8.1): decided 2026-11-27 to keep the
    single-frequency conductivity for now (exact at `Ftand`); revisit when loss
    accuracy matters.
-4. Gap model: Kirschning–Jansen–Koster Cs is ~10 % below converged EM for
-   S/H=0.19 on FR4 (V7). Keep, or add an empirical correction / alternative
-   gap model?
+4. ~~Gap model~~ — resolved in M6: EM-characterised Cs table + thickness
+   term (user chose the EM-fitted correction). **Deferred (user,
+   2026-11-27):** the shunt C1/C2 are still KJK (EM indicates they are too
+   large, e.g. 7 vs 20 fF at the V7 geometry). Planned method: end-coupled
+   λ/2 resonators (as Kirschning et al. measured) — resonance frequencies
+   are insensitive to the de-embedding noise that defeats the S11 extraction.
 5. Bends ≠ 90° and 90° bends with Miter outside 0…0.7 have no closed-form
-   model yet (centreline line / extrapolation).
+   model yet (centreline line / extrapolation). Not needed for now (user,
+   2026-11-27).
+6. ~~EM metal thickness~~ — decided 2026-11-27: default stays sheet (zero
+   thickness); `Metal=thick` / `--metal thick` is the precise option (§8.1).
+   Default comparisons carry the sheet offset (V1 phase 0.3 %, V7 +0.27 dB);
+   thick costs ≈1.3–1.8× run time (35 µm z cell).
+7. MCURVE has no curvature model; EM shows −26…−30 dB reflection for R/W≈2.
+   User decided 2026-11-27: add an EM-characterised correction (M7).

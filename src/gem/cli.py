@@ -131,6 +131,8 @@ def _run_circuit(design, path, out, model=None):
 
 def _run_em(design, diags, path, out, args):
     """Layout preview -> mesh -> confirmation -> openEMS (spec §7.1, §8)."""
+    if getattr(args, "metal", None):
+        design.em_setup.metal_model = args.metal
     from .em.openems import plan, simulate
     from .em.preview import render_mesh
     from .layout.placer import place
@@ -226,6 +228,8 @@ def main(argv: list[str] | None = None) -> int:
     sm.add_argument("--yes", action="store_true", help="run EM without asking for confirmation")
     sm.add_argument("--fast", action="store_true", help="EM smoke mode: coarse mesh, -20 dB end criterion")
     sm.add_argument("--show-mesh", action="store_true", help="also show the EM mesh preview window")
+    sm.add_argument("--metal", choices=("sheet", "thick"),
+                    help="EM copper model, overrides EMSETUP Metal= (default sheet: zero thickness)")
     sm.add_argument("--model", choices=("hammerstad", "ideal"),
                     help="circuit model set, overrides SP Model= (default hammerstad)")
     sm.set_defaults(func=cmd_sim)

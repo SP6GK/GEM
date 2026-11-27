@@ -140,7 +140,7 @@ def parse_netlist(xml_text: str, name: str = "design", source: str = "") -> tupl
         elif etype == "EMSETUP":
             ems.append(ref)
             design.em_setup = EMSetup(
-                mesh_res=params["MeshRes"], margin=params.get("Margin"), air_top=params.get("AirTop"),
+                mesh_res=params["MeshRes"], gap_cells=params["GapCells"], margin=params.get("Margin"), air_top=params.get("AirTop"),
                 boundary=params["Boundary"].upper(), end_crit_db=params["EndCrit"],
                 max_timesteps=int(params["MaxTS"]), metal_model=params["Metal"].lower(),
                 losses=bool(params["Losses"]), excite=params["Excite"], f_tand=params.get("Ftand"))

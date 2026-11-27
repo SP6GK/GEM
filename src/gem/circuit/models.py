@@ -172,3 +172,21 @@ def coupled_lines(freq: rf.Frequency, w: float, sgap: float, length: float, s: S
             (si, li), (sj, lj) = idx[pi], idx[pj]
             S[:, i, j] = (a if li == lj else b)[:, si, sj]
     return rf.Network(frequency=freq, s=S, z0=Z_REF, name=name)
+
+
+def taper(freq: rf.Frequency, w1: float, w2: float, length: float, s: Substrate, name: str) -> rf.Network:
+    """Linear taper W1 -> W2: cascade of uniform MLine sections (staircase approximation).
+
+    Sections: at least 20 and each at most lambda_g/50 at the highest
+    frequency, so the staircase error is far below the line-model accuracy.
+    """
+    lam = C0 / (freq.f.max() * math.sqrt(s.er))
+    n = max(20, int(math.ceil(length / (lam / 50))))
+    dl = length / n
+    net = None
+    for k in range(n):
+        w = w1 + (w2 - w1) * (k + 0.5) / n
+        sec = mline_media(freq, w, s).line(dl, "m")
+        net = sec if net is None else net ** sec
+    net.name = name
+    return net

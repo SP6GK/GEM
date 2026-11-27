@@ -23,7 +23,8 @@ from gem.results import plot                     # noqa: E402
 
 EX = Path(__file__).resolve().parents[1] / "examples"
 NAMES = ["V1_mlin50", "V2_open_stub", "V3a_bend_square", "V3b_bend_mitred", "V4_coupled_bpf",
-         "V5_branchline", "V6_shorted_stub", "V7_series_gap", "V8_cross_stubs"]
+         "V5_branchline", "V6_shorted_stub", "V7_series_gap", "V8_cross_stubs", "V9_radial_stub",
+         "V10_taper", "V11_curved_bend"]
 
 
 def peak(f, y, mode):
@@ -42,27 +43,35 @@ def at(f, y, f0):
 
 
 def metrics(name: str, n: rf.Network) -> dict[str, float]:
+    tag = name.split("_")[0].rstrip("ab")          # V1 ... V11 (V3a/V3b -> V3)
     f, s = n.f / 1e9, n.s_db
     ph21 = np.degrees(np.unwrap(np.angle(n.s[:, 1, 0])))
-    if name.startswith("V1"):
+    if tag == "V1":
         return {"S21 phase@3G deg": ph21[-1], "S11 max dB": s[:, 0, 0].max()}
-    if name.startswith("V2"):
+    if tag == "V2":
         return {"notch GHz": peak(f, s[:, 1, 0], "min")}
-    if name.startswith("V3"):
+    if tag == "V3":
         return {"S11@1.5G dB": at(f, s[:, 0, 0], 1.5), "S11@3G dB": s[-1, 0, 0], "S21 phase@3G deg": ph21[-1]}
-    if name.startswith("V4"):
+    if tag == "V4":
         band = f[s[:, 1, 0] > s[:, 1, 0].max() - 3]
         return {"centre GHz": (band.min() + band.max()) / 2, "BW MHz": (band.max() - band.min()) * 1e3,
                 "IL dB": -s[:, 1, 0].max()}
-    if name.startswith("V5"):
+    if tag == "V5":
         return {"isol min GHz": peak(f, s[:, 3, 0], "min"), "S11 min GHz": peak(f, s[:, 0, 0], "min")}
-    if name.startswith("V6"):
+    if tag == "V6":
         hi = f > 1.5
         return {"peak GHz": peak(f, s[:, 1, 0], "max"), "notch GHz": peak(f[hi], s[hi, 1, 0], "min")}
-    if name.startswith("V7"):
+    if tag == "V7":
         return {"S21@1G dB": at(f, s[:, 1, 0], 1.0), "S21@3G dB": s[-1, 1, 0],
                 "S21 phase@1G deg": at(f, ph21, 1.0)}
-    if name.startswith("V8"):
+    if tag == "V9":
+        return {"notch GHz": peak(f, s[:, 1, 0], "min"), "notch depth dB": s[:, 1, 0].min()}
+    if tag == "V10":
+        return {"S11 max dB": s[:, 0, 0].max(), "S11 peak GHz": peak(f[f > 0.5], s[f > 0.5, 0, 0], "max"),
+                "S21 phase@3G deg": ph21[-1]}
+    if tag == "V11":
+        return {"S11@1.5G dB": at(f, s[:, 0, 0], 1.5), "S11@3G dB": s[-1, 0, 0], "S21 phase@3G deg": ph21[-1]}
+    if tag == "V8":
         lo, hi = f < 1.6, f >= 1.6
         return {"notch 1 GHz": peak(f[lo], s[lo, 1, 0], "min"), "notch 2 GHz": peak(f[hi], s[hi, 1, 0], "min")}
     return {}
@@ -79,7 +88,7 @@ def main(argv: list[str]) -> int:
             for x in notes:
                 print("   ", x)
         out = EX / name / f"{name}.gem"
-        emf = override.get(name[:3].rstrip("_")) or next(out.glob("em.s*p"), None)
+        emf = override.get(name.split("_")[0]) or next(out.glob("em.s*p"), None)
         if emf:
             em = rf.Network(str(emf))
             res["EM"] = em if len(em.f) == len(res["ideal"].f) else em.interpolate(res["ideal"].frequency)

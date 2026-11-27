@@ -89,9 +89,65 @@ def _merge(lines: list[float], tol: float) -> np.ndarray:
     return np.array(out)
 
 
+@dataclass
+class _Edge:
+    axis: str               # 'x': edge of constant x (vertical), 'y': constant y
+    c: float                # its coordinate (mm)
+    lo: float               # extent along the edge
+    hi: float
+    out: int                # +1: copper lies on the -axis side (outward normal +axis)
+    res: float              # edge cell size for the thirds rule (mm)
+
+
+def _axis_edges(copper: list[Polygon], d: float) -> tuple[list[_Edge], list[tuple[float, float]]]:
+    """Axis-aligned copper edges, and staircase points along all other edges (every ~d)."""
+    edges, verts = [], []
+    for poly in copper:
+        body = poly.buffer(1e-9)
+        for ring in [poly.exterior, *poly.interiors]:
+            pts = list(ring.coords)
+            for (ax, ay), (bx, by) in zip(pts[:-1], pts[1:]):
+                if abs(ax - bx) < 1e-9 and abs(ay - by) > 1e-9:
+                    out = -1 if body.contains(_pt(ax + 1e-6, (ay + by) / 2)) else 1
+                    edges.append(_Edge("x", ax, min(ay, by), max(ay, by), out, d))
+                elif abs(ay - by) < 1e-9 and abs(ax - bx) > 1e-9:
+                    out = -1 if body.contains(_pt((ax + bx) / 2, ay + 1e-6)) else 1
+                    edges.append(_Edge("y", ay, min(ax, bx), max(ax, bx), out, d))
+                else:
+                    n = max(1, int(math.ceil(max(abs(bx - ax), abs(by - ay)) / d)))
+                    verts += [(ax + (bx - ax) * k / n, ay + (by - ay) * k / n) for k in range(n + 1)]
+    return edges, verts
+
+
+def _gaps(edges: list[_Edge], h: float, cells: int) -> list[tuple[str, float, float, float]]:
+    """Facing parallel edges closer than h: refine them to gap/cells.
+
+    Returns (axis, low edge coordinate, high edge coordinate, cell) per gap and
+    lowers the edges' thirds-rule cell size accordingly.
+    """
+    out = []
+    for i, a in enumerate(edges):
+        for b in edges[i + 1:]:
+            if a.axis != b.axis or a.out == b.out:
+                continue
+            lo, hi = (a, b) if a.c < b.c else (b, a)
+            g = hi.c - lo.c
+            if lo.out != 1 or not 1e-9 < g < h or min(a.hi, b.hi) - max(a.lo, b.lo) <= 1e-9:
+                continue
+            cell = g / cells
+            a.res, b.res = min(a.res, cell), min(b.res, cell)
+            out.append((a.axis, lo.c, hi.c, cell))
+    return out
+
+
 def plan(design: Design, layout: Layout, fast: bool = False,
          refine: float = 1.0) -> tuple[EMPlan | None, list[Diagnostic]]:
-    """Mesh/port/domain plan. refine > 1 divides all cell sizes (convergence studies)."""
+    """Mesh/port/domain plan. refine > 1 divides all cell sizes (convergence studies).
+
+    Edges get the thirds rule with cell d = min(H/4, W_min/4); gaps narrower
+    than H between facing edges get GapCells uniform cells (local refinement),
+    and the z mesh is graded down to the finest lateral cell at the copper.
+    """
     diags: list[Diagnostic] = []
     s, em, sw = layout.substrate, design.em_setup, design.sweep
     h = s.h * MM
@@ -106,11 +162,15 @@ def plan(design: Design, layout: Layout, fast: bool = False,
     widths = [p.width * MM for pe in layout.elements for p in pe.geom.pins.values() if p.width]
     w_min = min(widths) if widths else h
     gap_min = min((a.distance(b) for i, a in enumerate(copper) for b in copper[i + 1:]), default=math.inf)
-    if fast:
-        d = min(h / 2, w_min / 2, gap_min / 1.5)
-    else:
-        d = min(h / 4, w_min / 4, gap_min / 2)
-    d /= refine
+    d = (min(h / 2, w_min / 2) if fast else min(h / 4, w_min / 4)) / refine
+    gap_cells = 2 if fast else em.gap_cells
+    edges, verts = _axis_edges(copper, d)
+    gaps = _gaps(edges, h, max(1, int(round(gap_cells * refine))))
+    if gap_min < h and gap_min < min((g[2] - g[1] for g in gaps), default=math.inf) - 1e-6:
+        d = min(d, gap_min / gap_cells / refine)       # narrow gap between non-parallel edges
+        for e in edges:
+            e.res = min(e.res, d)
+    d_min = min([d] + [e.res for e in edges])
 
     # ---- ports ----
     ports: list[EMPort] = []
@@ -163,21 +223,13 @@ def plan(design: Design, layout: Layout, fast: bool = False,
 
     # ---- fixed mesh lines ----
     fixed = {"x": [lo["x"], hi["x"]], "y": [lo["y"], hi["y"]]}
-    for poly in copper:
-        for ring in [poly.exterior, *poly.interiors]:
-            pts = list(ring.coords)
-            for (ax, ay), (bx, by) in zip(pts[:-1], pts[1:]):
-                if abs(ax - bx) < 1e-9 and abs(ay - by) > 1e-9:          # edge of constant x
-                    inside = poly.buffer(1e-9).contains(_pt(ax + d / 10, (ay + by) / 2))
-                    sgn = 1 if inside else -1
-                    fixed["x"] += [ax + sgn * d / 3, ax - sgn * 2 * d / 3]
-                elif abs(ay - by) < 1e-9 and abs(ax - bx) > 1e-9:        # edge of constant y
-                    inside = poly.buffer(1e-9).contains(_pt((ax + bx) / 2, ay + d / 10))
-                    sgn = 1 if inside else -1
-                    fixed["y"] += [ay + sgn * d / 3, ay - sgn * 2 * d / 3]
-                else:                                                      # diagonal / curved: staircase
-                    fixed["x"] += [ax, bx]
-                    fixed["y"] += [ay, by]
+    for e in edges:                      # thirds rule: 1/3 cell on the copper side, 2/3 outside
+        fixed[e.axis] += [e.c - e.out * e.res / 3, e.c + e.out * 2 * e.res / 3]
+    for ax, a, b, cell in gaps:          # uniform cells across the gap
+        first, last = a + 2 * cell / 3, b - 2 * cell / 3
+        n = max(1, int(round((last - first) / cell)))
+        fixed[ax] += list(np.linspace(first, last, n + 1))
+    soft = {"x": [v[0] for v in verts], "y": [v[1] for v in verts]}   # staircase of slanted edges
     for v in layout.vias:
         for ax, c in (("x", v.x * MM), ("y", v.y * MM)):
             fixed[ax] += [c, c - v.drill / 2 * MM, c + v.drill / 2 * MM]
@@ -190,13 +242,29 @@ def plan(design: Design, layout: Layout, fast: bool = False,
     grid = ContinuousStructure().GetGrid()
     grid.SetDeltaUnit(1e-3)
     for a in "xy":
-        merged = _merge([v for v in fixed[a] if lo[a] - 1e-9 <= v <= hi[a] + 1e-9], d / 4)
+        merged = _merge([v for v in fixed[a] if lo[a] - 1e-9 <= v <= hi[a] + 1e-9], d_min / 4)
+        for v in sorted(set(soft[a])):   # only where they do not create cells below d/2
+            if lo[a] < v < hi[a] and np.min(np.abs(merged - v)) >= d / 2:
+                merged = np.sort(np.append(merged, v))
         grid.SetLines(a, merged)
         grid.SmoothMeshLines(a, max_res, 1.4)
         lines[a] = np.array(grid.GetLines(a))
     nz = max(int(4 * refine), min(int(8 * refine), int(math.ceil(h / (2 * d)))))
-    zfix = list(np.linspace(0, h, nz + 1)) + [h + h / nz, h + air]
-    grid.SetLines("z", _merge(zfix, 1e-6))
+    dz = h / nz
+    if d_min < dz:                       # grade z down to the finest lateral cell at the copper plane
+        graded, step, z = [], d_min, 0.0
+        while step < dz:
+            z += step
+            graded += [h - z, h + z]
+            step *= 1.4
+        zfix = list(np.linspace(0, h - z, max(1, int(math.ceil((h - z) / dz))) + 1)) + graded + [h, h + air]
+    else:
+        zfix = list(np.linspace(0, h, nz + 1)) + [h + dz, h + air]
+    ztol = d_min / 4
+    if em.metal_model == "thick" and s.t > 0:
+        zfix.append(h + s.t * MM)            # top face of thick copper: keep it as its own cell
+        ztol = min(ztol, s.t * MM / 2)
+    grid.SetLines("z", _merge(zfix, ztol))
     grid.SmoothMeshLines("z", max_res_air, 1.4)
     lines["z"] = np.array(grid.GetLines("z"))
 
@@ -207,7 +275,7 @@ def plan(design: Design, layout: Layout, fast: bool = False,
     f_tand = em.f_tand or (sw.start + sw.stop) / 2
     kappa = 2 * math.pi * f_tand * EPS0 * s.er * s.tand if em.losses else 0.0
     end_db = -20.0 if fast else em.end_crit_db
-    p = EMPlan(lines=lines, boundaries=boundaries, ports=ports, h=h, edge_res=d, max_res=max_res,
+    p = EMPlan(lines=lines, boundaries=boundaries, ports=ports, h=h, edge_res=d_min, max_res=max_res,
                ext_cell=ext_cell, f=sw.freqs(), f_max=f_max, kappa=kappa,
                end_criteria=10 ** (end_db / 10), max_timesteps=int(em.max_timesteps))
     if s.tand and em.losses:
@@ -249,9 +317,9 @@ def build(design: Design, layout: Layout, pl: EMPlan, excite: int):
         copper = csx.AddMetal("copper")
     else:
         copper = csx.AddConductingSheet("copper", conductivity=s.cond, thickness=s.t)
-    thick = em.metal_model == "thick" and em.losses
+    thick = em.metal_model == "thick" and s.t > 0
     if thick:
-        solid = csx.AddMaterial("copper_thick", kappa=s.cond)
+        solid = csx.AddMaterial("copper_thick", kappa=s.cond) if em.losses else csx.AddMetal("copper_thick")
     for pe in layout.elements:
         for poly in pe.geom.polygons:
             xs = [x * MM for x, _ in poly.exterior.coords[:-1]]
@@ -315,8 +383,10 @@ def _waves(port, ext_m: float, z0: float):
     return k * (v2 + z0 * i2), k * (v2 - z0 * i2)
 
 
-def simulate(design: Design, layout: Layout, pl: EMPlan, out_dir: Path,
-             progress=print) -> tuple[rf.Network | None, list[Diagnostic]]:
+def simulate(design: Design, layout: Layout, pl: EMPlan, out_dir: Path, progress=print,
+             port_lines: dict | None = None) -> tuple[rf.Network | None, list[Diagnostic]]:
+    """Run openEMS once per excited port. If `port_lines` is a dict, it receives
+    {port number: (Z_line, gamma)} measured on the numerical port sections."""
     diags: list[Diagnostic] = []
     n = len(pl.ports)
     excite = list(range(1, n + 1))
@@ -349,6 +419,9 @@ def simulate(design: Design, layout: Layout, pl: EMPlan, out_dir: Path,
             op.CalcPort(str(sim_dir), f)
             waves[p.number] = _waves(op, p.ext * 1e-3, p.z0)
         if j == excite[0]:
+            if port_lines is not None:
+                port_lines.update({p.number: (np.array(op.Z_ref), 1j * np.array(op.beta))
+                                   for p, op in zip(pl.ports, ports)})
             k = int(np.argmin(abs(f - (f[0] + f[-1]) / 2)))
             for p, op in zip(pl.ports, ports):
                 eeff = (np.real(op.beta[k]) / (2 * np.pi * f[k] / C0)) ** 2

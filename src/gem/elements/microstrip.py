@@ -14,6 +14,7 @@ from shapely.geometry import Polygon
 
 from ..circuit import hammerstad as hm
 from ..circuit import models as cm
+from ..circuit import radial
 from ..layout.geometry import LocalGeometry, PinFrame, Via, circle, rect
 from ..units import Kind
 from .base import FLIP, SUBST, W, Category, ElementType, Param, ParamError, register
@@ -190,6 +191,68 @@ class MSTEP(_Physical):
 
 
 @register
+class MTAPER(_Physical):
+    name = "MTAPER"
+    pins = ("1", "2")
+    params = (W("W1"), W("W2"), Param("L", Kind.LENGTH, required=True, min=0, exclusive_min=True), SUBST)
+    ref_prefix = "TP"
+    description = "Linear microstrip taper W1 -> W2"
+    example_value = "W1=3.02mm, W2=1mm, L=20mm"
+
+    @classmethod
+    def pin_width(cls, p, pin):
+        return p["W1"] if pin == "1" else p["W2"]
+
+    @classmethod
+    def geometry(cls, p):
+        w1, w2, l = p["W1"], p["W2"], p["L"]
+        return LocalGeometry([Polygon([(0, -w1 / 2), (l, -w2 / 2), (l, w2 / 2), (0, w1 / 2)])],
+                             {"1": PinFrame(0, 0, PI, w1), "2": PinFrame(l, 0, 0.0, w2)})
+
+    @classmethod
+    def circuit(cls, p, subst, freq, ctx):
+        return cm.taper(freq, p["W1"], p["W2"], p["L"], subst, ctx.name)
+
+
+@register
+class MRSTUB(_Physical):
+    name = "MRSTUB"
+    pins = ("1",)
+    params = (W("Wi", "feed (input) width"),
+              Param("L", Kind.LENGTH, required=True, min=0, exclusive_min=True,
+                    doc="length from the input edge to the outer arc, along the axis"),
+              Param("Angle", Kind.ANGLE, default=60.0, min=0, max=180, exclusive_min=True,
+                    doc="sector angle"), SUBST)
+    ref_prefix = "RS"
+    description = "Microstrip radial stub (sector, fed at its narrow edge)"
+    example_value = "Wi=1mm, L=10mm, Angle=60"
+    ARC_DEG = 3.0
+
+    @classmethod
+    def validate(cls, p: dict[str, Any]) -> None:
+        if p["Angle"] >= 180:
+            raise ParamError("Angle must be below 180")
+
+    @classmethod
+    def pin_width(cls, p, pin):
+        return p["Wi"]
+
+    @classmethod
+    def geometry(cls, p):
+        wi, l, th = p["Wi"], p["L"], math.radians(p["Angle"])
+        d0 = wi / 2 / math.tan(th / 2)              # apex sits at x = -d0
+        ro = d0 + l
+        n = max(8, math.ceil(p["Angle"] / cls.ARC_DEG))
+        arc = [(-d0 + ro * math.cos(a), ro * math.sin(a))
+               for a in (-th / 2 + th * i / n for i in range(n + 1))]
+        return LocalGeometry([Polygon([(0, -wi / 2), *arc, (0, wi / 2)])], {"1": PinFrame(0, 0, PI, wi)})
+
+    @classmethod
+    def circuit(cls, p, subst, freq, ctx):
+        return radial.radial_stub(freq, p["Wi"], p["L"], math.radians(p["Angle"]), subst, ctx.name)
+
+
+@register
 class MOPEN(_Physical):
     name = "MOPEN"
     pins = ("1",)
@@ -225,6 +288,9 @@ class MGAP(_Physical):
     @classmethod
     def circuit(cls, p, subst, freq, ctx):
         if ctx.hammerstad:
+            if not hm.gap_cs_em(p["W"], p["S"], subst)[1]:
+                ctx.note("gap outside the EM-characterised range (S/H 0.05-1, W/H 0.3-3, Er 2.2-10); "
+                         "Cs extrapolated from the nearest table point")
             return hm.gap(freq, p["W"], p["S"], subst, ctx.name)
         return cm.rf.Network(frequency=freq, s=cm.np.tile(cm.np.eye(2), (len(freq), 1, 1)),
                              z0=cm.Z_REF, name=ctx.name)      # ideal: two opens, no coupling

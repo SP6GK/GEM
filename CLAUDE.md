@@ -43,6 +43,9 @@ tell the user.
 - Never stash or overwrite the user's edits in `examples/`; read committed versions with `git show HEAD:<path>`.
 - Circuit model sets vs EM (needs `em.sNp` from `gem sim --em` in each example):
   `.venv/bin/python tools/validate_models.py [--plots]` → table + `<name>.gem/models/`.
+- Gap EM characterisation (~30 min): `.venv/bin/python tools/gap_sweep.py docs/data/gap_em_sheet.json`,
+  then `tools/gap_sweep.py --emit docs/data/gap_em_sheet.json src/gem/circuit/gap_table.py`.
+  Shunt C of a gap cannot be extracted reliably by de-embedding (S11≈−1); Cs (from Y21) can.
 
 ## openEMS pitfalls (learned in M4)
 - `FDTD.Run()` chdirs into the sim dir and `cleanup=True` empties it: use absolute paths, keep logs outside.

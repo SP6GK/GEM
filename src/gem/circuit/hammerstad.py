@@ -5,7 +5,8 @@ ported to numpy. Reference planes coincide with the §6.3 layout pins.
 
 - open end      Kirschning, Jansen, Koster (1981) end extension dL
                 -> C_end = dL * sqrt(eeff(f)) / (c0 * Z0(f))
-- gap           Kirschning, Jansen, Koster pi-network (Cs series, C1/C2 shunt)
+- gap           pi-network: series Cs from an openEMS characterisation table
+                (M6, + copper side-wall term), shunt C1/C2 Kirschning, Jansen, Koster
 - step          Gupta, Garg, Bahl: shunt C at the step, series L split by the
                 per-unit-length inductance of the two lines
 - 90° corner    Gupta (square corner), 90° mitred bend: Gupta; T-network L-C-L
@@ -28,6 +29,8 @@ from skrf.circuit import Circuit
 from ..design import Substrate
 from . import models as cm
 from .models import C0, ETA0, Z_REF
+
+EPS0 = 8.8541878128e-12
 
 TINY = 1e-30
 
@@ -104,20 +107,26 @@ def open_end(freq: rf.Frequency, w: float, s: Substrate, name: str) -> rf.Networ
 
 # ---- gap ----------------------------------------------------------------------
 
-def gap_caps(freq: rf.Frequency, w1: float, w2: float, sgap: float, s: Substrate):
-    """(Cs series, C1 shunt at pin 1, C2 shunt at pin 2) of a series gap."""
+def _kjk_cs(w1: float, w2: float, sgap: float, s: Substrate) -> float:
+    """Kirschning-Jansen-Koster series gap capacitance (w1 <= w2)."""
+    r, u, g = w2 / w1, w1 / s.h, sgap / s.h
+    q5 = 1.23 / (1 + 0.12 * (r - 1) ** 0.9)
+    q1 = 0.04598 * (0.03 + u ** q5) * (0.272 + 0.07 * s.er)
+    return 5e-10 * s.h * math.exp(-1.86 * g) * q1 * (1 + 4.19 * (1 - math.exp(-0.785 * math.sqrt(1 / u) * r)))
+
+
+def gap_caps_kjk(freq: rf.Frequency, w1: float, w2: float, sgap: float, s: Substrate):
+    """(Cs series, C1 shunt at pin 1, C2 shunt at pin 2), Kirschning-Jansen-Koster."""
     flip = w2 < w1
     if flip:
         w1, w2 = w2, w1
     c1 = open_end_c(freq, w1, s)
     c2 = open_end_c(freq, w2, s)
     r, u, g = w2 / w1, w1 / s.h, sgap / s.h
-    q5 = 1.23 / (1 + 0.12 * (r - 1) ** 0.9)
-    q1 = 0.04598 * (0.03 + u ** q5) * (0.272 + 0.07 * s.er)
     q2 = 0.107 * (u + 9) * g ** 3.23 + 2.09 * g ** 1.05 * (1.5 + 0.3 * u) / (1 + 0.6 * u)
     q3 = math.exp(-0.5978 * r ** 1.35) - 0.55
     q4 = math.exp(-0.5978 * r ** -1.35) - 0.55
-    cs = 5e-10 * s.h * math.exp(-1.86 * g) * q1 * (1 + 4.19 * (1 - math.exp(-0.785 * math.sqrt(1 / u) * r)))
+    cs = _kjk_cs(w1, w2, sgap, s)
     c1 = c1 * (q2 + q3) / (q2 + 1)
     c2 = c2 * (q2 + q4) / (q2 + 1)
     if flip:
@@ -125,8 +134,58 @@ def gap_caps(freq: rf.Frequency, w1: float, w2: float, sgap: float, s: Substrate
     return cs, c1, c2
 
 
+def _lagrange3(xs, ys, x: float) -> float:
+    (x0, x1, x2), (y0, y1, y2) = xs, ys
+    return (y0 * (x - x1) * (x - x2) / ((x0 - x1) * (x0 - x2)) + y1 * (x - x0) * (x - x2) / ((x1 - x0) * (x1 - x2))
+            + y2 * (x - x0) * (x - x1) / ((x2 - x0) * (x2 - x1)))
+
+
+def gap_cs_em(w: float, sgap: float, s: Substrate) -> tuple[float, bool]:
+    """EM-characterised series capacitance of a symmetric gap, sheet metal (M6).
+
+    Interpolates the openEMS table (gem.circuit.gap_table): natural cubic
+    spline in ln(S/H), quadratic in ln(W/H) and ln(Er). Outside the table the
+    EM/KJK ratio at the nearest table point is applied to KJK. Returns
+    (Cs, inside_table).
+    """
+    from scipy.interpolate import CubicSpline
+    from . import gap_table as gt
+    g, u, er = sgap / s.h, w / s.h, s.er
+
+    def clamp(v, axis):
+        return min(max(v, axis[0]), axis[-1])
+    gc, uc, ec = clamp(g, gt.G), clamp(u, gt.U), clamp(er, gt.ER)
+    inside = (gc, uc, ec) == (g, u, er)
+    lg = [math.log(v) for v in gt.G]
+    per_u = [[float(CubicSpline(lg, gt.LN_CS[i][j], bc_type="natural")(math.log(gc))) for j in range(3)]
+             for i in range(3)]
+    lu, le = [math.log(v) for v in gt.U], [math.log(v) for v in gt.ER]
+    per_er = [_lagrange3(lu, per_u[i], math.log(uc)) for i in range(3)]
+    val = _lagrange3(le, per_er, math.log(ec))
+    sc = Substrate(s.name, ec, s.h, s.t, s.tand, s.cond)
+    cs_table = EPS0 * uc * s.h * math.exp(val)
+    if inside:
+        return cs_table, True
+    ratio = cs_table / _kjk_cs(uc * s.h, uc * s.h, gc * s.h, sc)
+    return ratio * _kjk_cs(w, w, sgap, s), False
+
+
+def gap_caps(freq: rf.Frequency, w1: float, w2: float, sgap: float, s: Substrate):
+    """(Cs, C1, C2, inside_table) of the "hammerstad" gap model (M6):
+
+    Cs from the openEMS table (sheet metal) plus the side-wall capacitance of
+    the copper thickness, eps0 * T * W / S (verified in EM for 35 um copper);
+    C1, C2 Kirschning-Jansen-Koster (EM extraction of the shunt part was not
+    accurate enough to improve on it, spec §13).
+    """
+    _, c1, c2 = gap_caps_kjk(freq, w1, w2, sgap, s)
+    w = math.sqrt(w1 * w2)
+    cs, inside = gap_cs_em(w, sgap, s)
+    return cs + EPS0 * s.t * w / sgap, c1, c2, inside
+
+
 def gap(freq: rf.Frequency, w: float, sgap: float, s: Substrate, name: str) -> rf.Network:
-    cs, c1, c2 = gap_caps(freq, w, w, sgap, s)
+    cs, c1, c2, _ = gap_caps(freq, w, w, sgap, s)
     jw = 2j * np.pi * freq.f
     y = np.empty((len(freq), 2, 2), dtype=complex)
     y[:, 0, 0] = jw * (c1 + cs)

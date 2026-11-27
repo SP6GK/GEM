@@ -49,3 +49,44 @@ def test_v1_em_smoke(tmp_path):
     k = np.argmin(abs(net.f - 1e9))
     assert abs(np.angle(net.s[k, 1, 0] / cn.s[k, 1, 0], deg=True)) < 3
     assert net.s_db[k, 0, 0] < -20
+
+
+def test_gap_mesh_refinement():
+    """GapCells uniform cells across a gap narrower than H; z graded to the finest cell at the copper."""
+    import importlib.util
+    pytest.importorskip("CSXCAD")
+    spec = importlib.util.spec_from_file_location("gap_sweep", Path(__file__).resolve().parents[1] / "tools" / "gap_sweep.py")
+    gs = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(gs)
+    from gem.em.openems import plan
+    from gem.layout.placer import place
+    d = gs.gap_design(4.4, 1.0, 0.2)               # W = H = 1.6 mm, S = 0.32 mm
+    lay, _ = place(d)
+    x_gap = (gs.LF * 1e3, gs.LF * 1e3 + 0.32)       # gap between the TL1 and TL2 copper (mm)
+    for cells in (4, 6):
+        d.em_setup.gap_cells = cells
+        pl, _ = plan(d, lay)
+        x = pl.lines["x"]
+        inside = x[(x > x_gap[0] + 1e-6) & (x < x_gap[1] - 1e-6)]
+        assert len(inside) + 1 >= cells             # at least `cells` cells across the gap
+        dz = np.diff(pl.lines["z"])
+        k = int(np.argmin(abs(pl.lines["z"] - 1.6)))
+        assert min(dz[k - 1], dz[k]) == pytest.approx(0.32 / cells, rel=0.05)
+
+
+def test_thick_metal_keeps_top_face_line():
+    """Metal=thick: a z line at H+T survives merging even when T < finest cell / 4."""
+    import importlib.util
+    pytest.importorskip("CSXCAD")
+    spec = importlib.util.spec_from_file_location("gap_sweep", Path(__file__).resolve().parents[1] / "tools" / "gap_sweep.py")
+    gs = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(gs)
+    from gem.em.openems import plan
+    from gem.layout.placer import place
+    d = gs.gap_design(4.4, 1.0, 1.0, t=35e-6)      # wide gap: finest cell 0.4 mm >> 4*T
+    lay, _ = place(d)
+    z = plan(d, lay)[0].lines["z"]
+    assert np.min(np.abs(z - 1.635)) < 1e-6 and np.min(np.abs(z - 1.6)) < 1e-6
+    d.em_setup.metal_model = "sheet"
+    z = plan(d, lay)[0].lines["z"]
+    assert np.min(np.abs(z - 1.635)) > 1e-3

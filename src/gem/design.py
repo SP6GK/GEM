@@ -58,6 +58,7 @@ class Sweep:
 @dataclass
 class EMSetup:
     mesh_res: float = 20.0
+    gap_cells: int = 4               # cells across gaps narrower than H (local refinement)
     margin: float | None = None      # None -> 10*H
     air_top: float | None = None     # None -> 15*H
     boundary: str = "PML8"

@@ -294,7 +294,43 @@ def v8():
     return s
 
 
+def v9():
+    s = Sch("V9_radial_stub", "V9: radial stub on a tee (band-stop)")
+    s.header(["V9 - MRSTUB (Wi=1 mm, L=10 mm, 60 deg) fed by a 2 mm, 1 mm wide line from an MTEE.",
+              "Check: notch frequency circuit vs EM within 2 %."])
+    tl1, finish = through(s, "25mm", "25mm")
+    te = s.attach(tl1["2"], "MTEE", "TE1", f"W1={W50}, W2={W50}, W3=1mm")
+    feed = s.attach(te["3"], "MLIN", "TL3", "W=1mm, L=2mm", d=(0, -1), rot=90)
+    s.attach(feed["2"], "MRSTUB", "RS1", "Wi=1mm, L=10mm, Angle=60", d=(0, -1), rot=90)
+    finish(te["2"])
+    return s
+
+
+def v10():
+    s = Sch("V10_taper", "V10: linear tapers 50 Ohm -> 1 mm line -> 50 Ohm")
+    s.header(["V10 - MTAPER 3.02 -> 1 mm over 15 mm, 20 mm of 1 mm line, MTAPER back to 3.02 mm.",
+              "Check: |S11| ripple and S21 phase circuit vs EM."])
+    tl1, finish = through(s, "10mm", "10mm")
+    tp1 = s.attach(tl1["2"], "MTAPER", "TP1", f"W1={W50}, W2=1mm, L=15mm")
+    tl3 = s.attach(tp1["2"], "MLIN", "TL3", "W=1mm, L=20mm")
+    tp2 = s.attach(tl3["2"], "MTAPER", "TP2", f"W1=1mm, W2={W50}, L=15mm")
+    finish(tp2["2"])
+    return s
+
+
+def v11():
+    s = Sch("V11_curved_bend", "V11: 90 deg curved bend (MCURVE)")
+    s.header(["V11 - 90 deg MCURVE, centreline radius 6 mm, between two 25 mm 50 Ohm lines.",
+              "Check: |S11| and S21 phase circuit vs EM (compare with V3a/V3b)."])
+    p1 = s.place("PORT", "P1", "Num=1, Z=50Ohm", pin="1", to=(X0, Y + 25.4))
+    tl1 = s.attach(p1["1"], "MLIN", "TL1", f"W={W50}, L=25mm")
+    cv = s.attach(tl1["2"], "MCURVE", "BN1", f"W={W50}, Angle=90, Radius=6mm")
+    tl2 = s.attach(cv["2"], "MLIN", "TL2", f"W={W50}, L=25mm", d=(0, -1), rot=90)
+    s.attach(tl2["2"], "PORT", "P2", "Num=2, Z=50Ohm", d=(0, -1), rot=270)
+    return s
+
+
 if __name__ == "__main__":
-    for sch in (v1(), v2(), v3(0, "a"), v3(0.57, "b"), v4(), v5(), v6(), v7(), v8()):
+    for sch in (v1(), v2(), v3(0, "a"), v3(0.57, "b"), v4(), v5(), v6(), v7(), v8(), v9(), v10(), v11()):
         sch.write(ROOT / "examples" / sch.name)
         print("wrote", sch.name)
