@@ -112,8 +112,70 @@ def cmd_layout(args) -> int:
     return 0
 
 
-def cmd_sim(args) -> int:
+def _run_circuit(design, path, out):
     import warnings
+    from .circuit.engine import simulate
+    from .results import write_touchstone
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")          # scikit-rf deprecation / validity chatter
+        net, sdiags = simulate(design, path.parent)
+    for d in sdiags:
+        print(d)
+    if net is not None:
+        ts = write_touchstone(net, out / "circuit")
+        print(f"circuit: {net.nports}-port, {len(net.f)} points, "
+              f"{net.f[0] / 1e6:g}-{net.f[-1] / 1e6:g} MHz -> {ts}")
+    return net
+
+
+def _run_em(design, diags, path, out, args):
+    """Layout preview -> mesh -> confirmation -> openEMS (spec §7.1, §8)."""
+    from .em.openems import plan, simulate
+    from .em.preview import render_mesh
+    from .layout.placer import place
+    from .layout.preview import render
+    from .results import write_touchstone
+    em_errors = [d for d in diags if d.message.startswith("EM:") and d.level != "warning"
+                 and "circuit-only" in d.message]
+    if em_errors:
+        print(em_errors[0])
+        return None
+    layout, ldiags = place(design)
+    for d in ldiags:
+        print(d)
+    if layout is None:
+        return None
+    pl, pdiags = plan(design, layout, fast=args.fast)
+    for d in pdiags:
+        print(d)
+    if pl is None:
+        return None
+    show = not args.no_show
+    lay_png = render(layout, ldiags, out, show=show)[0]
+    mesh_png = render_mesh(layout, pl, out, show=show and args.show_mesh)
+    print(f"layout preview: {lay_png}\nmesh preview:   {mesh_png}")
+    nz = len(pl.lines["z"]) - 1
+    print(f"EM mesh: {len(pl.lines['x']) - 1} x {len(pl.lines['y']) - 1} x {nz} = {pl.cells / 1e6:.3f} Mcells, "
+          f"edge {pl.edge_res:.3g} mm, max cell {pl.max_res:.3g} mm, {len(pl.ports)} port run(s)"
+          + (" [fast]" if args.fast else ""))
+    for n in pl.notes:
+        print(f"note: {n}")
+    if not args.yes:
+        if not sys.stdin.isatty():
+            print("gem: not running EM without confirmation; pass --yes")
+            return None
+        if input("Run EM simulation? [Y/n] ").strip().lower() not in ("", "y", "yes"):
+            return None
+    net, ediags = simulate(design, layout, pl, out / "em")
+    for d in ediags:
+        print(d)
+    if net is not None:
+        ts = write_touchstone(net, out / "em")
+        print(f"EM: {net.nports}-port -> {ts}")
+    return net
+
+
+def cmd_sim(args) -> int:
     path = Path(args.input)
     design, diags = _load_checked(path)
     errors = [d for d in diags if d.level == "error"]
@@ -126,24 +188,19 @@ def cmd_sim(args) -> int:
             print(d)
     out = output_dir(path, design)
     results = {}
+    if not args.em:
+        net = _run_circuit(design, path, out)
+        if net is None:
+            return 1
+        results["circuit"] = net
     if args.em or args.both:
-        print("gem: EM simulation is not implemented yet (milestone M4)")
-        if args.em:
-            return 2
-    from .circuit.engine import simulate
-    from .results import plot, write_touchstone
-    with warnings.catch_warnings():
-        warnings.simplefilter("ignore")          # scikit-rf deprecation chatter
-        net, sdiags = simulate(design, path.parent)
-    for d in sdiags:
-        print(d)
-    if net is None:
-        return 1
-    ts = write_touchstone(net, out / "circuit")
-    print(f"circuit: {net.nports}-port, {len(net.f)} points, "
-          f"{net.f[0] / 1e6:g}-{net.f[-1] / 1e6:g} MHz -> {ts}")
-    results["circuit"] = net
-    for f in plot(results, out / "plots", f"{design.name} (circuit)", show=not args.no_show):
+        net = _run_em(design, diags, path, out, args)
+        if net is None:
+            return 1
+        results["EM"] = net
+    from .results import plot
+    title = f"{design.name} ({' vs '.join(results)})"
+    for f in plot(results, out / "plots", title, show=not args.no_show):
         print(f"wrote {f}")
     return 0
 
@@ -162,9 +219,12 @@ def main(argv: list[str] | None = None) -> int:
     sm.add_argument("input")
     mode = sm.add_mutually_exclusive_group()
     mode.add_argument("--circuit", action="store_true", help="circuit simulation (default)")
-    mode.add_argument("--em", action="store_true", help="openEMS simulation (M4)")
+    mode.add_argument("--em", action="store_true", help="openEMS simulation")
     mode.add_argument("--both", action="store_true", help="circuit and EM, overlaid")
-    sm.add_argument("--no-show", action="store_true", help="do not open plot windows")
+    sm.add_argument("--no-show", action="store_true", help="do not open windows (PNG files still written)")
+    sm.add_argument("--yes", action="store_true", help="run EM without asking for confirmation")
+    sm.add_argument("--fast", action="store_true", help="EM smoke mode: coarse mesh, -20 dB end criterion")
+    sm.add_argument("--show-mesh", action="store_true", help="also show the EM mesh preview window")
     sm.set_defaults(func=cmd_sim)
     args = ap.parse_args(argv)
     try:

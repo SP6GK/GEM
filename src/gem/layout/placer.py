@@ -154,17 +154,49 @@ def place(design: Design) -> tuple[Layout | None, list[Diagnostic]]:
     return layout, diags
 
 
+def _conductors(pe: PlacedElement) -> list[set[str]]:
+    """Pin groups that are one conductor within an element (gap sides and coupled lines are separate)."""
+    g = pe.geom
+    if g.polygon_pins is not None:
+        return g.polygon_pins
+    if pe.type == "MGAP":
+        return [{p} for p in g.pins]
+    return [set(g.pins)]
+
+
 def _overlaps(design: Design, elements: list[PlacedElement]) -> list[Diagnostic]:
-    """Warn when copper of elements that are not directly connected overlaps."""
-    out = []
-    nets_of = {e.ref: {n for n in e.pins.values() if n} for e in design.elements}
-    shapes = {pe.ref: unary_union(pe.geom.polygons) for pe in elements if pe.geom.polygons}
-    refs = sorted(shapes)
-    for i, a in enumerate(refs):
-        for b in refs[i + 1:]:
-            if nets_of[a] & nets_of[b]:
+    """Copper that is not meant to be connected must neither overlap nor touch.
+
+    Each polygon is a conductor piece carrying some pins. Two pieces may touch
+    when they share a net or are joined through one conductor of another
+    element (e.g. the arms at a tee, both sides of a bend or step).
+    """
+    els = {e.ref: e for e in design.elements}
+    link: dict[str, set[str]] = {}               # net -> nets reachable through one conductor
+    for pe in elements:
+        for group in _conductors(pe):
+            nets = {els[pe.ref].pins.get(p) for p in group} - {None}
+            for n in nets:
+                link.setdefault(n, set()).update(nets)
+
+    pieces = []                                  # (ref, polygon, nets)
+    for pe in elements:
+        for k, poly in enumerate(pe.geom.polygons):
+            nets = {els[pe.ref].pins.get(p) for p in pe.geom.pins_of(k)} - {None}
+            for n in list(nets):
+                nets |= link.get(n, set())
+            pieces.append((pe.ref, poly, nets))
+    out, seen = [], set()
+    for i, (ra, pa, na) in enumerate(pieces):
+        for rb, pb, nb in pieces[i + 1:]:
+            if ra == rb or na & nb or (ra, rb) in seen:
                 continue
-            inter = shapes[a].intersection(shapes[b])
+            inter = pa.intersection(pb)
             if inter.area > 1e-12:          # > 1 µm²
-                out.append(warning(None, f"copper of {a} and {b} overlaps ({inter.area * 1e6:.3g} mm²)"))
+                out.append(warning(None, f"copper of {ra} and {rb} overlaps ({inter.area * 1e6:.3g} mm²)"))
+                seen.add((ra, rb))
+            elif pa.distance(pb) < 1e-9:
+                out.append(warning(None, f"copper of {ra} and {rb} touches - unintended connection "
+                                         f"(check widths and gaps)"))
+                seen.add((ra, rb))
     return out

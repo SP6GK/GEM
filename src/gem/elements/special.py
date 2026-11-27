@@ -69,7 +69,8 @@ class EMSETUP(ElementType):
     params = (Param("MeshRes", Kind.NUMBER, default=20.0, min=5),
               Param("Margin", Kind.LENGTH, min=0, doc="default 10*H"),
               Param("AirTop", Kind.LENGTH, min=0, doc="default 15*H"),
-              Param("Boundary", Kind.STRING, default="MUR", choices=("MUR", "PML8")),
+              Param("Boundary", Kind.STRING, default="PML8", choices=("PML8", "MUR"),
+                    doc="absorbing boundaries; port faces always use PML8"),
               Param("EndCrit", Kind.NUMBER, default=-40.0, max=-10, doc="dB"),
               Param("MaxTS", Kind.NUMBER, default=1e6, min=1e3),
               Param("Metal", Kind.STRING, default="sheet", choices=("sheet", "thick")),
@@ -78,4 +79,4 @@ class EMSETUP(ElementType):
               Param("Ftand", Kind.FREQ, min=0, exclusive_min=True, doc="default sweep centre"))
     ref_prefix = "EM"
     description = "EM (openEMS) simulation settings"
-    example_value = "MeshRes=20, Boundary=MUR"
+    example_value = "MeshRes=20, Boundary=PML8"

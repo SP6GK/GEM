@@ -280,7 +280,8 @@ class MCLIN(_Physical):
         yb = -(w + s)
         g = LocalGeometry([rect(0, l, -w / 2, w / 2), rect(0, l, yb - w / 2, yb + w / 2)],
                           {"1": PinFrame(0, 0, PI, w), "2": PinFrame(l, 0, 0.0, w),
-                           "3": PinFrame(l, yb, 0.0, w), "4": PinFrame(0, yb, PI, w)})
+                           "3": PinFrame(l, yb, 0.0, w), "4": PinFrame(0, yb, PI, w)},
+                          polygon_pins=[{"1", "2"}, {"3", "4"}])
         return _maybe_flip(g, p)
 
     @classmethod

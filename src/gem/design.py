@@ -59,7 +59,7 @@ class EMSetup:
     mesh_res: float = 20.0
     margin: float | None = None      # None -> 10*H
     air_top: float | None = None     # None -> 15*H
-    boundary: str = "MUR"
+    boundary: str = "PML8"
     end_crit_db: float = -40.0
     max_timesteps: int = 1_000_000
     metal_model: str = "sheet"

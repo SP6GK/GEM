@@ -208,7 +208,9 @@ def v4():
     p1 = s.place("PORT", "P1", "Num=1, Z=50Ohm", pin="1", to=(X0, Y - 25.4))
     tl1 = s.attach(p1["1"], "MLIN", "TL1", f"W={W50}, L=20mm")
     st = s.attach(tl1["2"], "MSTEP", "ST1", f"W1={W50}, W2={wc}")
-    frm, n_open = st["2"], 0
+    # short line at the coupled-line width: keeps the wider 50 ohm feed away from line B (gap 0.2 mm)
+    tl3 = s.attach(st["2"], "MLIN", "TL3", f"W={wc}, L=2mm")
+    frm, n_open = tl3["2"], 0
     for ref, gap in sections:
         cl = s.attach(frm, "MCLIN", ref, f"W={wc}, S={gap}, L={lc}", dy=0 if ref == "CL1" else 12.7,
                       extra=12.7 if ref == "CL1" else 0.0)
@@ -217,7 +219,8 @@ def v4():
         n_open += 1
         s.attach(cl["4"], "MOPEN", f"OP{n_open}", f"W={wc}", d=(-1, 0), gap=2.54, mirror="y")
         frm = cl["3"]
-    st2 = s.attach(frm, "MSTEP", "ST2", f"W1={wc}, W2={W50}", dy=12.7)
+    tl4 = s.attach(frm, "MLIN", "TL4", f"W={wc}, L=2mm", dy=12.7)
+    st2 = s.attach(tl4["2"], "MSTEP", "ST2", f"W1={wc}, W2={W50}")
     tl2 = s.attach(st2["2"], "MLIN", "TL2", f"W={W50}, L=20mm")
     s.attach(tl2["2"], "PORT", "P2", "Num=2, Z=50Ohm", mirror="y")
     return s

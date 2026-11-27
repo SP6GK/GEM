@@ -173,7 +173,7 @@ class TestExamples:
 
     def test_v4_staircase(self):
         lay, _ = self.load("V4_coupled_bpf")
-        assert self.ports(lay)[2] == pytest.approx((124, -(2.8 + 3.6 + 3.6 + 2.8), 0))
+        assert self.ports(lay)[2] == pytest.approx((128, -(2.8 + 3.6 + 3.6 + 2.8), 0))
 
     def test_v5_loop(self):
         lay, diags = self.load("V5_branchline")
@@ -217,3 +217,18 @@ def test_element_zoo_places_cleanly():
     via = lay.vias[0]
     cross = next(pe for pe in lay.elements if pe.ref == "CR1").geom.pins["1"]
     assert via.x < cross.x and via.y < cross.y                     # pin 2 (south) is right of travel = west
+
+
+def test_feed_touching_coupled_line_is_flagged():
+    """Wider feed through a zero-length step reaches coupled line B across a 0.2 mm gap."""
+    comps = [SUB, ("P1", "PORT", "Num=1"), ("TL1", "MLIN", "W=3.02mm, L=10mm"), ("ST1", "MSTEP", "W1=3.02mm, W2=2.6mm"),
+             ("CL1", "MCLIN", "W=2.6mm, S=0.2mm, L=20mm"), ("OP1", "MOPEN", "W=2.6mm"), ("OP2", "MOPEN", "W=2.6mm"),
+             ("P2", "PORT", "Num=2")]
+    nets = {"a": [("P1", "1"), ("TL1", "1")], "b": [("TL1", "2"), ("ST1", "1")], "c": [("ST1", "2"), ("CL1", "1")],
+            "d": [("CL1", "2"), ("OP1", "1")], "e": [("CL1", "4"), ("OP2", "1")], "f": [("CL1", "3"), ("P2", "1")]}
+    _, diags = layout_of(make_netlist(comps, nets))
+    assert any("TL1" in str(d) and "CL1" in str(d) and "touches" in str(d) for d in diags)
+    comps[2] = ("TL1", "MLIN", "W=2.6mm, L=10mm")          # same width as the coupled line: no contact
+    comps[3] = ("ST1", "MSTEP", "W1=2.6mm, W2=2.6mm")
+    _, diags = layout_of(make_netlist(comps, nets))
+    assert not any("touches" in str(d) for d in diags)

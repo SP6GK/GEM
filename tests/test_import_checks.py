@@ -94,11 +94,6 @@ def test_microstrip_pin_on_ground_is_error():
     assert any("through MVIA" in m for m in msgs(diags, "error"))
 
 
-def test_em_port_line_too_short():
-    _, diags = load(simple_line(line="W=3.02mm, L=10mm"))
-    assert any("EM:" in m and "port minimum" in m for m in msgs(diags, "warning"))
-
-
 def test_em_circuit_only_info_and_substrate_errors():
     xml = simple_line(extra_comps=[("R1", "Device:R", "50")],
                       extra_nets={"/OUT": [("TL1", "2"), ("P2", "1"), ("R1", "1")], "GND": [("R1", "2")]})

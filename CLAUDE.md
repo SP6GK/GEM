@@ -39,7 +39,13 @@ tell the user.
 - Check a schematic: `.venv/bin/gem check <file.kicad_sch>`
 - Layout (headless): `.venv/bin/gem layout --no-show <file.kicad_sch>` → `<name>.gem/layout.png`
 - Circuit sim (headless): `.venv/bin/gem sim --no-show <file.kicad_sch>` → `circuit.sNp`, `plots/`
+- EM (headless): `.venv/bin/gem sim --em --yes --no-show [--fast] <file>`; openEMS logs in `<name>.gem/em/port_N.log`.
 - Never stash or overwrite the user's edits in `examples/`; read committed versions with `git show HEAD:<path>`.
+
+## openEMS pitfalls (learned in M4)
+- `FDTD.Run()` chdirs into the sim dir and `cleanup=True` empties it: use absolute paths, keep logs outside.
+- MUR boundaries and DC content in the pulse stall the energy end criterion: default PML everywhere, pulse 0.1-1 f_max.
+- Tight gaps set the smallest cell and therefore the timestep: they dominate run time.
 - Regenerate symbol library: `.venv/bin/python tools/kicad_symbols.py`
 - Regenerate examples: `.venv/bin/python tools/gen_examples.py` (overwrites in place)
 - Render a schematic for visual review: `kicad-cli sch export pdf` then

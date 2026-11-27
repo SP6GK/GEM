@@ -10,8 +10,6 @@ from .diagnostics import Diagnostic, error, info, warning
 from .elements import REGISTRY, Category
 
 WIDTH_TOL = 1e-6        # m, spec §7
-PORT_MIN_LEN_H = 5.0    # L_port_min = max(5*H, 5*W), spec §6.4
-PORT_MIN_LEN_W = 5.0
 
 
 def check_design(d: Design) -> list[Diagnostic]:
@@ -78,21 +76,6 @@ def check_design(d: Design) -> list[Diagnostic]:
     if circuit_only:
         names = ", ".join(f"{e.ref} ({e.type})" for e in circuit_only)
         out.append(info(None, f"EM: not possible in v1, circuit-only elements present: {names}"))
-    for p in d.ports:
-        if p.net is None or p.net not in d.nets:
-            continue
-        others = [n for n in d.nets[p.net].nodes if n[0] != p.ref]
-        if len(others) != 1 or others[0][0] not in els:
-            continue
-        e = els[others[0][0]]
-        if e.type != "MLIN":
-            out.append(warning(p.ref, f"EM: element at the port must be an MLIN (found {e.ref} {e.type})"))
-        elif e.subst in d.substrates:
-            h = d.substrates[e.subst].h
-            lmin = max(PORT_MIN_LEN_H * h, PORT_MIN_LEN_W * e.params["W"])
-            if e.params["L"] < lmin:
-                out.append(warning(p.ref, f"EM: {e.ref} L={e.params['L']*1e3:g} mm is shorter than the "
-                                          f"port minimum {lmin*1e3:.3g} mm (max(5H, 5W))"))
     groups = _physical_groups(d, is_physical)
     if len(groups) > 1:
         desc = "; ".join(", ".join(sorted(g)) for g in groups)

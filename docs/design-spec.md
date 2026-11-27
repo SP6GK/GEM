@@ -229,10 +229,10 @@ load plane), like a port in ADS/AWR.
   feed lines on its own. Whatever the user draws between the PORT and the
   structure (typically an MLIN) is part of the simulated network, in both
   circuit and EM mode — so circuit and EM results are directly comparable.
-- EM requirement: the element attached to a PORT must be a straight `MLIN`
-  at least `L_port_min` long (default **max(5·H, 5·W)**; checked by `gem
-  check`), because openEMS needs a uniform line section for the port's
-  excitation and voltage/current probes (§8.4).
+- EM: the port must face along ±x or ±y and lie on the outer edge of the
+  layout in that direction. No minimum line length is required at the port:
+  the uniform line section openEMS needs is added *outside* the reference
+  plane and de-embedded exactly (§8.4).
 - Layout direction starts from PORT 1 (§7 step 3).
 
 ## 7. Layout generation (placer)
@@ -286,7 +286,10 @@ written.
 - Metal: `ConductingSheet` (conductivity = Cond, thickness = T) at z=H
   (D6). Option `Metal=thick`: metal box z∈[H, H+T] with conductivity.
 - Dielectric loss: `kappa = 2π·f_tand·ε0·Er·TanD` with `f_tand` = SP centre
-  frequency (exact at that frequency only — documented limitation).
+  frequency. **Exact at that frequency only**: the conductivity gives a nearly
+  frequency-independent attenuation, so EM overstates dielectric loss below
+  f_tand and understates it above (V1: 0.22 dB vs 0.02 dB circuit at 100 MHz,
+  0.30 vs 0.49 dB at 3 GHz). See §13 open question 3.
 - Vias: PEC cylinder z∈[0,H], pad polygon on top metal.
 - Rectilinear mesh ⇒ diagonal/curved edges (mitres, MCURVE) are staircased.
 
@@ -294,10 +297,14 @@ written.
 - Lateral margin around the layout bbox: `Margin` default **10·H**.
 - Air above: `AirTop` default **15·H**.
 - Boundaries: bottom PEC; others **MUR** (default) or **PML_8** (option).
-- Each PORT sits on the domain boundary face its outward heading points to;
-  the margin does not apply on that side. Ports facing the same direction must
-  share the same coordinate on that axis, otherwise error *"P3 is not on the
-  domain boundary — lengthen its feed line"*.
+- Each PORT sits on the domain face its outward heading points to; no copper
+  may extend beyond its reference plane in that direction, otherwise error
+  *"P3 is not on the domain boundary — lengthen its feed line"*.
+- **Default boundaries: PML_8 on all faces except the PEC ground** (M4
+  finding: MUR boundaries let static/low-frequency energy linger and stalled
+  the end criterion on V3/V5). The domain is padded outwards by 8 cells on
+  every PML face so the margin and air gap stay free of absorber.
+  `Boundary=MUR` keeps MUR on non-port faces (port faces are always PML).
 
 ### 8.3 Mesh (auto-mesher)
 - λ_min = c / (f_stop·√Er). Max cell **λ_min / MeshRes**, MeshRes default
@@ -313,18 +320,26 @@ written.
   tests and quick looks.
 
 ### 8.4 Ports
-- Per D10/§6.4, no feed lines are added. The openEMS `AddMSLPort` box
-  overlays the first `L_port_min` of the user's MLIN attached to the PORT,
-  starting at the PORT location (domain boundary).
-- Voltage/current probes sit inside that uniform section; the result is
-  shifted back to the **PORT location** using the port's measured β (uniform
-  line, so the shift is exact up to mesh error). Reported S-parameters are
-  therefore referenced exactly where the PORT symbol is.
-- Reference impedance = PORT Z (default 50 Ω); S-parameters are renormalised
-  from the measured line impedance to Z.
+- Each PORT gets a **numerical port section outside its reference plane**: a
+  uniform strip of the pin width, length 12·H, from the reference plane to the
+  domain edge (`AddMSLPort` box). Its outer 8 cells lie in the PML (matched
+  termination), the excitation is 10 cells in, the voltage/current probes 3·H
+  before the reference plane.
+- The probes give the line's impedance Z_L and complex propagation constant γ
+  (exact even with standing waves). V and I are transformed with Z_L and γ
+  over the remaining 3·H to the **PORT location**, then split into power
+  waves with the PORT `Z`. Reported S-parameters are therefore referenced
+  exactly where the PORT symbol is; the port section is not part of the result
+  (consistent with D10: everything the user drew is simulated, nothing is
+  added to the network). openEMS's own `ref_plane_shift` is not used because
+  it shifts with the reference impedance and real β only.
+- The port-line Z0/εeff measured at the passive ports is reported (V1 check).
 
 ### 8.5 Excitation & run
-- Gaussian pulse covering 0…f_stop: `f0 = fc = f_stop/2`.
+- Gaussian pulse `f0 = 0.55·f_stop`, `fc = 0.45·f_stop` (−20 dB at 0.1·f_stop
+  and f_stop). Low DC content is deliberate: static charge left on the
+  structure is not absorbed and stalls the energy criterion. Consequence:
+  accuracy below ~0.1·f_stop is limited (FDTD is weak there anyway).
 - End criterion −40 dB energy decay (default), max timesteps cap with a
   **non-convergence warning** in results.
 - `Excite=all` (default): one run per port → full S-matrix. `Excite=1`: only
@@ -332,7 +347,7 @@ written.
 - Runs in `<name>.gem/em/port_<n>/`; uses all CPU cores.
 
 ### 8.6 EMSETUP parameters
-`MeshRes=20, Margin=10·H, AirTop=15·H, Boundary=MUR|PML8, EndCrit=-40dB,
+`MeshRes=20, Margin=10·H, AirTop=15·H, Boundary=PML8|MUR, EndCrit=-40dB,
 MaxTS=1e6, Metal=sheet|thick, Losses=1|0, Excite=all|<n,...>,
 Ftand=auto`. Absent symbol → all defaults.
 
@@ -413,7 +428,7 @@ qucsator where available.
 | M1 | Symbol library, value parser, netlist importer, Design model, `gem check` | `examples/V1..V6` import with correct params & nets |
 | M2 | Element geometry + placer + SVG/PNG/GDS | V1–V6 layouts visually approved by the user |
 | M3 | Circuit engine + element models | V1–V6 circuit S-params plotted; model unit tests pass |
-| M4 | Mesher + openEMS builder + MSL ports + runner | V1 passes |
+| M4 | Mesher + openEMS builder + MSL ports + runner | V1 passes — **done**: port-line Z0 within 0.1 %, εeff within 1.5 % of Hammerstad–Jensen; S21 phase within 0.5 % |
 | M5 | Validation suite V2–V6, overlay plots | All pass or deviations explained |
 | M6 | KiCad footprint export | Generated footprint imports into pcbnew |
 | later | CPW/CPWG (+via fence), EM–circuit co-sim with lumped parts, multilayer, sweeps/optimisation, PySide6 GUI, nonlinear (Xyce/qucsator) | — |
@@ -430,5 +445,7 @@ Open (defaults in place, revisit when relevant):
 1. Should MTEE/MCROSS junctions in EM include the junction rectangle as drawn,
    or extend arms to the ADS reference-plane convention for better circuit/EM
    agreement? (revisit in M5 with V2/V5 results)
-2. Is `L_port_min = max(5·H, 5·W)` comfortable, or too restrictive for compact
-   layouts? (revisit in M4)
+2. ~~`L_port_min`~~ — resolved in M4: ports use a de-embedded numerical
+   section outside the reference plane; no minimum line length.
+3. EM dielectric loss over frequency (§8.1): keep single-frequency
+   conductivity, or fit a wideband (Debye/Djordjevic–Sarkar) model?

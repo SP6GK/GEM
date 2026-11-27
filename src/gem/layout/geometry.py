@@ -48,19 +48,25 @@ class LocalGeometry:
     polygons: list[Polygon] = field(default_factory=list)   # top-metal copper
     pins: dict[str, PinFrame] = field(default_factory=dict)
     vias: list[Via] = field(default_factory=list)
+    # pins electrically attached to each polygon (None: every polygon carries all pins);
+    # needed for elements with separate conductors, e.g. coupled lines
+    polygon_pins: list[set[str]] | None = None
+
+    def pins_of(self, k: int) -> set[str]:
+        return set(self.pins) if self.polygon_pins is None else self.polygon_pins[k]
 
     def mirrored(self) -> "LocalGeometry":
         return LocalGeometry(
             polygons=[affinity.scale(p, 1, -1, origin=(0, 0)) for p in self.polygons],
             pins={k: v.mirrored() for k, v in self.pins.items()},
-            vias=[replace(v, y=-v.y) for v in self.vias])
+            vias=[replace(v, y=-v.y) for v in self.vias], polygon_pins=self.polygon_pins)
 
     def transformed(self, tx: float, ty: float, phi: float) -> "LocalGeometry":
         return LocalGeometry(
             polygons=[affinity.translate(affinity.rotate(p, phi, origin=(0, 0), use_radians=True), tx, ty)
                       for p in self.polygons],
             pins={k: v.transformed(tx, ty, phi) for k, v in self.pins.items()},
-            vias=[v.transformed(tx, ty, phi) for v in self.vias])
+            vias=[v.transformed(tx, ty, phi) for v in self.vias], polygon_pins=self.polygon_pins)
 
 
 def wrap(a: float) -> float:
