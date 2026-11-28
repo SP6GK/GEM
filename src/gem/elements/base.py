@@ -56,19 +56,40 @@ class ElementType:
         return None
 
     @classmethod
-    def resolve_params(cls, raw: dict[str, str]) -> dict[str, Any]:
-        """Convert raw text values to SI, apply defaults, validate ranges."""
+    def convert_params(cls, raw: dict[str, str]) -> dict[str, Any]:
+        """Raw text values -> SI under the canonical parameter names (no defaults, no checks).
+        A value of 'none' / 'default' maps to None (= remove an override)."""
         out: dict[str, Any] = {}
         for key, text in raw.items():
             p = cls.param(key)
             if p is None:
                 known = ", ".join(q.name for q in cls.params) or "none"
                 raise ParamError(f"unknown parameter '{key}' (valid: {known})")
+            if str(text).strip().lower() in ("default", "unset"):
+                out[p.name] = None
+                continue
             try:
-                val = to_si(text, p.kind)
+                out[p.name] = to_si(text, p.kind)
             except UnitError as e:
                 raise ParamError(f"{p.name}: {e}") from None
-            out[p.name] = val
+        return out
+
+    @classmethod
+    def merge_params(cls, current: dict[str, Any], raw: dict[str, str]) -> dict[str, Any]:
+        """Apply raw text overrides to resolved (SI) parameters and re-validate."""
+        upd = cls.convert_params(raw)
+        out = {k: v for k, v in current.items() if k not in upd}
+        out.update({k: v for k, v in upd.items() if v is not None})
+        return cls._check(out)
+
+    @classmethod
+    def resolve_params(cls, raw: dict[str, str]) -> dict[str, Any]:
+        """Convert raw text values to SI, apply defaults, validate ranges."""
+        return cls._check(cls.convert_params(raw))
+
+    @classmethod
+    def _check(cls, out: dict[str, Any]) -> dict[str, Any]:
+        out = {k: v for k, v in out.items() if v is not None}
         for p in cls.params:
             if p.name not in out:
                 if p.required:

@@ -16,6 +16,7 @@ from .design import Design, EMSetup, Element, Net, Port, Substrate, Sweep
 from .diagnostics import Diagnostic, error
 from .elements import REGISTRY, Category, ParamError
 from .units import UnitError, parse_value_string
+from .build import SUBSTRATE_TYPES, build_substrate, em_setup_from_params, sweep_from_params
 
 # KiCad Device library symbols accepted as lumped elements.
 DEVICE_ALIASES = {
@@ -137,21 +138,20 @@ def parse_netlist(xml_text: str, name: str = "design", source: str = "") -> tupl
     msubs, sps, ems = [], [], []
     for ref, etype, params in comps:
         cls = REGISTRY[etype]
-        if etype == "MSUB":
+        if etype in SUBSTRATE_TYPES:
             msubs.append(ref)
-            design.substrates[ref] = Substrate(name=ref, er=params["Er"], h=params["H"], t=params["T"],
-                                               tand=params["TanD"], cond=params["Cond"])
+            try:
+                design.substrates[ref] = build_substrate(ref, etype, params, Path(source).parent if source else None)
+            except ValueError as e:
+                diags.append(error(ref, str(e)))
+                design.substrates[ref] = Substrate(ref, params["Er"], params["H"], params["T"], params["TanD"],
+                                                   params["Cond"], kind=etype, params=dict(params))
         elif etype == "SP":
             sps.append(ref)
-            design.sweep = Sweep(start=params["Start"], stop=params["Stop"], points=params["Points"],
-                                 model=params["Model"].lower())
+            design.sweep = sweep_from_params(params)
         elif etype == "EMSETUP":
             ems.append(ref)
-            design.em_setup = EMSetup(
-                mesh_res=params["MeshRes"], gap_cells=params["GapCells"], margin=params.get("Margin"), air_top=params.get("AirTop"),
-                boundary=params["Boundary"].upper(), end_crit_db=params["EndCrit"],
-                max_timesteps=int(params["MaxTS"]), metal_model=params["Metal"].lower(),
-                losses=bool(params["Losses"]), excite=params["Excite"], f_tand=params.get("Ftand"))
+            design.em_setup = em_setup_from_params(params)
         elif etype == "PORT":
             design.ports.append(Port(number=params["Num"], ref=ref, z0=params["Z"],
                                      net=pin_net.get((ref, "1"))))
@@ -180,17 +180,17 @@ def parse_netlist(xml_text: str, name: str = "design", source: str = "") -> tupl
             if cls.has_layout(el.params) and el.subst is None and len(msubs) == 1:
                 el.subst = msubs[0]
             elif cls.has_layout(el.params) and el.subst is not None and el.subst not in design.substrates:
-                diags.append(error(el.ref, f"Subst='{el.subst}' does not name an MSUB"))
+                diags.append(error(el.ref, f"Subst='{el.subst}' does not name a substrate (MSUB/MSUBW)"))
             continue
         if el.subst is None:
             if len(msubs) == 1:
                 el.subst = msubs[0]
             elif not msubs:
-                diags.append(error(el.ref, "no MSUB substrate symbol on the schematic"))
+                diags.append(error(el.ref, "no substrate symbol (MSUB/MSUBW) on the schematic"))
             else:
                 diags.append(error(el.ref, f"several substrates ({', '.join(msubs)}); set Subst="))
         elif el.subst not in design.substrates:
-            diags.append(error(el.ref, f"Subst='{el.subst}' does not name an MSUB"))
+            diags.append(error(el.ref, f"Subst='{el.subst}' does not name a substrate (MSUB/MSUBW)"))
 
     design.ports.sort(key=lambda p: p.number)
     design.elements.sort(key=lambda e: _ref_key(e.ref))

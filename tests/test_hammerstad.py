@@ -277,13 +277,28 @@ class TestExamplesVsEM:
         net, _ = simulate(d, model="hammerstad")
         return net.f / 1e9, net.s_db
 
-    def test_v2_notch(self):
+    def test_v2_notches_to_6ghz(self):
+        """M8, wideband FR4: EM notches 1.034 / 3.082 / 5.069 GHz."""
         f, s = self.sim("V2_open_stub")
-        assert peak(f, s[:, 1, 0], "min") == pytest.approx(1.033, rel=0.015)
+        for (lo, hi), ref in (((0.7, 1.3), 1.034), ((2.7, 3.4), 3.082), ((4.6, 5.5), 5.069)):
+            k = (f >= lo) & (f <= hi)
+            assert peak(f[k], s[k, 1, 0], "min") == pytest.approx(ref, rel=0.015)
+
+    def test_v1_line_loss_wideband(self):
+        """M8: EM loss of the 50 mm line on wideband FR4: 0.167 / 0.507 / 1.142 dB at 1 / 3 / 6 GHz
+        (EM's Debye material loses 6-8 % more at 6 GHz, spec §8.1)."""
+        f, s = self.sim("V1_mlin50")
+        at = lambda g: -s[int(np.argmin(abs(f - g))), 1, 0]       # noqa: E731
+        assert at(1) == pytest.approx(0.167, abs=0.01)
+        assert at(3) == pytest.approx(0.507, abs=0.03)
+        assert at(6) == pytest.approx(1.142, abs=0.2)
 
     def test_v3a_square_bend_reflection(self):
+        """EM (6 GHz run, M8): -18.0 dB at 3 GHz, -11.5 dB at 6 GHz."""
         f, s = self.sim("V3a_bend_square")
-        assert s[-1, 0, 0] == pytest.approx(-17.0, abs=1.5)
+        k3, k6 = int(np.argmin(abs(f - 3))), int(np.argmin(abs(f - 6)))
+        assert s[k3, 0, 0] == pytest.approx(-18.0, abs=1.5)
+        assert s[k6, 0, 0] == pytest.approx(-11.5, abs=1.5)
 
     def test_v4_centre(self):
         f, s = self.sim("V4_coupled_bpf")
@@ -294,11 +309,22 @@ class TestExamplesVsEM:
         f, s = self.sim("V5_branchline")
         assert peak(f, s[:, 3, 0], "min") == pytest.approx(1.612, rel=0.015)
 
-    def test_v6_peak_and_notch(self):
+    def test_v6_notches(self):
+        """M8 (6 GHz, wideband FR4): EM notches 2.034 / 4.039 GHz."""
         f, s = self.sim("V6_shorted_stub")
-        assert peak(f, s[:, 1, 0], "max") == pytest.approx(0.994, rel=0.015)
-        hi = f > 1.5
-        assert peak(f[hi], s[hi, 1, 0], "min") == pytest.approx(2.028, rel=0.015)
+        for (lo, hi), ref in (((1.6, 2.4), 2.034), ((3.6, 4.4), 4.039)):
+            k = (f >= lo) & (f <= hi)
+            assert peak(f[k], s[k, 1, 0], "min") == pytest.approx(ref, rel=0.015)
+
+    def test_v13_clamped_steps(self):
+        """V13 steps (ratios 3.7 and 17) are outside the Gupta fits, which are held at their range
+        ends (spec §13 Q8). EM cutoff 2.77 GHz; clamped model 2.87 GHz (unclamped was 2.51)."""
+        from gem.kicad import load_schematic
+        d, _ = load_schematic(EXAMPLES / "V13_lpf_6g" / "V13_lpf_6g.kicad_sch")
+        net, notes = simulate(d, model="hammerstad")
+        assert sum("outside the Gupta fits" in str(n) for n in notes) == 6
+        f, s = net.f / 1e9, net.s_db
+        assert f[np.where(s[:, 1, 0] < -3)[0][0]] == pytest.approx(2.77, rel=0.05)
 
     def test_v3b_mitred_bend_reflection(self):
         """Converged EM (3x mesh): -35.9 dB at 3 GHz; the Gupta mitred fit (M~0.5) gives ~-28 dB.

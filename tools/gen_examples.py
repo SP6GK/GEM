@@ -28,6 +28,11 @@ def snap_up(v: float) -> float:
 
 FR4 = "Er=4.4, H=1.6mm, T=35um, TanD=0.02, Cond=5.8e7"
 SWEEP = "Start=10MHz, Stop=3GHz, Step=10MHz"
+# M8: wideband FR4 (Djordjevic-Sarkar from the 1 GHz values) and 6 GHz sweeps
+FR4W = "Er=4.4, H=1.6mm, T=35um, TanD=0.02, Fref=1GHz"
+FR4W08 = "Er=4.4, H=0.8mm, T=35um, TanD=0.02, Fref=1GHz"
+SWEEP6 = "Start=10MHz, Stop=6GHz, Step=10MHz"
+WB6 = (("MSUBW", FR4W), SWEEP6)
 W50, W35 = "3.02mm", "5.19mm"
 
 
@@ -127,9 +132,9 @@ class Sch:
     def text(self, s, x, y):
         self.texts.append((s, x, y))
 
-    def header(self, title_lines):
-        self.place("MSUB", "SUB1", FR4, at=(48.26, 38.1))
-        self.place("SP", "SIM1", SWEEP, at=(124.46, 38.1))
+    def header(self, title_lines, sub=("MSUB", FR4), sweep=SWEEP):
+        self.place(sub[0], "SUB1", sub[1], at=(48.26, 38.1))
+        self.place("SP", "SIM1", sweep, at=(137.16, 38.1))
         for i, line in enumerate(title_lines):
             self.text(line, 25.4, 17.78 + 3.81 * i)
 
@@ -169,8 +174,8 @@ def through(s: Sch, l_in: str, l_out: str, w=W50):
 
 def v1():
     s = Sch("V1_mlin50", "V1: 50 Ohm microstrip line on FR4")
-    s.header(["V1 - 50 Ohm MLIN, 50 mm, FR4 1.6 mm.",
-              "Check: Z0 and eps_eff from EM within 2 % of Hammerstad-Jensen."])
+    s.header(["V1 - 50 Ohm MLIN, 50 mm, FR4 1.6 mm (wideband dielectric, to 6 GHz).",
+              "Check: Z0 and eps_eff from EM within 2 % of Hammerstad-Jensen; loss circuit vs EM."], *WB6)
     p1 = s.place("PORT", "P1", "Num=1, Z=50Ohm", pin="1", to=(X0, Y))
     tl = s.attach(p1["1"], "MLIN", "TL1", f"W={W50}, L=50mm")
     s.attach(tl["2"], "PORT", "P2", "Num=2, Z=50Ohm", mirror="y")
@@ -180,7 +185,7 @@ def v1():
 def v2():
     s = Sch("V2_open_stub", "V2: quarter-wave open stub notch at 1 GHz")
     s.header(["V2 - lambda/4 open stub on MTEE, notch at 1 GHz (stub shortened for open-end and junction).",
-              "Check: notch frequency circuit vs EM within 2 %."])
+              "Check: notch frequencies (1, 3, 5 GHz) circuit vs EM within 2 %."], *WB6)
     tl1, finish = through(s, "30mm", "30mm")
     te = s.attach(tl1["2"], "MTEE", "TE1", f"W1={W50}, W2={W50}, W3={W50}")
     stub = s.attach(te["3"], "MLIN", "TL3", f"W={W50}, L=39.5mm", d=(0, -1), rot=90)
@@ -193,7 +198,7 @@ def v3(miter: float, tag: str):
     kind = "square" if miter == 0 else f"mitred (M={miter})"
     s = Sch(f"V3{tag}_bend_{'square' if miter == 0 else 'mitred'}", f"V3{tag}: 90 deg {kind} bend")
     s.header([f"V3{tag} - 90 deg {kind} MBEND between two 25 mm 50 Ohm lines.",
-              "Check: mitred bend has lower |S11| than square bend across the band."])
+              "Check: mitred bend has lower |S11| than square bend across the band."], *WB6)
     p1 = s.place("PORT", "P1", "Num=1, Z=50Ohm", pin="1", to=(X0, Y + 25.4))
     tl1 = s.attach(p1["1"], "MLIN", "TL1", f"W={W50}, L=25mm")
     bn = s.attach(tl1["2"], "MBEND", "BN1", f"W={W50}, Angle=90, Miter={miter}")
@@ -264,7 +269,7 @@ def v5():
 def v6():
     s = Sch("V6_shorted_stub", "V6: quarter-wave shorted stub, 1 GHz")
     s.header(["V6 - lambda/4 stub shorted by MVIA on MTEE: passes 1 GHz, rejects DC and 2 GHz.",
-              "Check: resonance within 3 % circuit vs EM."])
+              "Check: resonances within 3 % circuit vs EM."], *WB6)
     tl1, finish = through(s, "30mm", "30mm")
     te = s.attach(tl1["2"], "MTEE", "TE1", f"W1={W50}, W2={W50}, W3={W50}")
     stub = s.attach(te["3"], "MLIN", "TL3", f"W={W50}, L=39.5mm", d=(0, -1), rot=90)
@@ -276,7 +281,7 @@ def v6():
 def v7():
     s = Sch("V7_series_gap", "V7: series gap between two 50 Ohm lines")
     s.header(["V7 - MGAP S=0.3 mm between two 25 mm 50 Ohm lines (gap model check).",
-              "Check: |S21| circuit (hammerstad) vs EM within 1 dB."])
+              "Check: |S21| circuit (hammerstad) vs EM within 1 dB."], *WB6)
     tl1, finish = through(s, "25mm", "25mm")
     gp = s.attach(tl1["2"], "MGAP", "GP1", f"W={W50}, S=0.3mm")
     finish(gp["2"])
@@ -387,7 +392,31 @@ def v12(l2: float = 31.5):
     return s
 
 
+def v13(lc=(4.64, 7.41, 4.64), ll=(6.34, 6.34)):
+    """Stepped-impedance low-pass, Chebyshev 0.1 dB N=5, fc 2.5 GHz, on 0.8 mm FR4 (wideband
+    dielectric), 20 / 100 Ohm sections (5.55 / 0.32 mm), swept to 6 GHz. Lengths tuned on the
+    circuit model (steps included) for -3 dB at 2.5 GHz and 16 dB passband return loss."""
+    w50, wl, wh = "1.50mm", "5.55mm", "0.32mm"
+    s = Sch("V13_lpf_6g", "V13: stepped-impedance low-pass 2.5 GHz on 0.8 mm FR4", paper="A3")
+    s.header(["V13 - stepped-impedance LPF (Chebyshev 0.1 dB, N=5, fc 2.5 GHz), 20/100 Ohm sections, "
+              "MSTEP at every width change; FR4 0.8 mm, wideband dielectric, 10 MHz - 6 GHz.",
+              "Check: -3 dB cutoff within 2 % and stopband |S21| circuit vs EM."], ("MSUBW", FR4W08), SWEEP6)
+    p1 = s.place("PORT", "P1", "Num=1, Z=50Ohm", pin="1", to=(X0, Y))
+    prev = s.attach(p1["1"], "MLIN", "TL1", f"W={w50}, L=10mm")["2"]
+    secs = [(wl, lc[0]), (wh, ll[0]), (wl, lc[1]), (wh, ll[1]), (wl, lc[2])]
+    wprev, n = w50, 2
+    for k, (w, length) in enumerate(secs, 1):
+        st = s.attach(prev, "MSTEP", f"ST{k}", f"W1={wprev}, W2={w}")
+        prev = s.attach(st["2"], "MLIN", f"TL{n}", f"W={w}, L={length:g}mm")["2"]
+        wprev, n = w, n + 1
+    st = s.attach(prev, "MSTEP", "ST6", f"W1={wprev}, W2={w50}")
+    tl = s.attach(st["2"], "MLIN", f"TL{n}", f"W={w50}, L=10mm")
+    s.attach(tl["2"], "PORT", "P2", "Num=2, Z=50Ohm", mirror="y")
+    return s
+
+
 if __name__ == "__main__":
-    for sch in (v1(), v2(), v3(0, "a"), v3(0.57, "b"), v4(), v5(), v6(), v7(), v8(), v9(), v10(), v11(), v12()):
+    for sch in (v1(), v2(), v3(0, "a"), v3(0.57, "b"), v4(), v5(), v6(), v7(), v8(), v9(), v10(), v11(), v12(),
+                v13()):
         sch.write(ROOT / "examples" / sch.name)
         print("wrote", sch.name)

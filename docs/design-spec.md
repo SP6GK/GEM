@@ -14,8 +14,10 @@ circuit (microstrip first, coplanar later) and:
 4. builds a **mesh** and an **openEMS** FDTD simulation of that layout,
 5. writes Touchstone results and **plots** circuit vs. EM.
 
-Default frequency range: **DC … 3 GHz**. All defaults, tolerances and reference
-cases in this document are chosen for that range.
+Default frequency range: **DC … 3 GHz** (SP default). All defaults, tolerances and reference
+cases in this document were chosen for that range; since M8 the simple
+validation cases and V13 are also checked to **6 GHz** on a wideband FR4
+substrate (§11).
 
 ### Non-goals (v1)
 - Own schematic editor (KiCad is the front end).
@@ -31,7 +33,7 @@ cases in this document are chosen for that range.
 | D2 | Parameter entry | Symbol **Value** field string, e.g. `W=3.05mm, L=20mm` |
 | D3 | Layout direction | Explicit: start at Port 1 heading +x; only bends/tees change direction. Schematic drawing geometry is ignored |
 | D4 | Naming | ADS convention: `TLIN` = ideal line (circuit only), `MLIN`/`MBEND`/… = physical microstrip |
-| D5 | Substrate | `MSUB` pin-less symbol on the schematic |
+| D5 | Substrate | `MSUB` pin-less symbol on the schematic (`MSUBW` for a wideband dielectric, D17) |
 | D6 | EM default fidelity | Lossy, zero-thickness conducting sheet metal, lossy dielectric |
 | D7 | Language | Python ≥ 3.10, own venv |
 | D8 | Circuit engine | Native Python models on top of **scikit-rf** (no external simulator needed) |
@@ -43,6 +45,8 @@ cases in this document are chosen for that range.
 | D14 | Sweeps | Linear only; log sweeps not planned |
 | D15 | Licence | GPLv3 (compatible with openEMS) |
 | D16 | Lumped R/L/C (M7) | SMD footprint presets, 0603 default (KiCad standard land patterns); model = ideal value + pads (+ optional ESL `Ls`), identical in circuit and EM (§6.5) |
+| D17 | Wideband dielectric (M8) | Second substrate symbol `MSUBW`: causal multi-pole Debye model fitted to what is known (Er/TanD at Fref → Djordjevic–Sarkar; optional slope `dEr`, second point, or measured table). Same eps(f) in circuit (per-frequency Er/TanD) and EM (openEMS Debye material). Conflicting data are fitted as well as causality allows and reported (user decision 2026-11-28) |
+| D18 | Run options (M8) | Any SP/EMSETUP/substrate/element parameter can be overridden without editing the schematic (`--set 'TARGET: Key=value'`, shortcut flags); same parser and validation as the schematic; the API (`gem.options`) is shared with the planned GUI |
 
 ## 3. Architecture
 
@@ -121,15 +125,31 @@ word      := identifier / filename        e.g. Subst=SUB1, File=amp.s2p, Dir=L
 ### 4.4 Invocation
 ```
 gem check  design.kicad_sch          # parse + validate, print netlist summary
-gem layout design.kicad_sch          # layout → preview window + SVG/PNG/GDS (+ KiCad footprint later)
+gem layout design.kicad_sch          # layout → preview window + SVG/PNG/GDS (+ KiCad footprint, M9)
 gem sim    design.kicad_sch --circuit | --em | --both   (default --circuit)
-gem plot   a.s2p [b.s2p ...]         # overlay plots
+gem list   [TYPE ...]                # element types and their parameters
 ```
 Common flags: `--yes` (skip the EM confirmation prompt), `--no-show` (headless:
 write PNGs, open no windows — used by tests and agents), `--fast` (EM smoke
-mode, §8.3).
-Any command also accepts a `design.gem.json`. CLI flags override EMSETUP/SP
-values. Outputs go to `<schematic-name>.gem/` next to the schematic (§10).
+mode, §8.3), `--out DIR` (output directory).
+Any command also accepts a `design.gem.json`. Outputs go to
+`<schematic-name>.gem/` next to the schematic (§10).
+
+**Overrides (M8, D18).** Schematic values can be changed for a run without
+editing the schematic: `--set 'TARGET: Key=value, ...'` (repeatable, applied
+in order; also `TARGET.Key=value`). TARGET = `SP`, `EM` (EMSETUP), `SUB` (the
+only substrate), a substrate reference or any element reference. Values use
+the Value-string grammar (§4.3) and the same validation; errors name the
+target and parameter. `Key=default` removes an optional value;
+`SUB: Type=MSUBW` / `Type=MSUB` switches the substrate model. Changing only
+Start/Stop keeps the frequency step. Shortcuts: `--fstart --fstop --points
+--step --model` (SP), `--metal --mesh-res --gap-cells --losses --excite
+--end-crit --ftand` (EM). Library API: `gem.options.apply_overrides(design,
+[...])` (used by the GUI, M10).
+
+**Plot options** (`gem sim`): `--traces S11,S21,S32|all`, `--plots
+db,phase,smith,gd` (gd = group delay), `--funit MHz|GHz`, `--plot-fmin/--plot-fmax`,
+`--ymin/--ymax` (dB axis), `--unwrap`. API: `gem.results.PlotOptions`.
 
 ## 5. Design model
 
@@ -144,7 +164,10 @@ Design
  ├─ sweep:      Sweep             # from SP symbol
  └─ em_setup:   EMSetup           # from EMSETUP symbol (all fields have defaults)
 
-Substrate(name, er, h, t, tand, cond, rough)
+Substrate(name, er, h, t, tand, cond, dielectric, kind, params)
+    # er/tand at the reference frequency; dielectric = gem.dielectric.Dielectric
+    # (MSUBW: eps(f) = eps_inf + Σ d_k / (1 + j f/f_k)), None for MSUB;
+    # er_f(f) / tand_f(f) give the frequency-dependent values
 Element(ref, type, params: dict[str, float|str], pins: dict[pin_no, net_name], subst: str|None)
 Net(name, nodes: [(ref, pin_no)], is_ground: bool)
 Port(number, z0, net)
@@ -161,6 +184,37 @@ Derived:
 
 Ground: a net is ground if it is driven by a `power:GND` symbol or named
 `GND`/`0`. In microstrip, ground = the substrate's bottom plane.
+
+### 5.1 Wideband dielectric (`MSUBW`, M8)
+Laminate data usually give Er and TanD at one frequency. `MSUBW` turns what is
+known into a causal permittivity (`gem/dielectric.py`):
+
+    eps(f) = eps_inf + Σ_k d_k / (1 + j f / f_k),   d_k ≥ 0,
+    f_k two per decade, 100 kHz … 1 THz (15 poles)
+
+eps_inf and d_k are fitted by non-negative least squares over 1 MHz–100 GHz
+(relative Er error weighted 10× the relative TanD error; light smoothing of
+neighbouring d_k) to a target built from the given data:
+
+| Given | Target |
+|---|---|
+| Er, TanD at Fref | Djordjevic–Sarkar (corners 1 kHz / 1 THz): TanD nearly flat, Er slope fixed by causality ≈ −(2 ln10/π)·TanD per decade (−2.9 %/decade for TanD 0.02; typical FR4 data: 4.7 @1 MHz → 4.35 @1 GHz) |
+| + `dEr` | Er(f) = Er·(1 + dEr/100·log10(f/Fref)), TanD flat |
+| + `Er2` (`TanD2`) at `F2` | Er and TanD log-linear through both points (extrapolated) |
+| `File` | table `frequency, Er, TanD`; frequency unit from a header (`f [GHz], Er, TanD`) or per value (`2.4GHz`); log-interpolated, held constant outside (weight 0.3) |
+
+Fit quality: Djordjevic–Sarkar reproduced within 0.01 % (Er) / 0.1 % (TanD).
+Er slope and loss are linked by Kramers–Kronig: data that violate it (e.g.
+`dEr=-6` with TanD 0.02) cannot be met; the fit compromises and `gem check`
+warns when the residual exceeds 0.5 % in Er or 10 % in TanD, naming the
+substrate and the slope TanD implies (user decision 2026-11-28). `gem check`
+also reports Er/TanD at start, Fref and stop and the slope at Fref;
+`gem sim` writes `plots/substrate.png`.
+
+Use: circuit lines get Er(f), TanD(f) per frequency (scikit-rf `MLine` with
+arrays; coupled lines scale both modes' εeff by the single line's
+wideband/constant ratio); quasi-static discontinuity formulas use Er, TanD at
+the sweep centre. EM uses an openEMS Debye material (§8.1).
 
 ## 6. Element catalogue (v1)
 
@@ -181,6 +235,7 @@ local x-axis (swaps left/right) — the only handedness control.
 | Type | Pins | Parameters (required **bold**, default) | Layout | Circuit model (source to be confirmed per element) |
 |---|---|---|---|---|
 | `MSUB` | – | **Er**, **H**, T=35um, TanD=0, Cond=5.8e7 S/m | – | – |
+| `MSUBW` | – | as MSUB + Fref=1GHz (frequency of Er/TanD); optional one of: dEr (% per decade), Er2+F2 (+TanD2), File (table) | – | wideband causal dielectric (§5.1) |
 | `SP` | – | Start=10MHz, Stop=3GHz, Step=10MHz *or* Points, Model=hammerstad (`hammerstad`\|`ideal`, §9.1) | – | – |
 | `EMSETUP` | – | see §8.6 | – | – |
 | `PORT` | 1 | **Num**, Z=50Ohm | reference plane marker (§6.4) | reference port, ground-referenced |
@@ -329,11 +384,24 @@ written.
   Effect (M6): V1 S21 phase at 3 GHz −332.4° sheet / −331.9° thick / −330.7°
   circuit; V7 \|S21\| at 1 GHz −23.71 / −23.51 / −23.46 dB — with thick
   metal, circuit (which always uses T) and EM agree within 0.05 dB.
-- Dielectric loss: `kappa = 2π·f_tand·ε0·Er·TanD` with `f_tand` = SP centre
+- Dielectric loss, `MSUB`: `kappa = 2π·f_tand·ε0·Er·TanD` with `f_tand` = SP centre
   frequency. **Exact at that frequency only**: the conductivity gives a nearly
   frequency-independent attenuation, so EM overstates dielectric loss below
   f_tand and understates it above (V1: 0.22 dB vs 0.02 dB circuit at 100 MHz,
-  0.30 vs 0.49 dB at 3 GHz). See §13 open question 3.
+  0.30 vs 0.49 dB at 3 GHz; with a 6 GHz sweep 0.45 dB at 0.3 GHz vs 0.05 dB).
+- Dielectric, `MSUBW` (M8): openEMS **Debye material** (`CSPropDebyeMaterial`).
+  The substrate's model is refitted for the EM band [0.05·f_stop, f_stop] with
+  poles log-spaced one per decade from 0.005·f_stop to min(10·f_stop, f_τ)
+  (typically 3–4 poles), where f_τ keeps τ ≥ 3 timesteps (openEMS refuses
+  shorter relaxation times; dT ≤ smallest cell / c0, factor 2 margin). Band
+  error vs the circuit model: Er < 0.1 %, TanD < 2 % (reported as a note).
+  `Losses=0`: constant Er at the sweep centre. Cost: ≈2× run time with 3 poles
+  (≈3× with 8). Accuracy (M8, 50 mm 50 Ω line on 1.6 mm FR4): EM line loss
+  within 0.003 dB of the circuit up to 2 GHz; above, the Debye material loses
+  3 % (3 GHz) to 6–8 % (6 GHz) more than a conductivity with the same TanD at
+  that frequency (slow mesh convergence of openEMS' Debye update, cf. its
+  `Tests/Debye_Substrate.py`); with ≈5 % filling-factor and 0.02 dB conductor
+  differences this gives EM 0.12 dB (12 %) more loss than the circuit at 6 GHz.
 - Vias: PEC cylinder z∈[0,H], pad polygon on top metal.
 - Lumped R/L/C: openEMS lumped element across the pad gap (§6.5).
 - Rectilinear mesh ⇒ diagonal/curved edges (mitres, MCURVE) are staircased.
@@ -416,7 +484,8 @@ written.
 ### 8.6 EMSETUP parameters
 `MeshRes=20, GapCells=4, Margin=10·H, AirTop=15·H, Boundary=PML8|MUR, EndCrit=-40dB,
 MaxTS=1e6, Metal=sheet|thick, Losses=1|0, Excite=all|<n,...>,
-Ftand=auto`. Absent symbol → all defaults.
+Ftand=auto` (MSUB only; MSUBW uses the Debye material, §8.1). Absent symbol →
+all defaults. Every value can be overridden per run (§4.4).
 
 ## 9. Circuit simulation
 
@@ -442,7 +511,7 @@ circuit and EM describe the same copper.
 |---|---|
 | MOPEN | Kirschning–Jansen–Koster end extension ΔL(u, εr, εeff(f)) → shunt C = ΔL·√εeff/(c0·Z0) |
 | MGAP | π-network. **Series Cs from an openEMS characterisation table (M6)**: 54 cases, Er 2.2/4.4/10 × W/H 0.3/1/3 × S/H 0.05/0.1/0.2/0.4/0.7/1 (lossless, sheet metal, GapCells=4 + z grading, 10·H feeds de-embedded with the EM-measured line), interpolated as ln(Cs/(ε0·W)) — natural cubic spline in ln(S/H), quadratic in ln(W/H) and ln(Er). Plus the copper side-wall term **ε0·T·W/S** (verified with 35 µm copper in EM: within 0.3 % for S/H 0.05–1). Outside the table: EM/KJK ratio at the nearest table point applied to KJK (info note). Shunt C1/C2: Kirschning–Jansen–Koster (open-end C scaled). Data `docs/data/gap_em_*.json`, regenerate with `tools/gap_sweep.py`. |
-| MSTEP | Gupta: shunt C at the step, series L split by the per-unit-length L of the two lines; C and L clamped ≥ 0 (the fits go negative for W_wide/W_narrow ≲ 1.3, i.e. the step is negligible there) |
+| MSTEP | Gupta: shunt C at the step, series L split by the per-unit-length L of the two lines; C and L clamped ≥ 0 (the fits go negative for W_wide/W_narrow ≲ 1.3, i.e. the step is negligible there). Fitted for ratios 1.5–3.5 (C) / ≤ 5 (L). **Above, the ratio terms are held at the range ends** (M8, user 2026-11-28, interim): C = √(W1W2)·g(min(r, 3.5)), L = H·h(min(r, 5)), with an info note. Unclamped, ratio 17 gave ~10× too much L (§13 Q8) |
 | MBEND 90° | Gupta square corner (Miter=0) and mitred bend (fit for Miter≈0.5): series L – shunt C – series L, no line length; for 0<M<0.5 C and L blend linearly; M>0.7 noted as extrapolation |
 | MBEND ≠90° | no model: ideal centreline line, with an info note |
 | MTEE | Hammerstad: arm lines W3/2−d_a, W3/2−d_b, max(W1,W2)/2−d_2 (reference-plane displacements), turn ratios Ta², Tb², shunt susceptance Bt |
@@ -522,12 +591,15 @@ lines vs an independent 2-D finite-difference field solver (Z within 2 %,
   mesh_xy.png          mesh overlay on layout (visual review)
   circuit.sNp
   em.sNp               + em/ run directories, em_log.txt (cells, timesteps, convergence)
-  plots/  s_params.png (|S| dB + phase), smith.png; circuit and EM overlaid when both run
+  plots/  s_params.png (|S| dB + phase [+ group delay]), smith.png; circuit and EM overlaid
+          when both run; substrate.png (Er(f), TanD(f) of MSUBW substrates)
 ```
+`--out DIR` writes the same tree elsewhere.
 
-## 11. Validation (reference cases, all ≤ 3 GHz)
+## 11. Validation (reference cases ≤ 3 GHz; V1–V3, V6, V7, V13 to 6 GHz since M8)
 
-Substrate for all unless noted: FR4, Er=4.4, H=1.6 mm, T=35 µm, TanD=0.02.
+Substrate for all unless noted: FR4, Er=4.4, H=1.6 mm, T=35 µm, TanD=0.02
+(V1, V2, V3a/b, V6, V7: `MSUBW` with these values at 1 GHz, swept to 6 GHz; V13: `MSUBW`, H=0.8 mm).
 Example KiCad projects live in `examples/`, generated by `tools/gen_examples.py`
 (50 Ω: W=3.02 mm, 35.4 Ω: W=5.19 mm from Hammerstad–Jensen/Kirschning–Jansen;
 V4/V5 dimensions are starting points to be tuned in M5).
@@ -546,6 +618,7 @@ V4/V5 dimensions are starting points to be tuned in M5).
 | V10 | MTAPER pair 3.02 → 1 → 3.02 mm | S11 peak frequency within 2 % |
 | V11 | 90° MCURVE R/W≈2 | S11 within 2 dB of converged EM (after the M7 correction) |
 | V12 | Wilkinson 1 GHz, 0603 100 Ω resistor (lumped in EM) | Isolation minimum within 3 %, \|S21\|,\|S31\| within 0.3 dB |
+| V13 | Stepped-impedance LPF (Chebyshev 0.1 dB, N=5, fc 2.5 GHz), 20/100 Ω, 0.8 mm FR4 `MSUBW`, to 6 GHz | −3 dB cutoff within 2 %, stopband \|S21\| within 2 dB |
 
 Circuit models are additionally unit-tested against published values /
 qucsator where available.
@@ -584,7 +657,24 @@ mesh, so V4 (0.2 mm gaps) EM bandwidth is likely slightly wide as well. EM
 |S| below ~0.3 GHz and stopband levels below ~−35 dB are numerical floors
 (§8.5 pulse), not physics.
 
-## 12. Roadmap
+**Results M8 (2026-11-28): wideband FR4 (`MSUBW`), 10 MHz – 6 GHz.** The
+tables above keep the 3 GHz numbers; the 6 GHz runs give (circuit hammerstad
+vs EM, `tools/validate_models.py`):
+
+| ID | Quantity | hammerstad | EM | Verdict |
+|---|---|---|---|---|
+| V1 | line loss @1 / 3 / 6 GHz | 0.167 / 0.490 / 0.987 dB | 0.167 / 0.507 / 1.142 dB | pass to 3 GHz; +0.16 dB (16 %) at 6 GHz: EM Debye material +6–8 %, filling factor ≈5 %, conductor 0.02 dB (§8.1) |
+| V1 | S21 phase @3 / 6 GHz | −328.6° / −663.7° | −330.2° / −668.5° | 0.5–0.7 % (known EM line-phase bias, cf. V10) |
+| V2 | notches | 1.039 / 3.101 / 5.112 GHz | 1.034 / 3.082 / 5.069 GHz | pass (+0.5 / +0.6 / +0.9 %); IL @2 / 4 GHz 0.55 / 1.10 dB vs 0.60 / 1.20 dB |
+| V3a | square bend S11 @1.5 / 3 / 4.5 / 6 GHz | −23.7 / −17.8 / −14.9 / −12.0 dB | −25.7 / −18.0 / −14.8 / −11.5 dB | pass; phase @6 GHz −682.9° vs −700.3° (bend L–C–L has no length: error grows ∝ f) |
+| V3b | mitred bend S11 @3 / 6 GHz | −27.9 / −20.8 dB | −36.0 / −27.4 dB | known: Gupta mitred fit too pessimistic (§11 M5/M6) |
+| V6 | notches 2 / 4 GHz | 2.058 / 4.083 GHz | 2.034 / 4.039 GHz | pass (+1.2 / +1.1 %); passband \|S21\| @1 / 3 GHz −0.28 / −0.82 vs −0.31 / −0.87 dB |
+| V7 | \|S21\| @1 / 3 / 6 GHz | −23.7 / −14.6 / −9.6 dB | −23.4 / −15.0 / −9.9 dB | pass (≤ 0.4 dB). Phase @1 GHz: EM −17° vs −23° — 1 GHz is near the 6 GHz pulse's lower edge and \|S21\| is −23 dB there; with a 3 GHz sweep EM gave −23.5°. Weak transmissions below ~0.2·f_stop need a sweep (pulse) that starts lower |
+| V13 | −3 dB cutoff / \|S21\| @4 / 5 / 6 GHz | clamped steps: 2.87 GHz / −17.9 / −25.4 / −28.7 dB (unclamped Gupta: 2.51 GHz / −22.4 / −27.9 / −28.6 dB) | 2.77 GHz / −19.6 / −25.9 / −30.9 dB | cutoff +3.6 % (criterion 2 %: **not met**), stopband within 2.2 dB. Step width ratios 3.7 and 17 (5.55/0.32 mm) lie outside the Gupta fits (C 1.5–3.5, L ≤ 5); unclamped their L (0.50 nH per step) gave −9.4 %; Gupta C only 2.82 GHz; no step model 2.97 GHz. The clamp (user decision 2026-11-28) is interim; EM-characterised step table planned (§13 Q8). V13's lengths were tuned with the unclamped model, hence fc ≠ 2.5 GHz |
+
+EM run times (6 GHz, default mesh, 2 excitations, 3-pole Debye): V1 21 s,
+V2 87 s, V3 35 s, V6 123 s, V7 90 s, V13 15 min (0.32 mm lines on 0.8 mm).
+
 
 | M | Content | Exit criterion |
 |---|---|---|
@@ -596,8 +686,10 @@ mesh, so V4 (0.2 mm gaps) EM bandwidth is likely slightly wide as well. EM
 | M5 | "hammerstad" discontinuity models, validation suite V1–V8, overlay plots | All pass or deviations explained — **done**: resonances within 1.3 % of EM; known deviations: gap Cs ≈ 10 % low, bend phase, EM dielectric loss |
 | M6 | MTAPER, MRSTUB, 90° MCURVE example; gap-aware EM mesh; EM-fitted MGAP Cs; `Metal=thick` option | V9–V11 circuit vs EM; gap model within 0.3 dB of converged EM over the fitted range — **done**: off-grid Cs within 3.8 % (KJK −10…−41 %), V7 within 0.05 dB of thick-metal EM |
 | M7 | Lumped R/L/C in layout and EM (pads + openEMS lumped element), mixed lumped/microstrip example (Wilkinson); EM port reference fix; EM-characterised MCURVE correction | Circuit vs EM for the mixed examples; MCURVE S11 within 2 dB of converged EM — **done**: V12 isolation +2.3 %, S21 within 0.12 dB; V11 S11 within 1.4 dB in the fit band (2.1 dB at 3 GHz); gap table redone after the port fix |
-| M8 | KiCad footprint export | Generated footprint imports into pcbnew |
-| later | CPW/CPWG (+via fence), EM–circuit co-sim with lumped parts, multilayer, sweeps/optimisation, PySide6 GUI, nonlinear (Xyce/qucsator) | — |
+| M8 | Wideband dielectric (`MSUBW`, causal Debye fit, circuit + openEMS Debye material); run-option overrides and plot options (CLI + API for the GUI); simple examples and V13 to 6 GHz | Circuit vs EM to 6 GHz on wideband FR4; EM loss tracks the circuit over the band (was flat with the single-frequency conductivity) — **done** except V13: resonances/notches within 1.2 % to 6 GHz, line loss within 0.02 dB to 3 GHz (+16 % at 6 GHz, explained); V13 cutoff +3.6 % with the MSTEP fits clamped at their range ends (−9.4 % unclamped; §13 Q8) |
+| M9 | KiCad footprint export of the generated layout | Generated footprint imports into pcbnew; copper matches the simulated layout |
+| M10 | tkinter GUI: schematic path, simulation options (model set, EM settings, overrides), plotting options, run/progress, results view | All CLI functions reachable; uses `gem.options` / `PlotOptions` |
+| later | CPW/CPWG (+via fence), EM–circuit co-sim with lumped parts, multilayer, sweeps/optimisation, nonlinear (Xyce/qucsator) | — |
 
 M3 and M4 can run in parallel after M2.
 
@@ -613,9 +705,9 @@ Open (defaults in place, revisit when relevant):
    agree with EM within 1 % (V2, V5, V6, V8).
 2. ~~`L_port_min`~~ — resolved in M4: ports use a de-embedded numerical
    section outside the reference plane; no minimum line length.
-3. EM dielectric loss over frequency (§8.1): decided 2026-11-27 to keep the
-   single-frequency conductivity for now (exact at `Ftand`); revisit when loss
-   accuracy matters.
+3. ~~EM dielectric loss over frequency~~ — resolved in M8 (user, 2026-11-28):
+   `MSUBW` gives a causal wideband model used by circuit and EM (§5.1, §8.1);
+   `MSUB` keeps the single-frequency conductivity (exact at `Ftand`).
 4. ~~Gap model~~ — resolved in M6: EM-characterised Cs table + thickness
    term (user chose the EM-fitted correction). **Deferred (user,
    2026-11-27):** the shunt C1/C2 are still KJK (the S11-based EM extraction
@@ -632,3 +724,11 @@ Open (defaults in place, revisit when relevant):
    thick costs ≈1.3–1.8× run time (35 µm z cell).
 7. ~~MCURVE curvature~~ — resolved in M7 (user decided 2026-11-27): EM-
    characterised equivalent line (§9.1). Characterised for 90° only.
+
+8. **MSTEP at large width ratios (M8):** the Gupta step C and L are
+   fitted for W_wide/W_narrow 1.5–3.5 (C) and ≤ 5 (L) and grow linearly /
+   quadratically beyond; at ratio 17 (V13) the step L was about 10× too large
+   and the cutoff 9 % low. **Decided 2026-11-28 (user):** clamp the fits at
+   their range ends now (V13: +3.6 %); **planned:** an EM-characterised step
+   table as for MGAP/MCURVE (sweep W_wide/W_narrow, W/H, Er; ≈2–4 h EM),
+   validated on V13 — to be scheduled after the current milestones.

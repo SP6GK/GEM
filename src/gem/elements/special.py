@@ -1,4 +1,4 @@
-"""PORT and control symbols (MSUB, SP, EMSETUP)."""
+"""PORT and control symbols (MSUB, MSUBW, SP, EMSETUP)."""
 from __future__ import annotations
 
 from typing import Any
@@ -36,6 +36,40 @@ class MSUB(ElementType):
     ref_prefix = "SUB"
     description = "Microstrip substrate"
     example_value = "Er=4.4, H=1.6mm, T=35um, TanD=0.02, Cond=5.8e7"
+
+
+@register
+class MSUBW(ElementType):
+    """Substrate with a wideband causal dielectric model (spec §5.1, M8).
+
+    Er/TanD are given at Fref. Without further data the Er slope follows from
+    TanD (Djordjevic-Sarkar); dEr (% per decade), a second point (Er2, TanD2
+    at F2) or a measured table File (frequency, Er, TanD) refine it.
+    """
+    name = "MSUBW"
+    category = Category.CONTROL
+    params = MSUB.params + (
+        Param("Fref", Kind.FREQ, default=1e9, min=0, exclusive_min=True, doc="frequency of Er, TanD"),
+        Param("dEr", Kind.NUMBER, min=-50, max=50, doc="Er change in % per decade (default: from TanD)"),
+        Param("Er2", Kind.NUMBER, min=1, doc="Er at F2"),
+        Param("TanD2", Kind.NUMBER, min=0, max=1, doc="TanD at F2 (default TanD)"),
+        Param("F2", Kind.FREQ, min=0, exclusive_min=True),
+        Param("File", Kind.STRING, doc="table 'f [GHz], Er, TanD' (relative to the schematic)"))
+    ref_prefix = "SUB"
+    description = "Microstrip substrate, wideband dielectric"
+    example_value = "Er=4.4, H=1.6mm, T=35um, TanD=0.02, Fref=1GHz"
+
+    @classmethod
+    def validate(cls, p: dict[str, Any]) -> None:
+        given = [k for k in ("dEr", "Er2", "File") if p.get(k) is not None]
+        if len(given) > 1:
+            raise ParamError(f"give only one of dEr, Er2/F2, File (got {', '.join(given)})")
+        if (p.get("Er2") is None) != (p.get("F2") is None):
+            raise ParamError("Er2 and F2 must be given together")
+        if p.get("TanD2") is not None and p.get("Er2") is None:
+            raise ParamError("TanD2 needs Er2 and F2")
+        if p.get("F2") is not None and abs(p["F2"] / p["Fref"] - 1) < 0.05:
+            raise ParamError("F2 must differ from Fref")
 
 
 @register

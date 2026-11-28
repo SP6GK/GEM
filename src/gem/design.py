@@ -11,12 +11,44 @@ SCHEMA_VERSION = 1
 
 @dataclass
 class Substrate:
+    """Er/TanD are the values at the reference frequency; `dielectric` (MSUBW)
+    adds the wideband causal model eps(f) (gem.dielectric)."""
     name: str
     er: float
     h: float
     t: float
     tand: float
     cond: float
+    dielectric: Any = None            # gem.dielectric.Dielectric | None
+    kind: str = "MSUB"                # symbol type it came from (MSUB / MSUBW)
+    params: dict[str, Any] = field(default_factory=dict)   # symbol parameters (SI), for overrides
+
+    def er_f(self, f):
+        """Er over frequency (array); constant without a wideband model."""
+        import numpy as np
+        return self.dielectric.er(f) if self.dielectric else np.full(np.shape(f), self.er, dtype=float)
+
+    def tand_f(self, f):
+        import numpy as np
+        return self.dielectric.tand(f) if self.dielectric else np.full(np.shape(f), self.tand, dtype=float)
+
+    def at(self, f: float) -> "Substrate":
+        """Copy with the scalar Er/TanD taken at f (for quasi-static formulas); keeps the wideband model."""
+        if not self.dielectric:
+            return self
+        from dataclasses import replace
+        return replace(self, er=float(self.dielectric.er(f)), tand=float(self.dielectric.tand(f)))
+
+
+def _substrate_from_dict(v: dict) -> Substrate:
+    v = dict(v)
+    if v.get("dielectric"):
+        from .dielectric import Dielectric
+        dd = dict(v["dielectric"])
+        dd["poles"] = [tuple(p) for p in dd["poles"]]
+        dd["points"] = [tuple(p) for p in dd.get("points", [])]
+        v["dielectric"] = Dielectric(**dd)
+    return Substrate(**v)
 
 
 @dataclass
@@ -102,7 +134,7 @@ class Design:
             raise ValueError(f"unsupported design schema version {d.get('schema_version')}")
         return cls(
             name=d["name"],
-            substrates={k: Substrate(**v) for k, v in d["substrates"].items()},
+            substrates={k: _substrate_from_dict(v) for k, v in d["substrates"].items()},
             elements=[Element(**e) for e in d["elements"]],
             nets={k: Net(name=v["name"], nodes=[tuple(n) for n in v["nodes"]],
                          is_ground=v["is_ground"]) for k, v in d["nets"].items()},

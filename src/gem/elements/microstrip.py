@@ -191,6 +191,12 @@ class MSTEP(_Physical):
     @classmethod
     def circuit(cls, p, subst, freq, ctx):
         if ctx.hammerstad:
+            r = max(p["W1"], p["W2"]) / min(p["W1"], p["W2"])
+            if r > hm.STEP_R_MAX_C:
+                ctx.note(f"step width ratio {r:.1f} is outside the Gupta fits (C: 1.5-3.5, L: <= 5); "
+                         f"the fits are held at their range ends (approximation, spec §13 Q8)")
+            _range_note(ctx, "step", subst and min(p["W1"], p["W2"]) / subst.h, (0.0, 1e9),
+                        subst.er if subst else None, (1.0, 10.0))
             return hm.step(freq, p["W1"], p["W2"], subst, ctx.name)
         return cm.thru(freq, ctx.name)       # ideal: impedance step comes from the adjacent lines
 

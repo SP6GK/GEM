@@ -39,6 +39,8 @@ tell the user.
 - Check a schematic: `.venv/bin/gem check <file.kicad_sch>`
 - Layout (headless): `.venv/bin/gem layout --no-show <file.kicad_sch>` → `<name>.gem/layout.png`
 - Circuit sim (headless): `.venv/bin/gem sim --no-show <file.kicad_sch>` → `circuit.sNp`, `plots/`
+- Overrides without editing a schematic: `--set 'SP: Stop=6GHz' --set 'SUB: Type=MSUBW' --set 'TL1: L=20mm'`
+  (API `gem.options.apply_overrides`, shared with the GUI); `gem list [TYPE]` shows parameters.
 - EM (headless): `.venv/bin/gem sim --em --yes --no-show [--fast] <file>`; openEMS logs in `<name>.gem/em/port_N.log`.
 - Never stash or overwrite the user's edits in `examples/`; read committed versions with `git show HEAD:<path>`.
 - Circuit model sets vs EM (needs `em.sNp` from `gem sim --em` in each example):

@@ -24,7 +24,7 @@ from gem.results import plot                     # noqa: E402
 EX = Path(__file__).resolve().parents[1] / "examples"
 NAMES = ["V1_mlin50", "V2_open_stub", "V3a_bend_square", "V3b_bend_mitred", "V4_coupled_bpf",
          "V5_branchline", "V6_shorted_stub", "V7_series_gap", "V8_cross_stubs", "V9_radial_stub",
-         "V10_taper", "V11_curved_bend", "V12_wilkinson"]
+         "V10_taper", "V11_curved_bend", "V12_wilkinson", "V13_lpf_6g"]
 
 
 def peak(f, y, mode):
@@ -42,16 +42,39 @@ def at(f, y, f0):
     return y[int(np.argmin(abs(f - f0)))]
 
 
+def notches(f, y, bands, mode="min"):
+    """Extremum in each (lo, hi) band [GHz]."""
+    out = []
+    for lo, hi in bands:
+        k = (f >= lo) & (f <= hi)
+        out.append(peak(f[k], y[k], mode))
+    return out
+
+
 def metrics(name: str, n: rf.Network) -> dict[str, float]:
-    tag = name.split("_")[0].rstrip("ab")          # V1 ... V11 (V3a/V3b -> V3)
+    tag = name.split("_")[0].rstrip("ab")          # V1 ... V13 (V3a/V3b -> V3)
     f, s = n.f / 1e9, n.s_db
     ph21 = np.degrees(np.unwrap(np.angle(n.s[:, 1, 0])))
+    six = f[-1] > 5.9                              # M8: 6 GHz examples (wideband FR4)
     if tag == "V1":
-        return {"S21 phase@3G deg": ph21[-1], "S11 max dB": s[f >= 0.3, 0, 0].max()}       # in the EM pulse band
+        m = {"S21 phase@3G deg": at(f, ph21, 3), "S11 max dB": s[f >= 0.1 * f[-1], 0, 0].max()}   # EM pulse band
+        if six:
+            m.update({"S21 phase@6G deg": at(f, ph21, 6), "IL@1G dB": -at(f, s[:, 1, 0], 1),
+                      "IL@3G dB": -at(f, s[:, 1, 0], 3), "IL@6G dB": -at(f, s[:, 1, 0], 6)})
+        return m
     if tag == "V2":
+        if six:
+            n1, n3, n5 = notches(f, s[:, 1, 0], ((0.7, 1.3), (2.7, 3.4), (4.6, 5.5)))
+            return {"notch 1 GHz": n1, "notch 3 GHz": n3, "notch 5 GHz": n5,
+                    "IL@2G dB": -at(f, s[:, 1, 0], 2), "IL@4G dB": -at(f, s[:, 1, 0], 4)}
         return {"notch GHz": peak(f, s[:, 1, 0], "min")}
     if tag == "V3":
-        return {"S11@1.5G dB": at(f, s[:, 0, 0], 1.5), "S11@3G dB": s[-1, 0, 0], "S21 phase@3G deg": ph21[-1]}
+        m = {"S11@1.5G dB": at(f, s[:, 0, 0], 1.5), "S11@3G dB": at(f, s[:, 0, 0], 3),
+             "S21 phase@3G deg": at(f, ph21, 3)}
+        if six:
+            m.update({"S11@4.5G dB": at(f, s[:, 0, 0], 4.5), "S11@6G dB": at(f, s[:, 0, 0], 6),
+                      "S21 phase@6G deg": at(f, ph21, 6)})
+        return m
     if tag == "V4":
         band = f[s[:, 1, 0] > s[:, 1, 0].max() - 3]
         return {"centre GHz": (band.min() + band.max()) / 2, "BW MHz": (band.max() - band.min()) * 1e3,
@@ -59,11 +82,24 @@ def metrics(name: str, n: rf.Network) -> dict[str, float]:
     if tag == "V5":
         return {"isol min GHz": peak(f, s[:, 3, 0], "min"), "S11 min GHz": peak(f, s[:, 0, 0], "min")}
     if tag == "V6":
+        if six:     # passband maxima are too flat to locate reliably (+-0.05 dB over +-100 MHz)
+            n2, n4 = notches(f, s[:, 1, 0], ((1.6, 2.4), (3.6, 4.4)))
+            return {"notch 2 GHz": n2, "notch 4 GHz": n4, "S21@1G dB": at(f, s[:, 1, 0], 1),
+                    "S21@3G dB": at(f, s[:, 1, 0], 3)}
         hi = f > 1.5
         return {"peak GHz": peak(f, s[:, 1, 0], "max"), "notch GHz": peak(f[hi], s[hi, 1, 0], "min")}
     if tag == "V7":
-        return {"S21@1G dB": at(f, s[:, 1, 0], 1.0), "S21@3G dB": s[-1, 1, 0],
+        if six:     # 1 GHz is near the 6 GHz pulse's lower edge: weak-|S21| phase unreliable there
+            return {"S21@1G dB": at(f, s[:, 1, 0], 1.0), "S21@3G dB": at(f, s[:, 1, 0], 3),
+                    "S21@6G dB": at(f, s[:, 1, 0], 6), "S21 phase@3G deg": at(f, ph21, 3.0)}
+        return {"S21@1G dB": at(f, s[:, 1, 0], 1.0), "S21@3G dB": at(f, s[:, 1, 0], 3),
                 "S21 phase@1G deg": at(f, ph21, 1.0)}
+    if tag == "V13":
+        k = np.where(s[:, 1, 0] < -3)[0]
+        return {"-3 dB GHz": f[k[0]] if len(k) else np.nan, "S11 max pass dB": s[(f > 0.1) & (f < 2.25), 0, 0].max(),
+                "S21@3G dB": at(f, s[:, 1, 0], 3), "S21@4G dB": at(f, s[:, 1, 0], 4),
+                "S21@5G dB": at(f, s[:, 1, 0], 5), "S21@6G dB": at(f, s[:, 1, 0], 6),
+                "IL@1G dB": -at(f, s[:, 1, 0], 1)}
     if tag == "V9":
         return {"notch GHz": peak(f, s[:, 1, 0], "min"), "notch depth dB": s[:, 1, 0].min()}
     if tag == "V10":

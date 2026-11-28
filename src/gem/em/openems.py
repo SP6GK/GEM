@@ -63,6 +63,8 @@ class EMPlan:
     end_criteria: float     # energy ratio
     max_timesteps: int
     notes: list[str] = field(default_factory=list)
+    debye: object = None    # gem.dielectric.Dielectric fitted for the EM band (MSUBW), else None
+    epsilon: float = 0.0    # constant substrate Er when debye is None
 
     @property
     def cells(self) -> int:
@@ -153,7 +155,8 @@ def plan(design: Design, layout: Layout, fast: bool = False,
     h = s.h * MM
     f_max = sw.stop
     mesh_res = 10.0 if fast else em.mesh_res
-    max_res = C0 / (f_max * math.sqrt(s.er)) / mesh_res * MM / refine
+    er_mesh = float(s.er_f(f_max)) if s.dielectric is not None else s.er
+    max_res = C0 / (f_max * math.sqrt(er_mesh)) / mesh_res * MM / refine
     max_res_air = C0 / f_max / mesh_res * MM / refine
 
     copper = [Polygon([(x * MM, y * MM) for x, y in p.exterior.coords],
@@ -285,15 +288,42 @@ def plan(design: Design, layout: Layout, fast: bool = False,
         return "PML_8" if (pml_all or port_side[(axis, sign)]) else "MUR"
     boundaries = [bc("x", -1), bc("x", 1), bc("y", -1), bc("y", 1), "PEC", "PML_8" if pml_all else "MUR"]
 
-    f_tand = em.f_tand or (sw.start + sw.stop) / 2
-    kappa = 2 * math.pi * f_tand * EPS0 * s.er * s.tand if em.losses else 0.0
     end_db = -20.0 if fast else em.end_crit_db
     p = EMPlan(lines=lines, boundaries=boundaries, ports=ports, h=h, edge_res=d_min, max_res=max_res,
-               ext_cell=ext_cell, f=sw.freqs(), f_max=f_max, kappa=kappa,
-               end_criteria=10 ** (end_db / 10), max_timesteps=int(em.max_timesteps))
-    if s.tand and em.losses:
-        p.notes.append(f"dielectric loss modelled as conductivity, exact TanD at {f_tand / 1e6:g} MHz only")
+               ext_cell=ext_cell, f=sw.freqs(), f_max=f_max, kappa=0.0,
+               end_criteria=10 ** (end_db / 10), max_timesteps=int(em.max_timesteps), epsilon=s.er)
+    _plan_dielectric(p, s, em, sw)
     return p, diags
+
+
+DEBYE_BAND_LO = 0.05        # EM Debye fit band [0.05, 1] * f_max (pulse: 0.1 ... 1 * f_max)
+
+
+def _plan_dielectric(p: EMPlan, s, em, sw) -> None:
+    """Substrate material: Debye poles for a wideband substrate (MSUBW), else constant Er
+    with TanD as a conductivity exact at Ftand."""
+    f_c = (sw.start + sw.stop) / 2
+    if s.dielectric is None:
+        f_tand = em.f_tand or f_c
+        p.kappa = 2 * math.pi * f_tand * EPS0 * s.er * s.tand if em.losses else 0.0
+        if s.tand and em.losses:
+            p.notes.append(f"dielectric loss modelled as conductivity, exact TanD at {f_tand / 1e6:g} MHz only "
+                           f"(use MSUBW for a wideband model)")
+        return
+    if not em.losses:
+        p.epsilon = float(s.er_f(f_c))
+        p.notes.append(f"lossless EM: wideband substrate replaced by Er={p.epsilon:.4g} (value at {f_c / 1e9:g} GHz)")
+        return
+    # openEMS needs tau >= 3 timesteps; dT <= smallest cell / c0 bounds the timestep from above
+    d_min = min(float(np.min(np.diff(p.lines[a]))) for a in "xyz") / MM
+    f_pole_max = 1 / (2 * math.pi * 3 * d_min / C0) / 2
+    p.debye = s.dielectric.for_band(DEBYE_BAND_LO * p.f_max, p.f_max, f_pole_max=f_pole_max)
+    f = np.linspace(DEBYE_BAND_LO * p.f_max, p.f_max, 60)
+    e_er = float(np.max(np.abs(p.debye.er(f) / s.dielectric.er(f) - 1)))
+    e_t = float(np.max(np.abs(p.debye.tand(f) / np.maximum(s.dielectric.tand(f), 1e-9) - 1)))
+    p.notes.append(f"wideband dielectric: {len(p.debye.poles)}-pole Debye material fitted over "
+                   f"{DEBYE_BAND_LO * p.f_max / 1e9:.3g}-{p.f_max / 1e9:g} GHz (Er within {e_er * 100:.2g} %, "
+                   f"TanD within {e_t * 100:.2g} % of the circuit model)")
 
 
 def _lumped_axis(lp) -> int | None:
@@ -332,7 +362,15 @@ def build(design: Design, layout: Layout, pl: EMPlan, excite: int):
         grid.SetLines(a, pl.lines[a])
 
     lx, ly, lz = pl.lines["x"], pl.lines["y"], pl.lines["z"]
-    sub = csx.AddMaterial("substrate", epsilon=s.er, kappa=pl.kappa)
+    if pl.debye is not None:
+        from CSXCAD.CSProperties import CSPropDebyeMaterial
+        sub = CSPropDebyeMaterial(csx.GetParameterSet(), order=len(pl.debye.poles), epsilon=pl.debye.eps_inf)
+        sub.SetName("substrate")
+        for k, (d_eps, f_k) in enumerate(pl.debye.poles):
+            sub.SetDispersiveMaterialProperty(k, eps_delta=d_eps, eps_relax=1 / (2 * math.pi * f_k))
+        csx.AddProperty(sub)
+    else:
+        sub = csx.AddMaterial("substrate", epsilon=pl.epsilon or s.er, kappa=pl.kappa)
     sub.AddBox([lx[0], ly[0], 0], [lx[-1], ly[-1], h], priority=0)
 
     if not em.losses:

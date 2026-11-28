@@ -114,12 +114,12 @@
     
     (instances (project "V4_coupled_bpf" (path "/434c87d4-dacf-5e63-b127-29e0db27737c" (reference "SUB1") (unit 1))))
   )
-  (symbol (lib_id "gem_rf:SP") (at 124.46 38.1 0) (unit 1) (exclude_from_sim yes) (in_bom no) (on_board no) (dnp no)
+  (symbol (lib_id "gem_rf:SP") (at 137.16 38.1 0) (unit 1) (exclude_from_sim yes) (in_bom no) (on_board no) (dnp no)
     (uuid "417eb751-29fc-5d32-8e56-7dfd98f69eb7")
-    (property "Reference" "SIM1" (at 124.46 34.29 0) (effects (font (size 1.27 1.27))))
-    (property "Value" "Start=10MHz, Stop=3GHz, Step=10MHz" (at 124.46 41.910000000000004 0) (effects (font (size 1.0 1.0))))
-    (property "Footprint" "" (at 124.46 38.1 0) (effects (font (size 1.27 1.27)) hide))
-    (property "Datasheet" "" (at 124.46 38.1 0) (effects (font (size 1.27 1.27)) hide))
+    (property "Reference" "SIM1" (at 137.16 34.29 0) (effects (font (size 1.27 1.27))))
+    (property "Value" "Start=10MHz, Stop=3GHz, Step=10MHz" (at 137.16 41.910000000000004 0) (effects (font (size 1.0 1.0))))
+    (property "Footprint" "" (at 137.16 38.1 0) (effects (font (size 1.27 1.27)) hide))
+    (property "Datasheet" "" (at 137.16 38.1 0) (effects (font (size 1.27 1.27)) hide))
     
     (instances (project "V4_coupled_bpf" (path "/434c87d4-dacf-5e63-b127-29e0db27737c" (reference "SIM1") (unit 1))))
   )

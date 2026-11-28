@@ -22,10 +22,27 @@ def load_design(path: Path) -> tuple[Design, list[Diagnostic]]:
     raise SystemExit(f"gem: unsupported input '{path}' (expected .kicad_sch or .gem.json)")
 
 
-def output_dir(path: Path, design: Design) -> Path:
-    d = path.parent / f"{design.name}.gem"
-    d.mkdir(exist_ok=True)
+def output_dir(path: Path, design: Design, out: str | None = None) -> Path:
+    d = Path(out) if out else path.parent / f"{design.name}.gem"
+    d.mkdir(parents=True, exist_ok=True)
     return d
+
+
+def overrides_from_args(args) -> list[str]:
+    """Shortcut flags -> 'TARGET: Key=value' overrides (gem.options), then --set in order."""
+    out = []
+    sp = [f"{k}={v}" for k, v in (("Start", getattr(args, "fstart", None)), ("Stop", getattr(args, "fstop", None)),
+                                  ("Points", getattr(args, "points", None)), ("Step", getattr(args, "step", None)),
+                                  ("Model", getattr(args, "model", None))) if v is not None]
+    if sp:
+        out.append("SP: " + ", ".join(sp))
+    em = [f"{k}={v}" for k, v in (("Metal", getattr(args, "metal", None)), ("MeshRes", getattr(args, "mesh_res", None)),
+                                  ("GapCells", getattr(args, "gap_cells", None)), ("Losses", getattr(args, "losses", None)),
+                                  ("Excite", getattr(args, "excite", None)), ("EndCrit", getattr(args, "end_crit", None)),
+                                  ("Ftand", getattr(args, "ftand", None))) if v is not None]
+    if em:
+        out.append("EM: " + ", ".join(em))
+    return out + list(getattr(args, "set", None) or [])
 
 
 def format_report(d: Design, diags: list[Diagnostic]) -> str:
@@ -67,17 +84,21 @@ def format_report(d: Design, diags: list[Diagnostic]) -> str:
 
 def cmd_check(args) -> int:
     path = Path(args.input)
-    design, diags = _load_checked(path)
+    design, diags = _load_checked(path, args)
     report = format_report(design, diags)
     print(report)
-    out = output_dir(path, design)
+    out = output_dir(path, design, getattr(args, "out", None))
     (out / "check.txt").write_text(report + "\n")
     design.save_json(out / "design.gem.json")
     return 1 if has_errors(diags) else 0
 
 
-def _load_checked(path: Path):
+def _load_checked(path: Path, args=None):
+    from .options import apply_overrides
     design, diags = load_design(path)
+    ov = overrides_from_args(args) if args is not None else []
+    if ov:
+        diags = diags + apply_overrides(design, ov, path.parent)
     diags = diags + check_design(design)
     return design, diags
 
@@ -86,7 +107,7 @@ def cmd_layout(args) -> int:
     from .layout.placer import place
     from .layout.preview import render
     path = Path(args.input)
-    design, diags = _load_checked(path)
+    design, diags = _load_checked(path, args)
     errors = [d for d in diags if d.level == "error"]
     if errors:
         print("\n".join(str(d) for d in errors))
@@ -104,7 +125,7 @@ def cmd_layout(args) -> int:
     for p in layout.ports:
         print(f"  P{p.number}: ({p.frame.x * 1e3:.3f}, {p.frame.y * 1e3:.3f}) mm, "
               f"facing {math.degrees(p.frame.heading):.1f} deg")
-    out = output_dir(path, design)
+    out = output_dir(path, design, getattr(args, "out", None))
     from .layout.export import write_gds
     gds = write_gds(layout, out / "layout.gds")
     print(f"wrote {gds}" if gds else "note: install 'gdstk' for GDS export")
@@ -131,8 +152,6 @@ def _run_circuit(design, path, out, model=None):
 
 def _run_em(design, diags, path, out, args):
     """Layout preview -> mesh -> confirmation -> openEMS (spec §7.1, §8)."""
-    if getattr(args, "metal", None):
-        design.em_setup.metal_model = args.metal
     from .em.openems import plan, simulate
     from .em.preview import render_mesh
     from .layout.placer import place
@@ -180,7 +199,7 @@ def _run_em(design, diags, path, out, args):
 
 def cmd_sim(args) -> int:
     path = Path(args.input)
-    design, diags = _load_checked(path)
+    design, diags = _load_checked(path, args)
     errors = [d for d in diags if d.level == "error"]
     if errors:
         print("\n".join(str(d) for d in errors))
@@ -189,10 +208,10 @@ def cmd_sim(args) -> int:
     for d in diags:
         if d.level == "warning" and not d.message.startswith("EM:"):
             print(d)
-    out = output_dir(path, design)
+    out = output_dir(path, design, getattr(args, "out", None))
     results = {}
     if not args.em:
-        net = _run_circuit(design, path, out, args.model)
+        net = _run_circuit(design, path, out)
         if net is None:
             return 1
         results["circuit"] = net
@@ -201,24 +220,91 @@ def cmd_sim(args) -> int:
         if net is None:
             return 1
         results["EM"] = net
-    from .results import plot
+    from .results import plot, plot_substrates
     title = f"{design.name} ({' vs '.join(results)})"
-    for f in plot(results, out / "plots", title, show=not args.no_show):
+    try:
+        popts = plot_options_from_args(args)
+        files = plot(results, out / "plots", title, show=not args.no_show, opts=popts)
+    except ValueError as e:
+        print(f"gem: {e}")
+        return 1
+    files += plot_substrates(design, out / "plots")
+    for f in files:
         print(f"wrote {f}")
+    return 0
+
+
+def plot_options_from_args(args):
+    from .results import PlotOptions
+    from .units import Kind, to_si
+    kw = {}
+    if args.traces:
+        import re
+        kw["traces"] = [s for s in re.split(r"[,;\s]+", args.traces.strip()) if s]
+    if args.plots:
+        kw["kinds"] = tuple(k.strip().lower() for k in args.plots.split(",") if k.strip())
+    if args.funit:
+        kw["f_unit"] = args.funit
+    for name in ("fmin", "fmax"):
+        v = getattr(args, f"plot_{name}")
+        if v is not None:
+            kw[name] = float(to_si(v, Kind.FREQ))
+    if args.ymin is not None:
+        kw["ymin"] = args.ymin
+    if args.ymax is not None:
+        kw["ymax"] = args.ymax
+    kw["unwrap"] = args.unwrap
+    return PlotOptions(**kw)
+
+
+def cmd_list(args) -> int:
+    """Element types and their parameters (for users and front ends)."""
+    from .units import fmt as _fmt
+    names = [n for n in sorted(REGISTRY) if not args.types or n.upper() in [x.upper() for x in args.types]]
+    for n in names:
+        cls = REGISTRY[n]
+        pins = f" pins {','.join(cls.pins)}" if cls.pins else ""
+        print(f"{n}: {cls.description} [{cls.category.value}]{pins}")
+        for p in cls.params:
+            req = "required" if p.required else (f"default {_fmt(p.default, p.kind)}" if p.default is not None else "optional")
+            ch = f" one of {'/'.join(p.choices)}" if p.choices else ""
+            doc = f" - {p.doc}" if p.doc else ""
+            print(f"    {p.name:9s} {p.kind.value:11s} {req}{ch}{doc}")
+        if cls.example_value:
+            print(f"    e.g. {cls.example_value}")
     return 0
 
 
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(prog="gem", description="KiCad RF schematic → circuit / openEMS simulation")
     sub = ap.add_subparsers(dest="cmd", required=True)
-    c = sub.add_parser("check", help="parse and validate a schematic")
+    common = argparse.ArgumentParser(add_help=False)
+    og = common.add_argument_group("overrides (schematic values stay unchanged; spec §4.4)")
+    og.add_argument("--set", action="append", metavar="'TARGET: Key=value, ...'",
+                    help="override parameters; TARGET = SP, EM, SUB (only substrate), a substrate or element "
+                         "reference, e.g. --set 'SP: Stop=6GHz' --set 'SUB1: Er=4.3' --set 'TL1: L=21mm'; "
+                         "'SUB: Type=MSUBW' switches to the wideband dielectric. Repeatable, applied in order")
+    og.add_argument("--fstart", help="sweep start (SP Start), e.g. 100MHz")
+    og.add_argument("--fstop", help="sweep stop (SP Stop), e.g. 6GHz; keeps the step unless --points/--step")
+    og.add_argument("--points", help="sweep points (SP Points)")
+    og.add_argument("--step", help="sweep step (SP Step)")
+    og.add_argument("--model", choices=("hammerstad", "ideal"), help="circuit model set (SP Model)")
+    og.add_argument("--metal", choices=("sheet", "thick"), help="EM copper model (EMSETUP Metal; default sheet)")
+    og.add_argument("--mesh-res", help="EM cells per wavelength (EMSETUP MeshRes)")
+    og.add_argument("--gap-cells", help="EM cells across narrow gaps (EMSETUP GapCells)")
+    og.add_argument("--losses", choices=("0", "1"), help="EM losses (EMSETUP Losses)")
+    og.add_argument("--excite", help="EM excited ports, 'all' or '1,2' (EMSETUP Excite)")
+    og.add_argument("--end-crit", help="EM energy end criterion in dB (EMSETUP EndCrit)")
+    og.add_argument("--ftand", help="EM TanD frequency for MSUB (EMSETUP Ftand)")
+    og.add_argument("--out", help="output directory (default <name>.gem next to the schematic)")
+    c = sub.add_parser("check", help="parse and validate a schematic", parents=[common])
     c.add_argument("input")
     c.set_defaults(func=cmd_check)
-    lay = sub.add_parser("layout", help="generate and preview the layout")
+    lay = sub.add_parser("layout", help="generate and preview the layout", parents=[common])
     lay.add_argument("input")
     lay.add_argument("--no-show", action="store_true", help="do not open a window (PNG/SVG still written)")
     lay.set_defaults(func=cmd_layout)
-    sm = sub.add_parser("sim", help="simulate (circuit by default)")
+    sm = sub.add_parser("sim", help="simulate (circuit by default)", parents=[common])
     sm.add_argument("input")
     mode = sm.add_mutually_exclusive_group()
     mode.add_argument("--circuit", action="store_true", help="circuit simulation (default)")
@@ -228,11 +314,19 @@ def main(argv: list[str] | None = None) -> int:
     sm.add_argument("--yes", action="store_true", help="run EM without asking for confirmation")
     sm.add_argument("--fast", action="store_true", help="EM smoke mode: coarse mesh, -20 dB end criterion")
     sm.add_argument("--show-mesh", action="store_true", help="also show the EM mesh preview window")
-    sm.add_argument("--metal", choices=("sheet", "thick"),
-                    help="EM copper model, overrides EMSETUP Metal= (default sheet: zero thickness)")
-    sm.add_argument("--model", choices=("hammerstad", "ideal"),
-                    help="circuit model set, overrides SP Model= (default hammerstad)")
+    pg = sm.add_argument_group("plots")
+    pg.add_argument("--traces", help="S-parameters to plot, e.g. 'S11,S21,S32' or 'all' (default S_i1 and S22)")
+    pg.add_argument("--plots", help="plot kinds: db,phase,smith,gd (default db,phase,smith)")
+    pg.add_argument("--funit", choices=("auto", "MHz", "GHz"), help="frequency axis unit")
+    pg.add_argument("--plot-fmin", help="frequency axis start, e.g. 1GHz")
+    pg.add_argument("--plot-fmax", help="frequency axis end")
+    pg.add_argument("--ymin", type=float, help="dB axis bottom (default -60)")
+    pg.add_argument("--ymax", type=float, help="dB axis top")
+    pg.add_argument("--unwrap", action="store_true", help="unwrapped phase")
     sm.set_defaults(func=cmd_sim)
+    ls = sub.add_parser("list", help="element types and their parameters")
+    ls.add_argument("types", nargs="*", help="only these types (e.g. MSUBW SP)")
+    ls.set_defaults(func=cmd_list)
     args = ap.parse_args(argv)
     try:
         return args.func(args)

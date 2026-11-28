@@ -116,7 +116,8 @@ def render(layout: Layout, diags: list[Diagnostic], out_dir: Path, show: bool) -
     ax.grid(True, lw=0.3, alpha=0.5)
     s = layout.substrate
     ax.set_title(f"{layout.name}  —  {x1 - x0:.2f} × {y1 - y0:.2f} mm\n"
-                 f"{s.name}: Er={s.er:g}, H={s.h * MM:g} mm, T={s.t * 1e6:g} µm, TanD={s.tand:g}",
+                 f"{s.name}: Er={s.er:g}, H={s.h * MM:g} mm, T={s.t * 1e6:g} µm, TanD={s.tand:g}"
+                 + (f" @ {s.dielectric.f_ref / 1e9:g} GHz, wideband" if s.dielectric is not None else ""),
                  fontsize=10)
     notes = [str(d) for d in diags if d.level in ("warning", "error")]
     if notes:

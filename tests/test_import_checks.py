@@ -101,7 +101,7 @@ def test_em_circuit_only_info_and_substrate_errors():
     d, diags = load(xml)
     assert any("circuit-only" in m for m in msgs(diags, "info"))
     _, diags = load(make_netlist([("TL1", "MLIN", "W=3mm, L=10mm")], {}))
-    assert any("no MSUB" in m for m in msgs(diags, "error"))
+    assert any("no substrate symbol" in m for m in msgs(diags, "error"))
     two = [SUB, ("SUB2", "MSUB", "Er=3.66, H=0.254mm"), ("TL1", "MLIN", "W=3mm, L=10mm"),
            ("TL2", "MLIN", "W=3mm, L=10mm, Subst=SUB9")]
     _, diags = load(make_netlist(two, {}))

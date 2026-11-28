@@ -53,9 +53,13 @@ def simulate(design: Design, base_dir: Path | None = None,
     nets: dict[str, list[tuple[rf.Network, int]]] = {n: [] for n in design.nets}
     extra: list[list[tuple[rf.Network, int]]] = []
 
+    # wideband substrates: quasi-static closed forms take Er/TanD at the sweep centre;
+    # the line models use Er(f), TanD(f) (circuit.models.mline_media)
+    f_c = (design.sweep.start + design.sweep.stop) / 2
+    subs = {k: s.at(f_c) for k, s in design.substrates.items()}
     for e in design.elements:
         cls = REGISTRY[e.type]
-        subst = design.substrates.get(e.subst) if e.subst else None
+        subst = subs.get(e.subst) if e.subst else None
         ctx = CircuitContext(e.ref, base_dir, model)
         try:
             ntw = cls.circuit(e.params, subst, freq, ctx)

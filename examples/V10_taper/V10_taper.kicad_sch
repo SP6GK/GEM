@@ -82,12 +82,12 @@
     
     (instances (project "V10_taper" (path "/ebd8a0f2-1cfe-54ce-b39e-5ceda6d220bd" (reference "SUB1") (unit 1))))
   )
-  (symbol (lib_id "gem_rf:SP") (at 124.46 38.1 0) (unit 1) (exclude_from_sim yes) (in_bom no) (on_board no) (dnp no)
+  (symbol (lib_id "gem_rf:SP") (at 137.16 38.1 0) (unit 1) (exclude_from_sim yes) (in_bom no) (on_board no) (dnp no)
     (uuid "ffcad46a-d542-5039-95e6-cf145c704c9e")
-    (property "Reference" "SIM1" (at 124.46 34.29 0) (effects (font (size 1.27 1.27))))
-    (property "Value" "Start=10MHz, Stop=3GHz, Step=10MHz" (at 124.46 41.910000000000004 0) (effects (font (size 1.0 1.0))))
-    (property "Footprint" "" (at 124.46 38.1 0) (effects (font (size 1.27 1.27)) hide))
-    (property "Datasheet" "" (at 124.46 38.1 0) (effects (font (size 1.27 1.27)) hide))
+    (property "Reference" "SIM1" (at 137.16 34.29 0) (effects (font (size 1.27 1.27))))
+    (property "Value" "Start=10MHz, Stop=3GHz, Step=10MHz" (at 137.16 41.910000000000004 0) (effects (font (size 1.0 1.0))))
+    (property "Footprint" "" (at 137.16 38.1 0) (effects (font (size 1.27 1.27)) hide))
+    (property "Datasheet" "" (at 137.16 38.1 0) (effects (font (size 1.27 1.27)) hide))
     
     (instances (project "V10_taper" (path "/ebd8a0f2-1cfe-54ce-b39e-5ceda6d220bd" (reference "SIM1") (unit 1))))
   )

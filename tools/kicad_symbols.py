@@ -105,6 +105,9 @@ def defs() -> dict[str, tuple[list[str], list[str], tuple, tuple]]:
     def box(label, w=10.16, h=5.08):
         return [rect(-w, h / 2, w, -h / 2, "background"), text(label, 0, 0, 1.524)]
     d["MSUB"] = (box("MSUB") + [poly((-8.89, -1.524), (8.89, -1.524))], [], (0, 3.81), (0, -3.81))
+    wave = [arc((-8.89 + 2.54 * k, -1.524), (-7.62 + 2.54 * k, -1.524 + (0.508 if k % 2 == 0 else -0.508)),
+                (-6.35 + 2.54 * k, -1.524)) for k in range(7)]
+    d["MSUBW"] = (box("MSUBW") + wave, [], (0, 3.81), (0, -3.81))
     d["SP"] = (box("S-PARAMETERS"), [], (0, 3.81), (0, -3.81))
     d["EMSETUP"] = (box("EM SETUP"), [], (0, 3.81), (0, -3.81))
     for n in (1, 2, 3, 4):

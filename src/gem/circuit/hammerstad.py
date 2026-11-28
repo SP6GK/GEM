@@ -196,13 +196,22 @@ def gap(freq: rf.Frequency, w: float, sgap: float, s: Substrate, name: str) -> r
 
 # ---- step ---------------------------------------------------------------------
 
+STEP_R_MAX_C, STEP_R_MAX_L = 3.5, 5.0      # Gupta fit ranges of W_wide/W_narrow
+
+
 def step_lc(freq: rf.Frequency, w1: float, w2: float, s: Substrate):
     """(L1, C, L2) of a width step; C and the total L are clamped at >= 0
-    (the Gupta fits go negative for W_wide/W_narrow below ~1.3)."""
+    (the Gupta fits go negative for W_wide/W_narrow below ~1.3).
+
+    Above the fitted ratios (C: 3.5, L: 5) the ratio terms are held at the
+    range end (M8, interim until an EM-characterised step table, spec §13 Q8):
+    C = sqrt(W1 W2) g(min(r, 3.5)), L = H h(min(r, 5)).
+    """
     r = max(w1, w2) / min(w1, w2)
+    rc, rl = min(r, STEP_R_MAX_C), min(r, STEP_R_MAX_L)
     t1 = math.log10(s.er)
-    c = max(0.0, math.sqrt(w1 * w2) * (r * (10.1 * t1 + 2.33) - 12.6 * t1 - 3.17) * 1e-12)
-    ls = max(0.0, s.h * ((r - 1) * (40.5 + 0.2 * (r - 1)) - 75 * math.log10(r)) * 1e-9)
+    c = max(0.0, math.sqrt(w1 * w2) * (rc * (10.1 * t1 + 2.33) - 12.6 * t1 - 3.17) * 1e-12)
+    ls = max(0.0, s.h * ((rl - 1) * (40.5 + 0.2 * (rl - 1)) - 75 * math.log10(rl)) * 1e-9)
     z1, e1 = line_props(freq, w1, s)
     z2, e2 = line_props(freq, w2, s)
     lw1, lw2 = z1 * np.sqrt(e1) / C0, z2 * np.sqrt(e2) / C0       # per-unit-length L

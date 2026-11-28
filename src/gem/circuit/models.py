@@ -59,8 +59,14 @@ def ideal_line(freq: rf.Frequency, z0: float, e_deg: float, f_ref: float, name: 
 
 
 def mline_media(freq: rf.Frequency, w: float, s: Substrate, lossy: bool = True) -> rf.media.MLine:
-    return rf.media.MLine(frequency=freq, z0_port=Z_REF, w=w, h=s.h, t=s.t, ep_r=s.er,
-                          tand=s.tand if lossy else 0.0, rho=1 / s.cond if lossy else 0.0, rough=0.0,
+    """Hammerstad-Jensen / Kirschning-Jansen line; with a wideband substrate (MSUBW)
+    Er(f) and TanD(f) are passed per frequency."""
+    if s.dielectric is not None:
+        er, tand = s.er_f(freq.f), s.tand_f(freq.f)
+    else:
+        er, tand = s.er, s.tand
+    return rf.media.MLine(frequency=freq, z0_port=Z_REF, w=w, h=s.h, t=s.t, ep_r=er,
+                          tand=tand if lossy else 0.0, rho=1 / s.cond if lossy else 0.0, rough=0.0,
                           model="hammerstadjensen", disp="kirschningjansen", diel="frequencyinvariant")
 
 
@@ -154,10 +160,18 @@ def coupled_lines(freq: rf.Frequency, w: float, sgap: float, length: float, s: S
     # conductor loss of an isolated line of the same width (approximation for both modes)
     # (scikit-rf's MLine divides by Er-1 in its dielectric-loss term, so keep Er > 1 here)
     alpha_c = np.real(mline_media(freq, w, Substrate(s.name, max(s.er, 1.001), s.h, s.t, 0.0, s.cond)).gamma)
+    er_f, tand_f = np.full(len(f), s.er), np.full(len(f), s.tand)
+    if s.dielectric is not None:
+        # wideband substrate: the closed forms use the scalar Er (sweep centre); the Er(f)
+        # variation is applied to both modes as the single line's eeff ratio
+        er_f, tand_f = s.er_f(f), s.tand_f(f)
+        ratio = (np.real(mline_media(freq, w, s, lossy=False).ep_reff_f)
+                 / np.real(mline_media(freq, w, Substrate(s.name, s.er, s.h, s.t, 0.0, s.cond), lossy=False).ep_reff_f))
+        ee, eo = ee * ratio, eo * ratio
 
     def mode(z0, eeff):
         k0 = 2 * np.pi * f / C0
-        alpha_d = k0 * s.er / np.sqrt(eeff) * (eeff - 1) / (s.er - 1) * s.tand / 2 if s.er > 1 else 0 * f
+        alpha_d = k0 * er_f / np.sqrt(eeff) * (eeff - 1) / (er_f - 1) * tand_f / 2 if s.er > 1 else 0 * f
         gamma = alpha_c + alpha_d + 1j * k0 * np.sqrt(eeff)
         return _media(freq, z0, gamma).line(length, "m").s      # (F, 2, 2): [left, right]
 

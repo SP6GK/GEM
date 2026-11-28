@@ -96,6 +96,31 @@ def check_design(d: Design) -> list[Diagnostic]:
         subs = {els[r].subst for r in g} - {None}
         if len(subs) > 1:
             out.append(error(None, f"connected structure uses several substrates {sorted(subs)}"))
+    out += _substrate_checks(d)
+    return out
+
+
+def _substrate_checks(d: Design) -> list[Diagnostic]:
+    """Wideband dielectric (MSUBW): conflicts with causality and the fitted values in the sweep."""
+    from .dielectric import WARN_ER, WARN_TAND, causal_slope
+    out = []
+    sw = d.sweep
+    for s in d.substrates.values():
+        m = s.dielectric
+        if m is None:
+            continue
+        fs = sorted({sw.start if sw.start > 0 else sw.stop / 100, m.f_ref, sw.stop})
+        vals = ", ".join(f"{float(m.er(f)):.3f}/{float(m.tand(f)):.4f} @{f / 1e9:g} GHz" for f in fs)
+        out.append(info(s.name, f"wideband dielectric: {m.source}; Er/TanD {vals}; "
+                                f"slope {m.slope(m.f_ref):+.2f} %/decade at Fref"))
+        if m.err_er > WARN_ER or m.err_tand > WARN_TAND:
+            hint = (f" (a flat TanD={s.tand:g} implies about {causal_slope(s.tand):+.1f} %/decade)"
+                    if s.tand else "")
+            out.append(warning(s.name, f"dielectric data are not consistent with a causal model{hint}: "
+                                       f"fit deviates up to {m.err_er * 100:.1f} % in Er and "
+                                       f"{m.err_tand * 100:.0f} % in TanD over 1 MHz-100 GHz"))
+        if m.eps_inf < 1:
+            out.append(error(s.name, f"dielectric fit gives Er(inf) = {m.eps_inf:.2f} < 1; check Er/dEr/Er2"))
     return out
 
 
