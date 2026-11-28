@@ -92,6 +92,13 @@ def defs() -> dict[str, tuple[list[str], list[str], tuple, tuple]]:
                    pin("3", 7.62, -2.54, 180), pin("4", -7.62, -2.54, 0)], (0, 5.08), (0, -5.08))
     d["MVIA"] = ([circle(0, 1.27, 1.27, "background"), circle(0, 1.27, 0.508, "none"), poly((0, 0), (0, -1.27))]
                  + ground(-1.27), [pin("1", 0, 5.08, 270)], (2.54, 2.54), (2.54, 0))
+    d["R"] = ([rect(-2.54, 1.016, 2.54, -1.016, "none"), poly((-5.08, 0), (-2.54, 0)), poly((2.54, 0), (5.08, 0))],
+              two, (0, 2.54), (0, -2.54))
+    d["C"] = ([poly((-0.635, 1.778), (-0.635, -1.778)), poly((0.635, 1.778), (0.635, -1.778)),
+               poly((-5.08, 0), (-0.635, 0)), poly((0.635, 0), (5.08, 0))], two, (0, 3.048), (0, -3.048))
+    d["L"] = ([arc((-3.048, 0), (-2.286, 0.762), (-1.524, 0)), arc((-1.524, 0), (-0.762, 0.762), (0, 0)),
+               arc((0, 0), (0.762, 0.762), (1.524, 0)), arc((1.524, 0), (2.286, 0.762), (3.048, 0)),
+               poly((-5.08, 0), (-3.048, 0)), poly((3.048, 0), (5.08, 0))], two, (0, 2.54), (0, -2.032))
     d["PORT"] = ([circle(0, 0, 2.54), text("P", 0, 0, 1.524), poly((0, -2.54), (0, -3.81))] + ground(-3.81),
                  [pin("1", 5.08, 0, 180)], (0, 3.81), (0, -6.35))
 
@@ -114,6 +121,11 @@ def defs() -> dict[str, tuple[list[str], list[str], tuple, tuple]]:
     return d
 
 
+# Real parts (BOM, board) and their default footprints (KiCad standard library, 0603 = Pkg default)
+FOOTPRINT_DEFAULT = {"R": "Resistor_SMD:R_0603_1608Metric", "C": "Capacitor_SMD:C_0603_1608Metric",
+                     "L": "Inductor_SMD:L_0603_1608Metric"}
+
+
 def symbol_sexpr(name: str, lib_prefix: str = "") -> str:
     graphics, pins, ref_pos, val_pos = defs()[name]
     cls = REGISTRY[name]
@@ -121,7 +133,7 @@ def symbol_sexpr(name: str, lib_prefix: str = "") -> str:
     props = [
         f"(property \"Reference\" {q(cls.ref_prefix)} (at {ref_pos[0]} {ref_pos[1]} 0) {F})",
         f"(property \"Value\" {q(cls.example_value)} (at {val_pos[0]} {val_pos[1]} 0) {F})",
-        f"(property \"Footprint\" \"\" (at 0 0 0) {F_HIDE})",
+        f"(property \"Footprint\" {q(FOOTPRINT_DEFAULT.get(name, ''))} (at 0 0 0) {F_HIDE})",
         f"(property \"Datasheet\" \"\" (at 0 0 0) {F_HIDE})",
         f"(property \"Description\" {q(cls.description)} (at 0 0 0) {F_HIDE})",
     ]
@@ -131,7 +143,9 @@ def symbol_sexpr(name: str, lib_prefix: str = "") -> str:
     if pins:
         units += f"    (symbol {q(name + '_1_1')}\n      {pin_block}\n    )\n"
     pin_numbers = " (pin_numbers hide)" if len(pins) <= 1 else ""
-    return (f"  (symbol {q(full)}{pin_numbers} (pin_names hide) (exclude_from_sim yes) (in_bom no) (on_board no)\n    "
+    part = "yes" if name in FOOTPRINT_DEFAULT else "no"
+    return (f"  (symbol {q(full)}{pin_numbers} (pin_names hide) (exclude_from_sim yes) (in_bom {part}) "
+            f"(on_board {part})\n    "
             + "\n    ".join(props) + "\n" + units + "  )\n")
 
 

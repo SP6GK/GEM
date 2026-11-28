@@ -1,9 +1,9 @@
-"""Circuit-only elements: ideal line, lumped R/L/C, Touchstone blocks."""
+"""Circuit-only elements: ideal line, Touchstone blocks (R/L/C: elements.lumped)."""
 from __future__ import annotations
 
 from pathlib import Path
 
-from ..units import Kind, UnitError, parse_component_value
+from ..units import Kind
 from .base import Category, ElementType, Param, ParamError, register
 
 
@@ -28,53 +28,6 @@ class TLIN(ElementType):
     def circuit(cls, p, subst, freq, ctx):
         from ..circuit import models as cm
         return cm.ideal_line(freq, p["Z"], p["E"], p["F"], ctx.name)
-
-
-class _Lumped(ElementType):
-    """KiCad Device:R/L/C. Value uses KiCad notation ('4k7', '10n')."""
-    category = Category.LUMPED
-    pins = ("1", "2")
-    quantity: str = ""
-
-    @classmethod
-    def resolve_params(cls, raw: dict[str, str]) -> dict:
-        # Device symbols carry a bare value, stored under the pseudo-key '_value'.
-        text = raw.get("_value", "")
-        try:
-            value = parse_component_value(text, cls.quantity)
-        except UnitError as e:
-            raise ParamError(str(e)) from None
-        if value <= 0:
-            raise ParamError(f"{cls.name} value must be positive")
-        return {cls.name: value}
-
-    @classmethod
-    def pin_width(cls, p, pin):
-        return None
-
-    @classmethod
-    def circuit(cls, p, subst, freq, ctx):
-        """Series element between pins 1 and 2 (either may be grounded)."""
-        from ..circuit import models as cm
-        m = cm.rf.media.DefinedGammaZ0(frequency=freq, z0_port=cm.Z_REF, z0=cm.Z_REF)
-        net = {"R": m.resistor, "L": m.inductor, "C": m.capacitor}[cls.name](p[cls.name])
-        net.name = ctx.name
-        return net
-
-
-@register
-class R(_Lumped):
-    name, quantity, ref_prefix, description = "R", "resistance", "R", "Resistor"
-
-
-@register
-class L(_Lumped):
-    name, quantity, ref_prefix, description = "L", "inductance", "L", "Inductor"
-
-
-@register
-class C(_Lumped):
-    name, quantity, ref_prefix, description = "C", "capacitance", "C", "Capacitor"
 
 
 def _snp_circuit(cls, p, subst, freq, ctx):

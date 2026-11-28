@@ -11,7 +11,7 @@ import math
 import uuid
 from pathlib import Path
 
-from kicad_symbols import FMT_VERSION, defs, pin_offsets, q, symbol_sexpr
+from kicad_symbols import FMT_VERSION, FOOTPRINT_DEFAULT, defs, pin_offsets, q, symbol_sexpr
 
 ROOT = Path(__file__).resolve().parents[1]
 LIB = "gem_rf"
@@ -46,13 +46,14 @@ class Sch:
     @staticmethod
     def _xform(p, rot, mirror):
         x, y = p[0], -p[1]                      # library (y up) -> sheet (y down)
+        a = math.radians(rot)                   # KiCad: rotate first, then mirror (sheet axes)
+        c, s = round(math.cos(a)), round(math.sin(a))
+        x, y = x * c + y * s, -x * s + y * c
         if mirror == "x":
             y = -y
         elif mirror == "y":
             x = -x
-        a = math.radians(rot)
-        c, s = round(math.cos(a)), round(math.sin(a))
-        return (x * c + y * s, -x * s + y * c)
+        return (x, y)
 
     def place(self, sym, ref, value, *, at=None, pin=None, to=None, rot=0, mirror=None):
         """Place a symbol by origin (at) or so that `pin` lands on point `to`."""
@@ -74,14 +75,16 @@ class Sch:
             rf = f"(at {X + rpos[0]} {Y - rpos[1]} 0) {F}"
             vf = f"(at {X + vpos[0]} {Y - vpos[1]} 0) {FV}"
         mir = f" (mirror {mirror})" if mirror else ""
+        fp = FOOTPRINT_DEFAULT.get(sym, "")
+        part = "yes" if fp else "no"
         pins = " ".join(f"(pin {q(n)} (uuid {q(self._uuid(ref + '/' + n))}))" for n in offs)
         self.items.append(
             f"  (symbol (lib_id {q(LIB + ':' + sym)}) (at {X} {Y} {rot}){mir} (unit 1)"
-            f" (exclude_from_sim yes) (in_bom no) (on_board no) (dnp no)\n"
+            f" (exclude_from_sim yes) (in_bom {part}) (on_board {part}) (dnp no)\n"
             f"    (uuid {q(self._uuid(ref))})\n"
             f"    (property \"Reference\" {q(ref)} {rf})\n"
             f"    (property \"Value\" {q(value)} {vf})\n"
-            f"    (property \"Footprint\" \"\" (at {X} {Y} 0) {F_HIDE})\n"
+            f"    (property \"Footprint\" {q(fp)} (at {X} {Y} 0) {F_HIDE})\n"
             f"    (property \"Datasheet\" \"\" (at {X} {Y} 0) {F_HIDE})\n"
             f"    {pins}\n"
             f"    (instances (project {q(self.name)} (path {q('/' + self.root_uuid)} (reference {q(ref)}) (unit 1))))\n"
@@ -330,7 +333,61 @@ def v11():
     return s
 
 
+def v12(l2: float = 31.5):
+    """Wilkinson divider, 1 GHz. Layout (placer): input into the branch of TE1, arms up/down and
+    right, output tees TE2/TE3 with the 100 Ohm 0603 resistor between their main-line ends.
+    Arm A: up L1, right L2, down L3; L3 closes the loop at the resistor:
+    L3 = L1 - W50/2 - Lr/2, Lr = 2.45 mm (0603 R: 2 pads 0.8 mm + gap 0.85 mm)."""
+    w50, w70, wpad, lr, l1 = 3.02, 1.57, 0.95, 2.45, 6.0
+    l3 = l1 - w50 / 2 - lr / 2
+    s = Sch("V12_wilkinson", "V12: Wilkinson divider 1 GHz with 0603 resistor", paper="A3")
+    s.header(["V12 - Wilkinson 1 GHz: 70.7 Ohm (1.57 mm) lambda/4 arms, 100 Ohm 0603 resistor between the "
+              "output tees.",
+              "Check: |S21|,|S31| -3 dB, isolation |S32| and |S11| minima at 1 GHz, circuit vs EM (lumped R)."])
+    x0, y0 = X0, Y + 25.4
+    p1 = s.place("PORT", "P1", "Num=1, Z=50Ohm", pin="1", to=(x0, y0))
+    tl1 = s.attach(p1["1"], "MLIN", "TL1", f"W={W50}, L=10mm")
+    te1 = s.attach(tl1["2"], "MTEE", "TE1", f"W1={w70}mm, W2={w70}mm, W3={W50}", pin="3", rot=90)
+    arm = f"W={w70}mm"
+    # arm A: up, right, down to TE2, the resistor, TE3 (schematic mirrors the layout)
+    a1 = s.attach(te1["2"], "MLIN", "TL3", f"{arm}, L={l1:g}mm", d=(0, -1), rot=90)
+    b1 = s.attach(a1["2"], "MBEND", "BN1", f"{arm}, Angle=-90", d=(0, -1), rot=90, mirror="y")
+    a2 = s.attach(b1["2"], "MLIN", "TL4", f"{arm}, L={l2:g}mm")
+    b2 = s.attach(a2["2"], "MBEND", "BN2", f"{arm}, Angle=-90", mirror="x")
+    a3 = s.attach(b2["2"], "MLIN", "TL5", f"{arm}, L={l3:.3f}mm", d=(0, 1), rot=270)
+    te2 = s.attach(a3["2"], "MTEE", "TE2", f"W1={w70}mm, W2={wpad}mm, W3={W50}", d=(0, 1), rot=270)
+    r1 = s.attach(te2["2"], "R", "R1", "100", d=(0, 1), rot=270, gap=7.62)
+    te3 = s.attach(r1["2"], "MTEE", "TE3", f"W1={w70}mm, W2={wpad}mm, W3={W50}, Flip=1", pin="2",
+                   d=(0, 1), rot=90, mirror="y", gap=7.62)
+    # arm B: TE1 down, right, up into TE3 (bottom row placed below TE3)
+    xr = te3["1"][0]
+    c3 = s.place("MLIN", "TL8", f"{arm}, L={l3:.3f}mm", pin="2", to=(xr, te3["1"][1] + 5.08), rot=90)
+    s.wire(c3["2"], te3["1"])
+    d2 = s.place("MBEND", "BN4", f"{arm}, Angle=90", pin="2", to=(xr, c3["1"][1] + 5.08))
+    s.wire(d2["2"], c3["1"])
+    yb = d2["1"][1]
+    d1 = s.place("MBEND", "BN3", f"{arm}, Angle=90", pin="1", to=(te1["1"][0], yb - 7.62), rot=270)
+    c2 = s.place("MLIN", "TL7", f"{arm}, L={l2:g}mm", pin="1", to=(d1["2"][0] + 5.08, yb))
+    s.wire(d1["2"], c2["1"])
+    s.wire(c2["2"], d2["1"])
+    c1 = s.attach(te1["1"], "MLIN", "TL6", f"{arm}, L={l1:g}mm", d=(0, 1), rot=270)
+    s.wire(c1["2"], d1["1"])
+    # outputs, spread apart to limit coupling
+    for te, sign, n, refs in ((te2, -1, 2, ("TL9", "BN5", "TL10", "BN6", "TL11")),
+                              (te3, 1, 3, ("TL12", "BN7", "TL13", "BN8", "TL14"))):
+        o1 = s.attach(te["3"], "MLIN", refs[0], f"W={W50}, L=4mm", gap=30.48)
+        up = sign < 0
+        bn = s.attach(o1["2"], "MBEND", refs[1], f"W={W50}, Angle={'90' if up else '-90'}",
+                      mirror=None if up else "x")
+        o2 = s.attach(bn["2"], "MLIN", refs[2], f"W={W50}, L=8mm", d=(0, sign), rot=90 if up else 270)
+        bn2 = s.attach(o2["2"], "MBEND", refs[3], f"W={W50}, Angle={'-90' if up else '90'}", d=(0, sign),
+                       rot=90 if up else 270, mirror="y" if up else None)
+        o3 = s.attach(bn2["2"], "MLIN", refs[4], f"W={W50}, L=10mm")
+        s.attach(o3["2"], "PORT", f"P{n}", f"Num={n}, Z=50Ohm", mirror="y")
+    return s
+
+
 if __name__ == "__main__":
-    for sch in (v1(), v2(), v3(0, "a"), v3(0.57, "b"), v4(), v5(), v6(), v7(), v8(), v9(), v10(), v11()):
+    for sch in (v1(), v2(), v3(0, "a"), v3(0.57, "b"), v4(), v5(), v6(), v7(), v8(), v9(), v10(), v11(), v12()):
         sch.write(ROOT / "examples" / sch.name)
         print("wrote", sch.name)

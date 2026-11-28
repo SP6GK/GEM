@@ -84,6 +84,11 @@ def render(layout: Layout, diags: list[Diagnostic], out_dir: Path, show: bool) -
         ax.annotate(pe.ref, (lx * MM, ly * MM), fontsize=7, ha=ha, va="center", zorder=6,
                     color="black", bbox=dict(boxstyle="round,pad=0.15", fc="white", ec="none", alpha=0.7))
 
+    for pe in layout.elements:          # lumped component bodies across their pad gaps
+        for lp in pe.geom.lumped:
+            ax.add_patch(_patch(lp.box, facecolor="#2f4f6f", edgecolor="black", lw=0.6, hatch="////",
+                                alpha=0.85, zorder=5))
+
     for v in layout.vias:
         ax.add_patch(plt.Circle((v.x * MM, v.y * MM), v.drill / 2 * MM, facecolor="#333333",
                                 edgecolor="black", lw=0.5, zorder=5))

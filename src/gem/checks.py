@@ -20,6 +20,9 @@ def check_design(d: Design) -> list[Diagnostic]:
     def is_physical(ref: str) -> bool:
         return ref in els and REGISTRY[els[ref].type].category is Category.PHYSICAL
 
+    def is_layout(ref: str) -> bool:          # placed in the layout: microstrip or footprint part
+        return ref in els and REGISTRY[els[ref].type].has_layout(els[ref].params)
+
     # ---- ports ----
     if not d.ports:
         out.append(error(None, "no PORT symbol: at least one port is required"))
@@ -49,13 +52,22 @@ def check_design(d: Design) -> list[Diagnostic]:
             for ref, pin in phys:
                 out.append(error(ref, f"pin {pin} is on ground net '{net.name}'; microstrip "
                                       f"elements reach ground through MVIA"))
+            for ref, pin in net.nodes:
+                if is_layout(ref) and not is_physical(ref):
+                    out.append(warning(ref, f"EM: pin {pin} is on ground net '{net.name}'; in the layout a "
+                                            f"footprint part reaches ground through MVIA"))
             continue
         if len(phys) > 2:
             refs = ", ".join(f"{r}.{p}" for r, p in phys)
             out.append(error(None, f"net '{net.name}' joins {len(phys)} microstrip pins ({refs}); "
                                    f"use MTEE/MCROSS"))
-        if len(phys) == 2:
-            (r1, p1), (r2, p2) = phys
+        lay = [n for n in net.nodes if is_layout(n[0])]
+        if len(lay) > 2 and len(phys) <= 2:
+            refs = ", ".join(f"{r}.{p}" for r, p in lay)
+            out.append(warning(None, f"EM: net '{net.name}' joins {len(lay)} layout pins ({refs}); "
+                                     f"a footprint part needs its own MTEE branch to be placed"))
+        if len(lay) == 2:
+            (r1, p1), (r2, p2) = lay
             w1 = REGISTRY[els[r1].type].pin_width(els[r1].params, p1)
             w2 = REGISTRY[els[r2].type].pin_width(els[r2].params, p2)
             if w1 is not None and w2 is not None and abs(w1 - w2) > WIDTH_TOL:
@@ -72,16 +84,16 @@ def check_design(d: Design) -> list[Diagnostic]:
                 out.append(_open_pin_warning(e, pin))
 
     # ---- EM readiness ----
-    circuit_only = [e for e in d.elements if REGISTRY[e.type].category in (Category.IDEAL, Category.LUMPED)]
+    circuit_only = [e for e in d.elements if not is_layout(e.ref)]
     if circuit_only:
         names = ", ".join(f"{e.ref} ({e.type})" for e in circuit_only)
-        out.append(info(None, f"EM: not possible in v1, circuit-only elements present: {names}"))
-    groups = _physical_groups(d, is_physical)
+        out.append(info(None, f"EM: not possible, circuit-only elements present: {names}"))
+    groups = _physical_groups(d, is_layout)
     if len(groups) > 1:
         desc = "; ".join(", ".join(sorted(g)) for g in groups)
         out.append(warning(None, f"EM: microstrip elements form {len(groups)} disconnected structures: {desc}"))
     for g in groups:
-        subs = {els[r].subst for r in g}
+        subs = {els[r].subst for r in g} - {None}
         if len(subs) > 1:
             out.append(error(None, f"connected structure uses several substrates {sorted(subs)}"))
     return out

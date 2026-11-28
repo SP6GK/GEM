@@ -15,7 +15,7 @@ from ..units import Kind, UnitError, to_si
 class Category(str, Enum):
     PHYSICAL = "physical"   # has geometry, usable in circuit and EM
     IDEAL = "ideal"         # circuit-only ideal element (TLIN)
-    LUMPED = "lumped"       # circuit-only lumped / S-parameter block (v1)
+    LUMPED = "lumped"       # lumped R/L/C (layout + EM with a footprint, M7) / S-parameter block
     PORT = "port"
     CONTROL = "control"     # MSUB, SP, EMSETUP: no pins, configure the run
 
@@ -101,6 +101,11 @@ class ElementType:
         implement this.
         """
         raise NotImplementedError(f"{cls.name} has no layout")
+
+    @classmethod
+    def has_layout(cls, params: dict[str, Any]) -> bool:
+        """True if this element (with these parameters) can be placed and simulated in EM."""
+        return cls.category is Category.PHYSICAL
 
     # ---- circuit model (M3) ----
     @classmethod

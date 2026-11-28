@@ -75,6 +75,8 @@ def parse_netlist(xml_text: str, name: str = "design", source: str = "") -> tupl
         lib_el = comp.find("libsource")
         lib, part = (lib_el.get("lib", ""), lib_el.get("part", "")) if lib_el is not None else ("", "")
         fields = {f.get("name"): (f.text or "") for f in comp.iter("field")}
+        if comp.findtext("footprint") and not fields.get("Footprint"):
+            fields["Footprint"] = comp.findtext("footprint")      # netlist keeps it outside <fields>
 
         etype = _element_type(ref, lib, part, fields)
         if etype is None:
@@ -87,24 +89,30 @@ def parse_netlist(xml_text: str, name: str = "design", source: str = "") -> tupl
 
         if cls.category is Category.LUMPED and etype in ("R", "L", "C"):
             raw = {"_value": value}
+            # SMD package from the KiCad Footprint field unless a Pkg field is given (spec §6.5)
+            if not fields.get("Pkg", "").strip() and fields.get("Footprint", "").strip():
+                from .elements.lumped import package_from_footprint
+                pkg = package_from_footprint(fields["Footprint"])
+                if pkg:
+                    raw["Pkg"] = pkg
         else:
             try:
                 raw = parse_value_string(value)
             except UnitError as e:
                 diags.append(error(ref, f"Value '{value}': {e}"))
                 continue
-            # Extra symbol fields named like a parameter (spec §4.3).
-            lower_raw = {k.lower(): k for k in raw}
-            for fname, ftext in fields.items():
-                p = cls.param(fname)
-                if p is None or not ftext.strip():
-                    continue
-                if p.name.lower() in lower_raw:
-                    if raw[lower_raw[p.name.lower()]].strip() != ftext.strip():
-                        diags.append(error(ref, f"{p.name} given in Value ('{raw[lower_raw[p.name.lower()]]}') "
-                                                f"and in field ('{ftext}')"))
-                    continue
-                raw[fname] = ftext
+        # Extra symbol fields named like a parameter (spec §4.3).
+        lower_raw = {k.lower(): k for k in raw}
+        for fname, ftext in fields.items():
+            p = cls.param(fname)
+            if p is None or not ftext.strip():
+                continue
+            if p.name.lower() in lower_raw:
+                if raw[lower_raw[p.name.lower()]].strip() != ftext.strip():
+                    diags.append(error(ref, f"{p.name} given in Value ('{raw[lower_raw[p.name.lower()]]}') "
+                                            f"and in field ('{ftext}')"))
+                continue
+            raw[fname] = ftext
         try:
             params = cls.resolve_params(raw)
         except ParamError as e:
@@ -166,7 +174,13 @@ def parse_netlist(xml_text: str, name: str = "design", source: str = "") -> tupl
 
     # ---- substrate assignment ----
     for el in design.elements:
-        if REGISTRY[el.type].category is not Category.PHYSICAL:
+        cls = REGISTRY[el.type]
+        if cls.category is not Category.PHYSICAL:
+            # lumped parts with a footprint use the substrate for their pads when there is one
+            if cls.has_layout(el.params) and el.subst is None and len(msubs) == 1:
+                el.subst = msubs[0]
+            elif cls.has_layout(el.params) and el.subst is not None and el.subst not in design.substrates:
+                diags.append(error(el.ref, f"Subst='{el.subst}' does not name an MSUB"))
             continue
         if el.subst is None:
             if len(msubs) == 1:

@@ -18,6 +18,7 @@ class Kind(str, Enum):
     NUMBER = "number"       # dimensionless float (Er, TanD, Miter)
     INT = "int"             # dimensionless integer (Num, Flip, Points)
     STRING = "string"       # identifiers / filenames (Subst, File)
+    IND = "inductance"      # henry; KiCad/SPICE notation ('0.5n', '0.5nH')
 
 
 class UnitError(ValueError):
@@ -40,7 +41,7 @@ _SI_PREFIX = {"p": 1e-12, "n": 1e-9, "u": 1e-6, "µ": 1e-6, "m": 1e-3,
               "": 1.0, "k": 1e3, "K": 1e3, "M": 1e6, "G": 1e9}
 
 # Default unit for a bare number (D11: frequency in MHz).
-DEFAULT_FACTOR = {Kind.LENGTH: 1e-3, Kind.FREQ: 1e6, Kind.RES: 1.0,
+DEFAULT_FACTOR = {Kind.LENGTH: 1e-3, Kind.FREQ: 1e6, Kind.RES: 1.0, Kind.IND: 1.0,
                   Kind.ANGLE: 1.0, Kind.COND: 1.0, Kind.NUMBER: 1.0, Kind.INT: 1.0}
 
 _NUM_RE = re.compile(r"^\s*([+-]?(?:\d+\.?\d*|\.\d+)(?:[eE][+-]?\d+)?)\s*(.*?)\s*$")
@@ -54,6 +55,8 @@ def to_si(text: str, kind: Kind) -> float | int | str:
     if not m:
         raise UnitError(f"'{text}' is not a number")
     number, unit = float(m.group(1)), m.group(2)
+    if kind is Kind.IND:
+        return parse_component_value(text, "inductance")
     if kind is Kind.INT:
         if unit or number != int(number):
             raise UnitError(f"'{text}' must be an integer")
@@ -150,4 +153,6 @@ def fmt(value: float | int | str, kind: Kind) -> str:
         return f"{value:g}°"
     if kind is Kind.COND:
         return f"{value:.3g} S/m"
+    if kind is Kind.IND:
+        return f"{value * 1e9:g} nH"
     return str(value)

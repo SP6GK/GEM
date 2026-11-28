@@ -90,3 +90,29 @@ def test_thick_metal_keeps_top_face_line():
     d.em_setup.metal_model = "sheet"
     z = plan(d, lay)[0].lines["z"]
     assert np.min(np.abs(z - 1.635)) > 1e-3
+
+
+def test_em_port_reference_non_50_ohm_line(tmp_path):
+    """A ~94 ohm line between 50 ohm PORTs: passive ports are matched to the *line*, so the waves
+    must be line-referenced and renormalised (M7 fix). Check energy and the textbook mismatch."""
+    pytest.importorskip("openEMS")
+    from gem.design import Design, Element, EMSetup, Net, Port, Substrate, Sweep
+    from gem.em.openems import plan, simulate
+    from gem.layout.placer import place
+    h = 1.6e-3
+    sub = Substrate("SUB1", 4.4, h, 0.0, 0.0, 5.8e7)
+    els = [Element("TL1", "MLIN", {"W": 0.8e-3, "L": 30e-3}, {"1": "a", "2": "b"}, "SUB1")]
+    nets = {"a": Net("a", [("P1", "1"), ("TL1", "1")]), "b": Net("b", [("TL1", "2"), ("P2", "1")])}
+    d = Design("st", {"SUB1": sub}, els, nets, [Port(1, "P1", 50.0, "a"), Port(2, "P2", 50.0, "b")],
+               Sweep(300e6, 2e9, 18), EMSetup(losses=False))
+    lay, _ = place(d)
+    pl, _ = plan(d, lay, fast=True)
+    lines = {}
+    net, _ = simulate(d, lay, pl, tmp_path, progress=lambda *a: None, port_lines=lines)
+    power = np.abs(net.s[:, 0, 0]) ** 2 + np.abs(net.s[:, 1, 0]) ** 2
+    inband = net.f < 1.7e9                                    # fast mode truncates near f_stop
+    assert np.median(abs(power - 1)) < 0.03 and np.all(abs(power[inband] - 1) < 0.06)   # was ~0.1 before
+    z = float(np.median(np.real(lines[2][0])))
+    assert 85 < z < 105
+    gmax = (z ** 2 - 50 ** 2) / (z ** 2 + 50 ** 2)          # peak |S11| of a mismatched lossless line
+    assert np.abs(net.s[:, 0, 0]).max() == pytest.approx(gmax, abs=0.05)

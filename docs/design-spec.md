@@ -42,6 +42,7 @@ cases in this document are chosen for that range.
 | D13 | Board / losses | Laterally infinite substrate and ground; no surface-roughness model (v1) |
 | D14 | Sweeps | Linear only; log sweeps not planned |
 | D15 | Licence | GPLv3 (compatible with openEMS) |
+| D16 | Lumped R/L/C (M7) | SMD footprint presets, 0603 default (KiCad standard land patterns); model = ideal value + pads (+ optional ESL `Ls`), identical in circuit and EM (§6.5) |
 
 ## 3. Architecture
 
@@ -185,7 +186,7 @@ local x-axis (swaps left/right) — the only handedness control.
 | `PORT` | 1 | **Num**, Z=50Ohm | reference plane marker (§6.4) | reference port, ground-referenced |
 | `MLIN` | 1,2 | **W**, **L**, Subst | rectangle | skrf `MLine`: Hammerstad–Jensen + Kirschning–Jansen dispersion, conductor/dielectric loss |
 | `MBEND` | 1,2 | **W**, Angle=90 (signed, +left, 0<\|A\|≤90), Miter=0 (0…0.95) | corner kite, optional miter | 90°: Gupta square corner / mitred bend (L–C–L), blended linearly in Miter 0…0.5; other angles: centreline line |
-| `MCURVE` | 1,2 | **W**, **Angle**, **Radius** (centreline) | arc | MLIN of length R·\|θ\| (approximation, documented) |
+| `MCURVE` | 1,2 | **W**, **Angle**, **Radius** (centreline) | arc | EM-characterised equivalent line (hammerstad, §9.1); MLIN of length R·\|θ\| (ideal) |
 | `MTAPER` | 1,2 | **W1**, **W2**, **L** | trapezoid (linear taper, centre-aligned) | cascade of ≥20 MLIN sections, each ≤ λg/50 at f_stop |
 | `MRSTUB` | 1 | **Wi** (feed width), **L** (input edge → outer arc, on axis), Angle=60 (sector, 0<A<180) | sector, input = straight edge of width Wi | March radial line (Bessel J/Y) with effective radii (qucsator msrstub) |
 | `MSTEP` | 1,2 | **W1**, **W2** | none (lines abut, centre-aligned) | Gupta (Gupta–Garg–Bahl) step: L1–C–L2 |
@@ -196,7 +197,7 @@ local x-axis (swaps left/right) — the only handedness control.
 | `MCLIN` | 1..4 | **W**, **S**, **L**, Flip=0 | two rectangles | Kirschning–Jansen coupled microstrip (even/odd), KJ 1984 dispersion |
 | `MVIA` | 1 | **D** (drill), Pad=2·D | pad + PEC cylinder to ground | Goldfarb–Pucel L + R |
 | `TLIN` | 1,2 | **Z**, **E** (deg), **F** | **not allowed in layout/EM** | ideal line |
-| `R`/`L`/`C` | 1,2 | KiCad value | **not allowed in EM (v1)** | ideal lumped |
+| `R`/`L`/`C` | 1,2 | KiCad value; fields Pkg=0603 (0402/0603/0805/1206/none, or from the KiCad Footprint field), W (pad width), Ls (ESL), Subst | two pads + body across the gap (§6.5); Pkg=none: circuit-only | pad MLIN – [component ∥ pad-gap π] – pad MLIN; EM: openEMS lumped element (§6.5) |
 | `SNP` (S1P…S4P) | 1..N (ground implicit) | **File** | **not allowed in EM (v1)** | Touchstone, interpolated |
 
 Model formulas follow the Qucs Technical Documentation and the cited papers;
@@ -242,6 +243,33 @@ load plane), like a port in ADS/AWR.
   the uniform line section openEMS needs is added *outside* the reference
   plane and de-embedded exactly (§8.4).
 - Layout direction starts from PORT 1 (§7 step 3).
+
+### 6.5 Lumped components (footprint parts, M7)
+R, L, C (gem_rf symbols or KiCad `Device:R/L/C`, value in KiCad notation)
+carry an SMD footprint so they can be placed and simulated in EM (D16).
+- **Package**: field `Pkg` = 0402 | 0603 | 0805 | 1206 | none. Without it,
+  the package is taken from the KiCad `Footprint` field (`…_0603_1608Metric`
+  → 0603), else 0603. Pad length/width and pad pitch are KiCad's standard
+  `Resistor_SMD` / `Capacitor_SMD` / `Inductor_SMD` land patterns (e.g. R 0603:
+  pads 0.8×0.95 mm, gap 0.85 mm); body width 0.5/0.8/1.25/1.6 mm.
+  `W=` overrides the pad width (e.g. full line width). `Ls=` adds a series
+  inductance (ESL), default 0. `Pkg=none`: ideal, circuit-only.
+- **Geometry** (local frame): pin 1 at the outer edge of pad 1 (origin),
+  axis +x; pad 1 x∈[0,PL], gap x∈[PL,PL+G], pad 2 x∈[PL+G,2PL+G]; pin 2 at
+  x=2PL+G. Pins carry the pad width, so lines connect like to an MLIN; a
+  junction of a part with lines needs an MTEE branch (a net joins at most two
+  layout pins). A pin on a ground net cannot be laid out: reach ground
+  through an MVIA (circuit simulation is fine either way: EM-only warning).
+- **Circuit model**: pad MLIN (W, PL) – [component ∥ pad-gap π-network] – pad
+  MLIN; the π-network is the MGAP model of the pads ("ideal" set: no gap
+  capacitance). Without a substrate (no MSUB) or with Pkg=none: ideal series
+  element. Component body capacitance is not modelled (neither in EM).
+- **EM**: openEMS lumped element (series R, L, C as given, LEtype=1, metal
+  caps) on a planar box at z=H spanning the gap, width = body width (≤ pad
+  width), current along the part axis (must be x or y); exact mesh lines at
+  its transverse edges. Check (M7, 0603 pads widened to 3.02 mm between
+  50 Ω lines): series 100 Ω / 1 pF / 5 nH, \|S21\| circuit vs EM within
+  0.3 dB from 0.1 to 3 GHz.
 
 ## 7. Layout generation (placer)
 
@@ -307,6 +335,7 @@ written.
   f_tand and understates it above (V1: 0.22 dB vs 0.02 dB circuit at 100 MHz,
   0.30 vs 0.49 dB at 3 GHz). See §13 open question 3.
 - Vias: PEC cylinder z∈[0,H], pad polygon on top metal.
+- Lumped R/L/C: openEMS lumped element across the pad gap (§6.5).
 - Rectilinear mesh ⇒ diagonal/curved edges (mitres, MCURVE) are staircased.
 
 ### 8.2 Domain & boundaries
@@ -352,8 +381,21 @@ written.
   before the reference plane.
 - The probes give the line's impedance Z_L and complex propagation constant γ
   (exact even with standing waves). V and I are transformed with Z_L and γ
-  over the remaining 3·H to the **PORT location**, then split into power
-  waves with the PORT `Z`. Reported S-parameters are therefore referenced
+  over the remaining 3·H to the **PORT location** and split into power
+  waves **referenced to each port's measured line impedance** Z_L — a passive
+  port is terminated by its own line section in the PML, i.e. matched to Z_L,
+  so its incident wave is zero only in that reference. The S-matrix is then
+  **renormalised to the PORT `Z`**. (Fixed in M7: before, waves used the
+  PORT Z directly and assumed zero incident wave at passive ports, which is
+  wrong when Z_L ≠ PORT Z — a 94 Ω line between 50 Ω ports gave
+  \|S11\|²+\|S21\|² = 1.1. Examples V1–V12 have ≈50 Ω port lines and were
+  affected only at the 0.01 dB level; the M6 gap sweep was redone.)
+  Z_L per port is taken from runs where the port is passive (the excited
+  port reads ≈1.5 % high from the excitation near field). With `Excite` a
+  subset of ports the matrix is incomplete and is returned referenced to the
+  line impedances (warning). Residual \|S11\| of a straight line
+  renormalised to its own Z_L: −42…−50 dB from 0.1·f_stop to 0.83·f_stop,
+  −31…−36 dB at f_stop (weak pulse spectrum). Reported S-parameters are therefore referenced
   exactly where the PORT symbol is; the port section is not part of the result
   (consistent with D10: everything the user drew is simulated, nothing is
   added to the network). openEMS's own `ref_plane_shift` is not used because
@@ -406,19 +448,37 @@ circuit and EM describe the same copper.
 | MTEE | Hammerstad: arm lines W3/2−d_a, W3/2−d_b, max(W1,W2)/2−d_2 (reference-plane displacements), turn ratios Ta², Tb², shunt susceptance Bt |
 | MCROSS | Gupta/Wheeler cross with qucsator's asymmetric widths and Er correction (fit for Er=9.9, scaled by Z0/√εeff ratio); fit range 0.3 ≤ W/H ≤ 3 |
 | MCLIN | as "ideal" plus Kirschning–Jansen (1984) dispersion of even/odd εeff and Z0. Deviation from qucsator: P1 of the even/odd εeff dispersion uses the single-line form `0.27488 + (…)·u` (qucsator has `0.27488 · (…)·u`); with it both modes reduce to the single-line dispersion for S→∞ (tested). Impedance dispersion uses the single-line Z_L(f), εeff(f) of width W. |
-| MCURVE | MLIN of length R·\|θ\| (no curvature correction) |
+| MCURVE | **EM-characterised equivalent uniform line (M7)**: impedance zc·Z0(W), electrical length kθ·β·R·\|θ\|, losses of the straight line. zc, kθ from an openEMS table (`gem.circuit.curve_table`): W/H 0.5/1.9/3 × R/W 1/1.5/2/3/5 × Er 2.2/4.4/10 (90 cases × 2 meshes, ≈5.5 h), least-squares fit of S11/S21 over 0.5–2.5 GHz, first-order Richardson extrapolation from meshes 1× and 2×. PCHIP interpolation in ln(R/W), ln(W/H), ln(Er); outside the table inputs are clamped (info note) except R/W > 5, where the deviation from 1 is scaled with W/R. Characterised for 90°; other angles get the same factors per unit length (note). Data `docs/data/curve_em_sheet.json`, regenerate with `tools/curve_sweep.py --emit`. |
+| R, L, C | footprint model §6.5: pad MLIN – [component ∥ MGAP π-network of the pads] – pad MLIN |
 | MTAPER | same in both sets: cascade of uniform MLIN sections |
 | MRSTUB | same in both sets: March radial line, input impedance at r_ie of a radial line open at r_oe; r_ie from the thickness-corrected feed width, r_oe with the circular-disc fringing correction √(1 + 2H/(π εr r)(ln(πr/2H) + 1.7726)) (with εr, Wheeler/Shen; qucsator's "Giannini" variant omits εr); εeff of a line as wide as the mean chord; parallel-plate conductor loss + dielectric loss |
 
-Gap model accuracy (M6): KJK Cs is 3–65 % *below* converged openEMS over the
-table (U-shaped in S/H: closest near S/H≈0.2–0.4, worst for narrow lines on
-low Er and for S/H→0.05 or 1). The table reproduces 10 independent off-grid
-EM points within +3.8/−1.9 % (8 of 10 within 1.3 %); KJK misses them by
-−10…−41 %. The shunt part could not be extracted better than ±10 fF (it is a
-small part of S11≈−1 and follows the ripple of the measured port-line
-impedance), so KJK C1/C2 are kept; EM says they are too large (e.g. 7 vs
-20 fF at the V7 geometry) and can go negative for S/H→0 (missing strip
-capacitance between the reference planes).
+Gap model accuracy (M6, table redone in M7 after the port fix §8.4): KJK Cs
+is up to 39 % *below* converged openEMS over the table (median −20 %;
+closest near S/H≈0.2–0.4, worst for wide lines and for S/H→0.05 or 1). The
+port fix lowered the narrow-line/low-Er entries by up to 45 % (their ≈150 Ω
+feeds were mis-referenced), entries near 50 Ω moved < 2 %. The table
+reproduces 10 independent off-grid EM points within −1.5…+2.9 % (rms 1.3 %);
+KJK misses them by −2…−28 %. The shunt part could not be extracted better
+than ±10 fF (it is a small part of S11≈−1 and follows the ripple of the
+measured port-line impedance), so KJK C1/C2 are kept. After the port fix the
+extraction puts it mostly 1.3–2× *above* KJK (34 vs 20 fF at the V7
+geometry) but with outliers near zero; before the fix it seemed to say the
+opposite — the extraction is not trustworthy either way (§13 Q4).
+
+Curve model accuracy (M7): the curve behaves as a lower-impedance,
+electrically shorter line — current crowds to the inner edge. At W/H=1.9:
+zc 0.87/0.95/0.98 and kθ 0.87/0.96/0.99 for R/W 1/2/5. Very small curves
+(W/H 0.5, R/W 1, i.e. R = H/2) approach a corner: zc 0.64, kθ 0.58. The
+dependence on Er is weak: across 2.2–10, zc changes by ≤ 0.09 (narrow,
+tight curves; typically 0.01) and kθ by ≤ 0.02. The equivalent line
+reproduces the EM 2-port within −36…−51 dB vector error (about the EM floor
+of a straight line, §8.4) and < 0.5° phase.
+Convergence (3× mesh on three cases): the 1×/2× and 2×/3× Richardson
+estimates agree within 0.5 % for W/H ≥ 1.9 (2×→3× change ≈ ⅓ of 1×→2×,
+i.e. first order); for W/H 0.5, R/W 1 they differ by 4 % (kθ 0.575 vs
+0.550) — that corner of the table is uncertain to about ±4 %. Data
+`docs/data/curve_em_conv.json`.
 
 Tests (no qucsator available): open-end ΔL vs the Hammerstad–Jensen ΔL fit
 (within 8 %), open end ≡ line extension ΔL, gap → two open ends for large S,
@@ -439,7 +499,8 @@ from line lengths only:
 | MOPEN, MGAP | ideal open (no end-effect, no gap coupling) |
 | MVIA | Goldfarb–Pucel inductance to ground |
 | MCLIN | Kirschning–Jansen static even/odd Z0 and εeff (Hammerstad–Jensen εeff), no dispersion; conductor loss of an isolated line of width W for both modes, dielectric loss per mode |
-| TLIN, R, L, C, SnP | ideal line, ideal series lumped elements, interpolated Touchstone |
+| TLIN, SnP | ideal line, interpolated Touchstone |
+| R, L, C | with footprint: pad MLIN – [component ∥ ideal open gap] – pad MLIN; Pkg=none: ideal series element |
 
 Verified by tests: Hammerstad–Jensen vs scikit-rf; Kirschning–Jansen coupled
 lines vs an independent 2-D finite-difference field solver (Z within 2 %,
@@ -481,11 +542,15 @@ V4/V5 dimensions are starting points to be tuned in M5).
 | V6 | MLIN shorted by MVIA (λ/4 at 1 GHz) | Resonance within 3 % circuit vs EM |
 | V7 | MGAP S=0.3 mm between 50 Ω lines | \|S21\| circuit vs EM within 1 dB |
 | V8 | MCROSS with open stubs 20/30 mm | Notch frequencies circuit vs EM within 2 % |
+| V9 | MRSTUB on a tee | Notch frequency circuit vs EM within 2 % |
+| V10 | MTAPER pair 3.02 → 1 → 3.02 mm | S11 peak frequency within 2 % |
+| V11 | 90° MCURVE R/W≈2 | S11 within 2 dB of converged EM (after the M7 correction) |
+| V12 | Wilkinson 1 GHz, 0603 100 Ω resistor (lumped in EM) | Isolation minimum within 3 %, \|S21\|,\|S31\| within 0.3 dB |
 
 Circuit models are additionally unit-tested against published values /
 qucsator where available.
 
-**Results (M5, 2026-11-27)** — openEMS at default settings (PML8, MeshRes 20,
+**Results (M5, 2026-11-27; all EM rerun 2026-11-28 after the M7 port fix)** — openEMS at default settings (PML8, MeshRes 20,
 −40 dB) vs circuit, `tools/validate_models.py`. Frequencies are the |S|
 extremum with parabolic refinement; 300-point sweep.
 
@@ -499,11 +564,12 @@ extremum with parabolic refinement; 300-point sweep.
 | V4 | centre / −3 dB BW / IL | 1.985 GHz (+4.7 %) / 350 MHz / 3.0 dB | 1.920 GHz (+1.3 %) / 340 MHz / 2.9 dB | 1.895 GHz / 370 MHz / 2.2 dB | centre pass; IL differs (EM dielectric loss exact at 1.5 GHz only, §13 Q3) |
 | V5 | isolation minimum | 1.498 GHz (−7.1 %) | 1.629 GHz (+1.0 %) | 1.612 GHz | pass |
 | V6 | passband peak / 2f0 notch | 0.938 (−5.6 %) / 1.953 GHz (−3.7 %) | 0.991 (−0.4 %) / 2.050 GHz (+1.1 %) | 0.994 / 2.028 GHz | pass |
-| V7 | \|S21\| @1 / 3 GHz | open | KJK (M5): −24.8 / −15.6 dB; EM table (M6): −23.46 / −14.32 dB | M6 mesh: −23.71 / −14.59 dB (GapCells 4), −23.85 dB converged (sheet) | M5: 1.0 dB low (Cs 12 % low). M6: within 0.12 dB of converged EM + thickness term (circuit includes 35 µm copper, default EM is sheet: +0.27 dB) |
+| V7 | \|S21\| @1 / 3 GHz | open | KJK (M5): −24.8 / −15.6 dB; EM table (M6): −23.46 / −14.32 dB | M6 mesh: −23.71 / −14.59 dB (GapCells 4), −23.85 dB converged (sheet) | M5: 1.0 dB low (Cs 12 % low). M6: within 0.12 dB of converged EM + thickness term (circuit includes 35 µm copper, default EM is sheet: +0.27 dB). M7 (table redone after the port fix): −23.65 / −14.50 dB vs EM 1× −23.67 / −14.76 dB, i.e. 0.2 dB above converged sheet EM = the thickness term |
 | V8 | notches | 1.303 (−3.2 %) / 1.907 GHz (−6.5 %) | 1.347 (0.0 %) / 2.030 GHz (−0.4 %) | 1.347 / 2.039 GHz | pass |
 | V9 | radial-stub notch (M6) | 1.944 GHz (−9.1 %, ideal tee) | 2.131 GHz (−0.4 %) | 2.140 GHz | pass (March model); notch depth −28 vs −33.5 dB (EM dielectric loss, §13 Q3) |
 | V10 | taper pair: S11 peak / max, S21 phase @3 GHz (M6) | — | 1.187 GHz / −7.0 dB / −451.6° | 1.188 GHz / −7.1 dB / −460.0° | pass on S11; phase 1.9 % short (0.5 % from sheet vs 35 µm copper, 1.4 % unexplained: narrow-line εeff or taper staircase) |
-| V11 | 90° MCURVE R=6 mm (R/W≈2) S11 @1.5 / 3 GHz, S21 phase (M6) | — | −52.7 / −46.7 dB, −393.1° | −29.9 / −29.0 dB, −393.4° (3× mesh; 1×: −29.5 / −26.5 dB) | phase pass (0.3°); EM reflection ≈ −29…−30 dB is not in the MCURVE line model (curvature changes the local impedance) |
+| V12 | Wilkinson (M7): isolation min / S11 @1 GHz / S21 @1 GHz | 0.952 GHz / −28.5 dB / −3.32 dB | 1.001 GHz / −22.6 dB / −3.28 dB | 0.979 GHz / −22.8 dB / −3.40 dB | pass (+2.3 %; arms are 1.57 mm lines, cf. V10 narrow-line phase bias); S21 = S31 and phase balance exact in EM (symmetric layout). S11 is flat (−21…−29 dB over 0.9–1.1 GHz, two shallow minima), so its minimum is not a stable metric; 13 min for 3 excitations, 0.39 Mcells |
+| V11 | 90° MCURVE R=6 mm (R/W≈2) S11 @1.5 / 3 GHz, S21 phase | ideal: −52.7 / −46.7 dB, −393.1° | M7 curve model: −31.3 / −26.9 dB, −390.7° | −29.9 / −29.0 dB, −393.4° (3× mesh; 1×: −29.2 / −27.8 dB) | S11 within 1.4 dB at 1.5 GHz, 2.1 dB at 3 GHz (outside the 0.5–2.5 GHz fit band): pass in band. Phase: the curve itself is 4 % shorter than its centreline in EM (3× mesh: kθ 0.974, extrapolated 0.961); the straight feeds are 0.5 % longer in EM than in the circuit (V1), which leaves the curve model ≈1° from EM at 3 GHz — the ideal model's 0.3° match was two errors cancelling |
 
 Mesh note (M6): staircased diagonal/curved edges converge slowly — at the
 default mesh the mitred bend's S11 is −30.5 dB at 3 GHz vs −35.9 dB converged
@@ -529,7 +595,7 @@ mesh, so V4 (0.2 mm gaps) EM bandwidth is likely slightly wide as well. EM
 | M4 | Mesher + openEMS builder + MSL ports + runner | V1 passes — **done**: port-line Z0 within 0.1 %, εeff within 1.5 % of Hammerstad–Jensen; S21 phase within 0.5 % |
 | M5 | "hammerstad" discontinuity models, validation suite V1–V8, overlay plots | All pass or deviations explained — **done**: resonances within 1.3 % of EM; known deviations: gap Cs ≈ 10 % low, bend phase, EM dielectric loss |
 | M6 | MTAPER, MRSTUB, 90° MCURVE example; gap-aware EM mesh; EM-fitted MGAP Cs; `Metal=thick` option | V9–V11 circuit vs EM; gap model within 0.3 dB of converged EM over the fitted range — **done**: off-grid Cs within 3.8 % (KJK −10…−41 %), V7 within 0.05 dB of thick-metal EM |
-| M7 | Lumped R/L/C in layout and EM (pads + openEMS lumped element), mixed lumped/microstrip examples (Wilkinson, coupled-resonator filter); EM-characterised MCURVE correction | Circuit vs EM for the mixed examples; MCURVE S11 within 2 dB of converged EM |
+| M7 | Lumped R/L/C in layout and EM (pads + openEMS lumped element), mixed lumped/microstrip example (Wilkinson); EM port reference fix; EM-characterised MCURVE correction | Circuit vs EM for the mixed examples; MCURVE S11 within 2 dB of converged EM — **done**: V12 isolation +2.3 %, S21 within 0.12 dB; V11 S11 within 1.4 dB in the fit band (2.1 dB at 3 GHz); gap table redone after the port fix |
 | M8 | KiCad footprint export | Generated footprint imports into pcbnew |
 | later | CPW/CPWG (+via fence), EM–circuit co-sim with lumped parts, multilayer, sweeps/optimisation, PySide6 GUI, nonlinear (Xyce/qucsator) | — |
 
@@ -552,8 +618,9 @@ Open (defaults in place, revisit when relevant):
    accuracy matters.
 4. ~~Gap model~~ — resolved in M6: EM-characterised Cs table + thickness
    term (user chose the EM-fitted correction). **Deferred (user,
-   2026-11-27):** the shunt C1/C2 are still KJK (EM indicates they are too
-   large, e.g. 7 vs 20 fF at the V7 geometry). Planned method: end-coupled
+   2026-11-27):** the shunt C1/C2 are still KJK (the S11-based EM extraction
+   is too noisy to decide; after the port fix it reads mostly 1.3–2× above
+   KJK, before it read below). Planned method: end-coupled
    λ/2 resonators (as Kirschning et al. measured) — resonance frequencies
    are insensitive to the de-embedding noise that defeats the S11 extraction.
 5. Bends ≠ 90° and 90° bends with Miter outside 0…0.7 have no closed-form
@@ -563,5 +630,5 @@ Open (defaults in place, revisit when relevant):
    thickness); `Metal=thick` / `--metal thick` is the precise option (§8.1).
    Default comparisons carry the sheet offset (V1 phase 0.3 %, V7 +0.27 dB);
    thick costs ≈1.3–1.8× run time (35 µm z cell).
-7. MCURVE has no curvature model; EM shows −26…−30 dB reflection for R/W≈2.
-   User decided 2026-11-27: add an EM-characterised correction (M7).
+7. ~~MCURVE curvature~~ — resolved in M7 (user decided 2026-11-27): EM-
+   characterised equivalent line (§9.1). Characterised for 90° only.

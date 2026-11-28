@@ -50,19 +50,23 @@ def gap_design(er: float, u: float, g: float, t: float = 0.0) -> Design:
     nets = {"a": Net("a", [("P1", "1"), ("TL1", "1")]), "b": Net("b", [("TL1", "2"), ("GP1", "1")]),
             "c": Net("c", [("GP1", "2"), ("TL2", "1")]), "d": Net("d", [("TL2", "2"), ("P2", "1")])}
     ports = [Port(1, "P1", 50.0, "a"), Port(2, "P2", 50.0, "d")]
-    em = EMSetup(losses=False, excite="1", metal_model="thick" if t > 0 else "sheet")
+    em = EMSetup(losses=False, excite="all", metal_model="thick" if t > 0 else "sheet")
     return Design("gap", {"SUB1": sub}, els, nets, ports, Sweep(100e6, 3e9, 59), em)
 
 
+def smooth_line(f: np.ndarray, zl: np.ndarray, gamma: np.ndarray) -> tuple[float, np.ndarray]:
+    """Median line impedance and quadratic beta/f fit (removes probe ripple)."""
+    k = (f > 0.3e9) & (f < 2.9e9)
+    c = np.polyfit(f[k], np.imag(gamma[k]) / f[k], 2)
+    return float(np.median(np.real(zl[k]))), np.polyval(c, f) * f
+
+
 def extract(net: rf.Network, zl: np.ndarray, gamma: np.ndarray) -> tuple[float, float]:
-    """(Cs, Cp) in F from the EM 2-port of the symmetric structure (S22 = S11),
-    feeds de-embedded with the measured line (zl, gamma)."""
-    s = net.s.copy()
-    s[:, 1, 1] = s[:, 0, 0]
-    s[:, 0, 1] = s[:, 1, 0]
-    em = rf.Network(frequency=net.frequency, s=s, z0=50)
-    line = rf.media.DefinedGammaZ0(frequency=em.frequency, z0_port=50, z0=zl, gamma=gamma).line(LF, "m")
-    gap = line.inv ** em ** line.inv
+    """(Cs, Cp) in F from the full EM 2-port (both ports excited, PORT-referenced),
+    feeds de-embedded with the measured (passive) line, smoothed."""
+    z, beta = smooth_line(net.f, zl, gamma)
+    line = rf.media.DefinedGammaZ0(frequency=net.frequency, z0_port=50, z0=z, gamma=1j * beta).line(LF, "m")
+    gap = line.inv ** net ** line.inv
     w = 2 * np.pi * gap.f
     k = (gap.f >= BAND[0]) & (gap.f <= BAND[1])
     cs = -np.imag(gap.y[k, 1, 0]) / w[k]
@@ -113,7 +117,7 @@ def main(argv: list[str]) -> int:
         lines: dict = {}
         net, _ = simulate(d, lay, pl, work / f"er{er}_u{u}_g{g}_t{t * 1e6:g}", progress=lambda *a: None,
                           port_lines=lines)
-        cs, cp = extract(net, *lines[1])
+        cs, cp = extract(net, *lines[2])
         f = rf.Frequency.from_f(np.array([1e9]), unit="Hz")
         cs_m, c1_m, _ = hm.gap_caps_kjk(f, u * H, u * H, g * H, d.substrates["SUB1"])
         rec = {"er": er, "u": u, "g": g, "t": t, "cs": cs, "cp": cp,

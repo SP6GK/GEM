@@ -163,6 +163,11 @@ class MCURVE(_Physical):
 
     @classmethod
     def circuit(cls, p, subst, freq, ctx):
+        if ctx.hammerstad:          # EM-characterised equivalent line (M7)
+            net, notes = hm.curve(freq, p["W"], p["Radius"], p["Angle"], subst, ctx.name)
+            for n in notes:
+                ctx.note(n)
+            return net
         return cm.mline(freq, p["W"], p["Radius"] * math.radians(abs(p["Angle"])), subst, ctx.name)
 
 

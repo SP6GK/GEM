@@ -24,7 +24,7 @@ from gem.results import plot                     # noqa: E402
 EX = Path(__file__).resolve().parents[1] / "examples"
 NAMES = ["V1_mlin50", "V2_open_stub", "V3a_bend_square", "V3b_bend_mitred", "V4_coupled_bpf",
          "V5_branchline", "V6_shorted_stub", "V7_series_gap", "V8_cross_stubs", "V9_radial_stub",
-         "V10_taper", "V11_curved_bend"]
+         "V10_taper", "V11_curved_bend", "V12_wilkinson"]
 
 
 def peak(f, y, mode):
@@ -47,7 +47,7 @@ def metrics(name: str, n: rf.Network) -> dict[str, float]:
     f, s = n.f / 1e9, n.s_db
     ph21 = np.degrees(np.unwrap(np.angle(n.s[:, 1, 0])))
     if tag == "V1":
-        return {"S21 phase@3G deg": ph21[-1], "S11 max dB": s[:, 0, 0].max()}
+        return {"S21 phase@3G deg": ph21[-1], "S11 max dB": s[f >= 0.3, 0, 0].max()}       # in the EM pulse band
     if tag == "V2":
         return {"notch GHz": peak(f, s[:, 1, 0], "min")}
     if tag == "V3":
@@ -69,6 +69,9 @@ def metrics(name: str, n: rf.Network) -> dict[str, float]:
     if tag == "V10":
         return {"S11 max dB": s[:, 0, 0].max(), "S11 peak GHz": peak(f[f > 0.5], s[f > 0.5, 0, 0], "max"),
                 "S21 phase@3G deg": ph21[-1]}
+    if tag == "V12":
+        return {"isolation min GHz": peak(f, s[:, 2, 1], "min"), "S11@1G dB": at(f, s[:, 0, 0], 1.0),
+                "S21@1G dB": at(f, s[:, 1, 0], 1.0)}
     if tag == "V11":
         return {"S11@1.5G dB": at(f, s[:, 0, 0], 1.5), "S11@3G dB": s[-1, 0, 0], "S21 phase@3G deg": ph21[-1]}
     if tag == "V8":

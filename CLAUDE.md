@@ -51,8 +51,15 @@ tell the user.
 - `FDTD.Run()` chdirs into the sim dir and `cleanup=True` empties it: use absolute paths, keep logs outside.
 - MUR boundaries and DC content in the pulse stall the energy end criterion: default PML everywhere, pulse 0.1-1 f_max.
 - Tight gaps set the smallest cell and therefore the timestep: they dominate run time.
+- A passive MSL port is matched to its *line* impedance (PML), not to the PORT Z: build S
+  with line-referenced waves and renormalise (fixed in M7). Validate any port change on a
+  non-50 Ω line between 50 Ω ports: |S11|²+|S21|² must be 1.
 - Regenerate symbol library: `.venv/bin/python tools/kicad_symbols.py`
 - Regenerate examples: `.venv/bin/python tools/gen_examples.py` (overwrites in place)
+- KiCad symbol placement: rotation is applied first, then mirror (sheet axes);
+  `tools/gen_examples.py` `Sch._xform` follows that (fixed in M7).
+- MCURVE EM characterisation (~5.5 h): `.venv/bin/python tools/curve_sweep.py docs/data/curve_em_sheet.json`,
+  then `tools/curve_sweep.py --emit docs/data/curve_em_sheet.json src/gem/circuit/curve_table.py`.
 - Render a schematic for visual review: `kicad-cli sch export pdf` then
   `pdftoppm -png` (SVG→PNG via ImageMagick garbles KiCad text).
 

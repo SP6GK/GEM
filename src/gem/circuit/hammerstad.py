@@ -475,3 +475,55 @@ def kj_coupled_dispersion(u: float, g: float, er: float, fn: np.ndarray,
     z0o_f = zl_f + (z0o * (eo_f / eo) ** q22 - zl_f * q23) / (1 + q24 + (0.46 * g) ** 2.2 * q25)
     return z0e_f, z0o_f, ee_f, eo_f
 
+
+
+# ---- curved bend (M7) ---------------------------------------------------------
+
+def curve_factors(w: float, radius: float, s: Substrate) -> tuple[float, float, list[str]]:
+    """EM-characterised (zc, k_theta) of a curved bend (gem.circuit.curve_table).
+
+    The bend is a uniform line of impedance zc * Z0(W) and electrical length
+    k_theta * beta * R * theta. PCHIP interpolation in ln(R/W), ln(W/H), ln(Er);
+    outside the table the inputs are clamped, except R/W above the table where
+    the deviation from 1 is scaled with the curvature W/R. Returns notes for
+    the diagnostics.
+    """
+    from scipy.interpolate import PchipInterpolator
+    from . import curve_table as ct
+    u, rw, er = w / s.h, radius / w, s.er
+    notes = []
+
+    def clamp(v, axis, what):
+        c = min(max(v, axis[0]), axis[-1])
+        if c != v and what:
+            notes.append(f"curve model characterised for {axis[0]:g} <= {what} <= {axis[-1]:g}, got {v:.3g}")
+        return c
+
+    uc = clamp(u, ct.U, "W/H")
+    ec = clamp(er, ct.ER, "Er" if len(ct.ER) > 1 else "")
+    if len(ct.ER) == 1 and er != ct.ER[0]:
+        notes.append(f"curve model characterised at Er={ct.ER[0]:g} only, got {er:g}")
+    rwc = clamp(rw, ct.RW, "R/W" if rw < ct.RW[0] else "")
+    lr, lu = np.log(ct.RW), np.log(ct.U)
+
+    def interp(tab):
+        per_er = [float(PchipInterpolator(lu, [PchipInterpolator(lr, row)(math.log(rwc)) for row in plane])(math.log(uc)))
+                  for plane in tab]
+        return per_er[0] if len(per_er) == 1 else float(PchipInterpolator(np.log(ct.ER), per_er)(math.log(ec)))
+    zc, kt = interp(ct.ZC), interp(ct.KT)
+    if rw > ct.RW[-1]:
+        scale = ct.RW[-1] / rw                     # deviation ~ curvature W/R
+        zc, kt = 1 + (zc - 1) * scale, 1 + (kt - 1) * scale
+    return zc, kt, notes
+
+
+def curve(freq: rf.Frequency, w: float, radius: float, angle_deg: float, s: Substrate,
+          name: str) -> tuple[rf.Network, list[str]]:
+    """Curved bend as the EM-equivalent line (losses of the straight line of width w)."""
+    zc, kt, notes = curve_factors(w, radius, s)
+    if abs(abs(angle_deg) - 90) > 1e-9:
+        notes.append(f"curve model characterised for 90 deg bends, applied per unit length to {abs(angle_deg):g} deg")
+    m = cm.mline_media(freq, w, s)
+    net = cm._media(freq, zc * m.z0_characteristic, m.gamma).line(kt * radius * math.radians(abs(angle_deg)), "m")
+    net.name = name
+    return net, notes

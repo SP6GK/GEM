@@ -46,7 +46,8 @@ def test_gemtype_override_and_device_resistor():
                         ("R1", "Device:R", "4k7")], {})
     d, _ = load(xml)
     assert d.element("X1").type == "MLIN"
-    assert d.element("R1").params == {"R": 4700.0}
+    assert d.element("R1").params == {"R": 4700.0, "Pkg": "0603", "Ls": 0.0}
+    assert d.element("R1").subst == "SUB1"                  # footprint pads use the substrate
 
 
 def test_unsupported_symbol():
@@ -95,7 +96,7 @@ def test_microstrip_pin_on_ground_is_error():
 
 
 def test_em_circuit_only_info_and_substrate_errors():
-    xml = simple_line(extra_comps=[("R1", "Device:R", "50")],
+    xml = simple_line(extra_comps=[("R1", "Device:R", "50", {"Pkg": "none"})],
                       extra_nets={"/OUT": [("TL1", "2"), ("P2", "1"), ("R1", "1")], "GND": [("R1", "2")]})
     d, diags = load(xml)
     assert any("circuit-only" in m for m in msgs(diags, "info"))

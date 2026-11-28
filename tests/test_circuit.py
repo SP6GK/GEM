@@ -104,7 +104,7 @@ def test_engine_line_equals_mline():
 
 def test_port_order_and_impedance():
     """P2 listed first in the netlist; ports must still be ordered by Num, with their own Z."""
-    net = run([("P2", "PORT", "Num=2, Z=25"), ("P1", "PORT", "Num=1"), ("R1", "Device:R", "10")],
+    net = run([("P2", "PORT", "Num=2, Z=25"), ("P1", "PORT", "Num=1"), ("R1", "Device:R", "10", {"Pkg": "none"})],
               {"b": [("P2", "1"), ("R1", "2")], "a": [("P1", "1"), ("R1", "1")]})
     assert np.allclose(net.z0[0], [50, 25])
     # series 10 ohm between 50 and 25 ohm: S11 = (10+25-50)/(10+25+50)
@@ -112,7 +112,7 @@ def test_port_order_and_impedance():
 
 
 def test_resistor_to_ground_one_port():
-    net = run([("P1", "PORT", "Num=1"), ("R1", "Device:R", "150")], {"a": [("P1", "1"), ("R1", "1")], "GND": [("R1", "2")]})
+    net = run([("P1", "PORT", "Num=1"), ("R1", "Device:R", "150", {"Pkg": "none"})], {"a": [("P1", "1"), ("R1", "1")], "GND": [("R1", "2")]})
     assert net.s[0, 0, 0] == pytest.approx(0.5, abs=1e-9)      # (150-50)/(150+50)
 
 

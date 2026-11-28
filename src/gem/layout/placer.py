@@ -67,10 +67,19 @@ class Layout:
 def place(design: Design) -> tuple[Layout | None, list[Diagnostic]]:
     diags: list[Diagnostic] = []
     els = {e.ref: e for e in design.elements}
-    others = [e for e in design.elements if REGISTRY[e.type].category is not Category.PHYSICAL]
+    others = [e for e in design.elements if not REGISTRY[e.type].has_layout(e.params)]
     if others:
         names = ", ".join(f"{e.ref} ({e.type})" for e in others)
         return None, [error(None, f"layout not possible, circuit-only elements present: {names}")]
+    for net in design.nets.values():
+        laid = [n for n in net.nodes if n[0] in els]
+        if net.is_ground and laid:
+            return None, [error(r, f"pin {p} is on ground net '{net.name}': in the layout, ground is "
+                                   f"reached through MVIA") for r, p in laid]
+        if len(laid) > 2:
+            refs = ", ".join(f"{r}.{p}" for r, p in laid)
+            return None, [error(None, f"net '{net.name}' joins {len(laid)} pins ({refs}); in the layout "
+                                      f"every junction needs MTEE/MCROSS")]
     port1 = next((p for p in design.ports if p.number == 1), None)
     if port1 is None or port1.net is None:
         return None, [error(None, "layout needs a connected PORT with Num=1")]
@@ -147,7 +156,11 @@ def place(design: Design) -> tuple[Layout | None, list[Diagnostic]]:
     elements = [placed[e.ref] for e in design.elements]
     polys = [poly for pe in elements for poly in pe.geom.polygons]
     copper = set_precision(unary_union(polys), GRID) if polys else None
-    subst = design.substrates[els[start[0][0]].subst]
+    subst_name = next((e.subst for e in design.elements if e.subst and REGISTRY[e.type].category is Category.PHYSICAL),
+                      next((e.subst for e in design.elements if e.subst), None))
+    if subst_name is None:
+        return None, [error(None, "layout needs an MSUB substrate")]
+    subst = design.substrates[subst_name]
     layout = Layout(design.name, subst, elements, ports, copper,
                     [v for pe in elements for v in pe.geom.vias])
     diags += _overlaps(design, elements)

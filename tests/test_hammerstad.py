@@ -240,6 +240,36 @@ def peak(f, y, mode):
 
 
 @pytest.mark.skipif(shutil.which("kicad-cli") is None, reason="kicad-cli not installed")
+def test_curve_factors_reproduce_em_table_and_limits():
+    from gem.circuit import curve_table as ct
+    s = Substrate("S", ct.ER[0], 1.6e-3, 0.0, 0.0, 5.8e7)
+    for j, u in enumerate(ct.U):
+        for k, rw in enumerate(ct.RW):
+            zc, kt, notes = hm.curve_factors(u * s.h, rw * u * s.h, s)
+            assert (zc, kt) == (pytest.approx(ct.ZC[0][j][k]), pytest.approx(ct.KT[0][j][k]))
+            assert not notes
+    # tighter curves deviate more from the straight line; large radii tend to it
+    w = 1.9 * s.h
+    zcs = [hm.curve_factors(w, rw * w, s)[0] for rw in (1.0, 2.0, 5.0, 50.0)]
+    assert zcs == sorted(zcs) and zcs[-1] == pytest.approx(1.0, abs=0.003)
+    _, _, notes = hm.curve_factors(w, 0.8 * w, s)
+    assert any("R/W" in n for n in notes)
+
+
+def test_mcurve_model_sets():
+    s = Substrate("S", 4.4, 1.6e-3, 0.0, 0.0, 5.8e7)
+    freq = rf.Frequency(0.1, 3, 30, "GHz")
+    w, r = 3.02e-3, 6e-3
+    ideal = cm.mline(freq, w, r * math.pi / 2, s, "c")
+    net, notes = hm.curve(freq, w, r, 90, s, "c")
+    assert not notes and ideal.s_db[-1, 0, 0] < -38           # 50.4 ohm line vs 50 ohm ports
+    assert -32 < net.s_db[-1, 0, 0] < -24                   # curvature reflection (EM ~ -28...-29 dB)
+    # electrically shorter than the centreline (current crowds to the inner edge)
+    assert -np.angle(net.s[-1, 1, 0]) < -np.angle(ideal.s[-1, 1, 0])
+    _, notes = hm.curve(freq, w, r, 45, s, "c")
+    assert any("90 deg" in n for n in notes)
+
+
 class TestExamplesVsEM:
     def sim(self, name):
         from gem.kicad import load_schematic
@@ -298,3 +328,17 @@ class TestExamplesVsEM:
         hi = f > 0.5
         assert peak(f[hi], s[hi, 0, 0], "max") == pytest.approx(1.188, rel=0.015)
         assert s[:, 0, 0].max() == pytest.approx(-7.1, abs=0.5)
+
+    def test_v12_wilkinson_isolation(self):
+        """EM (lumped 0603 100 ohm): isolation minimum 0.978 GHz, S21 -3.38 dB at 1 GHz."""
+        f, s = self.sim("V12_wilkinson")
+        assert peak(f, s[:, 2, 1], "min") == pytest.approx(0.978, rel=0.03)
+        k = int(np.argmin(abs(f - 1.0)))
+        assert s[k, 1, 0] == pytest.approx(-3.38, abs=0.2) and s[k, 2, 0] == pytest.approx(s[k, 1, 0], abs=1e-6)
+
+    def test_v11_curved_bend_reflection(self):
+        """Converged EM (3x mesh): S11 -29.9 dB at 1.5 GHz, -29.0 dB at 3 GHz (spec §11, criterion 2 dB)."""
+        f, s = self.sim("V11_curved_bend")
+        k = int(np.argmin(abs(f - 1.5)))
+        assert s[k, 0, 0] == pytest.approx(-29.9, abs=2.0)
+        assert s[-1, 0, 0] == pytest.approx(-29.0, abs=2.5)

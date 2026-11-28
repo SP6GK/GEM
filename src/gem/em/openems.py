@@ -230,6 +230,19 @@ def plan(design: Design, layout: Layout, fast: bool = False,
         n = max(1, int(round((last - first) / cell)))
         fixed[ax] += list(np.linspace(first, last, n + 1))
     soft = {"x": [v[0] for v in verts], "y": [v[1] for v in verts]}   # staircase of slanted edges
+    for pe in layout.elements:           # lumped bodies: exact lines at their transverse edges
+        for lp in pe.geom.lumped:
+            ax = _lumped_axis(lp)
+            if ax is None:
+                diags.append(error(pe.ref, "EM: lumped element must be oriented along x or y"))
+                continue
+            bx0, by0, bx1, by1 = (v * MM for v in lp.box.bounds)
+            if ax == 0:
+                fixed["y"] += [by0, by1]
+            else:
+                fixed["x"] += [bx0, bx1]
+    if diags:
+        return None, diags
     for v in layout.vias:
         for ax, c in (("x", v.x * MM), ("y", v.y * MM)):
             fixed[ax] += [c, c - v.drill / 2 * MM, c + v.drill / 2 * MM]
@@ -283,6 +296,15 @@ def plan(design: Design, layout: Layout, fast: bool = False,
     return p, diags
 
 
+def _lumped_axis(lp) -> int | None:
+    """0 / 1 if the lumped element's current flows along x / y, else None."""
+    if abs(abs(lp.axis[0]) - 1) < 1e-9:
+        return 0
+    if abs(abs(lp.axis[1]) - 1) < 1e-9:
+        return 1
+    return None
+
+
 def _pt(x, y):
     from shapely.geometry import Point
     return Point(x, y)
@@ -328,6 +350,13 @@ def build(design: Design, layout: Layout, pl: EMPlan, excite: int):
                 solid.AddLinPoly([xs, ys], "z", h, s.t * MM, priority=10)
             else:
                 copper.AddPolygon([xs, ys], "z", h, priority=10)
+    for pe in layout.elements:           # lumped R/L/C bodies across their pad gaps (spec §8.1)
+        for k, lp in enumerate(pe.geom.lumped):
+            vals = {n: v for n, v in (("R", lp.R), ("L", lp.L), ("C", lp.C)) if v}
+            le = csx.AddLumpedElement(f"{pe.ref}_{k}", ny=_lumped_axis(lp), caps=True,
+                                      LEtype=1 if lp.series else 0, **vals)
+            bx0, by0, bx1, by1 = (v * MM for v in lp.box.bounds)
+            le.AddBox([bx0, by0, h], [bx1, by1, h], priority=15)
     if layout.vias:
         via = csx.AddMetal("via")
         for v in layout.vias:
@@ -370,16 +399,20 @@ def _redirect_fds(path: Path):
             os.close(saved[1])
 
 
-def _waves(port, ext_m: float, z0: float):
-    """Power waves (a, b) at the PORT reference plane from the measured probe data."""
+def _vi_ref(port, ext_m: float):
+    """Voltage and current (into the structure) at the PORT reference plane from the probe data."""
     shift = ext_m - port.measplane_shift * 1e-3        # metres from measurement plane to reference plane
     gamma = 1j * port.beta                              # alpha + j beta of the port line
     zl = port.Z_ref                                     # measured line impedance
     v, i = port.uf_tot, port.if_tot
     ch, sh = np.cosh(gamma * shift), np.sinh(gamma * shift)
-    v2 = v * ch - i * zl * sh
-    i2 = i * ch - v / zl * sh
-    k = 1 / (2 * math.sqrt(z0))
+    return v * ch - i * zl * sh, i * ch - v / zl * sh
+
+
+def _waves(port, ext_m: float, z0):
+    """Power waves (a, b) at the PORT reference plane for a real reference impedance z0 (scalar or per f)."""
+    v2, i2 = _vi_ref(port, ext_m)
+    k = 1 / (2 * np.sqrt(z0))
     return k * (v2 + z0 * i2), k * (v2 - z0 * i2)
 
 
@@ -399,6 +432,11 @@ def simulate(design: Design, layout: Layout, pl: EMPlan, out_dir: Path, progress
     f = pl.f
     S = np.full((len(f), n, n), np.nan, dtype=complex)
     order = {p.number: k for k, p in enumerate(sorted(pl.ports, key=lambda p: p.number))}
+    # Passive ports are terminated by their own line section (PML), i.e. matched to the *line*
+    # impedance, not to the PORT Z. S is therefore computed with each port's measured line
+    # impedance as reference (a = 0 at passive ports) and renormalised to the PORT Z at the end.
+    vi: dict[int, dict[int, tuple]] = {}       # excitation j -> port number -> (v, i) at the reference plane
+    zmeas: dict[int, list] = {p.number: [] for p in pl.ports}   # (passive?, Z_line, gamma) per run
     for j in excite:
         sim_dir = out_dir / f"port_{j}"
         sim_dir.mkdir(parents=True, exist_ok=True)
@@ -414,22 +452,32 @@ def simulate(design: Design, layout: Layout, pl: EMPlan, out_dir: Path, progress
         conv = _convergence(log, pl)
         if conv:
             diags.append(warning(None, f"EM port {j}: {conv}"))
-        waves = {}
+        vi[j] = {}
         for p, op in zip(pl.ports, ports):
             op.CalcPort(str(sim_dir), f)
-            waves[p.number] = _waves(op, p.ext * 1e-3, p.z0)
+            vi[j][p.number] = _vi_ref(op, p.ext * 1e-3)
+            zmeas[p.number].append((p.number != j, np.array(op.Z_ref), 1j * np.array(op.beta)))
         if j == excite[0]:
-            if port_lines is not None:
-                port_lines.update({p.number: (np.array(op.Z_ref), 1j * np.array(op.beta))
-                                   for p, op in zip(pl.ports, ports)})
             k = int(np.argmin(abs(f - (f[0] + f[-1]) / 2)))
             for p, op in zip(pl.ports, ports):
                 eeff = (np.real(op.beta[k]) / (2 * np.pi * f[k] / C0)) ** 2
                 diags.append(info(p.ref, f"EM port line at {f[k] / 1e6:.0f} MHz: Z0={np.real(op.Z_ref[k]):.2f} Ω, "
                                          f"eps_eff={eeff:.3f} (W={p.width:g} mm)"))
-        a_j = waves[j][0]
-        for num, (_, b) in waves.items():
-            S[:, order[num], order[j]] = b / a_j
+    # line impedance per port: prefer runs where the port was passive (the excited port reads ~1.5 % high)
+    zline, lines_out = {}, {}
+    for num, runs in zmeas.items():
+        pick = [r for r in runs if r[0]] or runs
+        zline[num] = np.mean([np.real(r[1]) for r in pick], axis=0)
+        lines_out[num] = (np.mean([r[1] for r in pick], axis=0), np.mean([r[2] for r in pick], axis=0))
+    if port_lines is not None:
+        port_lines.update(lines_out)
+    for j in excite:
+        k = 1 / (2 * np.sqrt(zline[j]))
+        v, i = vi[j][j]
+        a_j = k * (v + zline[j] * i)
+        for num, (v, i) in vi[j].items():
+            kk = 1 / (2 * np.sqrt(zline[num]))
+            S[:, order[num], order[j]] = kk * (v - zline[num] * i) / a_j
     # fill columns of non-excited ports by reciprocity
     for i in range(n):
         for j in range(n):
@@ -437,8 +485,15 @@ def simulate(design: Design, layout: Layout, pl: EMPlan, out_dir: Path, progress
                 S[:, i, j] = S[:, j, i]
     if np.isnan(S).any():
         diags.append(warning(None, "EM: some S-parameters are unknown (only a subset of ports excited)"))
-    z0 = [p.z0 for p in sorted(pl.ports, key=lambda p: p.number)]
-    net = rf.Network(frequency=rf.Frequency.from_f(f, unit="Hz"), s=S, z0=z0, name=design.name)
+    srt = sorted(pl.ports, key=lambda p: p.number)
+    zref = np.stack([zline[p.number] for p in srt], axis=-1)                     # (F, N), real
+    if np.isnan(S).any():                      # unknown entries cannot be renormalised: keep line reference
+        net = rf.Network(frequency=rf.Frequency.from_f(f, unit="Hz"), s=S, z0=zref, name=design.name)
+        diags.append(warning(None, "EM: S-parameters referenced to the measured port-line impedances "
+                                   "(incomplete matrix, not renormalised to the PORT Z)"))
+        return net, diags
+    net = rf.Network(frequency=rf.Frequency.from_f(f, unit="Hz"), s=S, z0=zref, name=design.name)
+    net.renormalize([p.z0 for p in srt])
     return net, diags
 
 
