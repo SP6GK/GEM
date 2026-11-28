@@ -37,7 +37,9 @@ tell the user.
 ## Commands
 - Tests: `.venv/bin/python -m pytest -q`
 - Check a schematic: `.venv/bin/gem check <file.kicad_sch>`
-- Layout (headless): `.venv/bin/gem layout --no-show <file.kicad_sch>` → `<name>.gem/layout.png`
+- Layout (headless): `.venv/bin/gem layout --no-show <file.kicad_sch>` → `<name>.gem/layout.png` and KiCad footprint/symbol in `<name>.gem/kicad/`
+- Footprint check in KiCad: `/usr/bin/python3 tools/kicad_fp_drc.py <lib>.pretty <name>` (system python has `pcbnew`;
+  pads must be in net-tie groups or footprint copper graphics count as shorts).
 - Circuit sim (headless): `.venv/bin/gem sim --no-show <file.kicad_sch>` → `circuit.sNp`, `plots/`
 - Overrides without editing a schematic: `--set 'SP: Stop=6GHz' --set 'SUB: Type=MSUBW' --set 'TL1: L=20mm'`
   (API `gem.options.apply_overrides`, shared with the GUI); `gem list [TYPE]` shows parameters.

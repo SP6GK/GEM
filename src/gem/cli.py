@@ -129,6 +129,19 @@ def cmd_layout(args) -> int:
     from .layout.export import write_gds
     gds = write_gds(layout, out / "layout.gds")
     print(f"wrote {gds}" if gds else "note: install 'gdstk' for GDS export")
+    if not args.no_footprint:
+        from .layout.kicad_fp import FootprintOptions, export_kicad
+        from .units import Kind, to_si
+        fo = FootprintOptions(name=args.fp_name, lib=args.fp_lib, mask_open=args.mask == "open")
+        if args.port_pad:
+            fo.port_pad_length = float(to_si(args.port_pad, Kind.LENGTH))
+        res = export_kicad(layout, design, out / "kicad", fo)
+        ties = "; ".join("{" + ", ".join(g) + "}" for g in res.net_ties)
+        print(f"wrote {res.footprint}\nwrote {res.symbol}" + (f"\nwrote {res.parts_csv}" if res.parts_csv else ""))
+        print(f"  pads: {', '.join(sorted({p.number for p in res.pads}, key=lambda s: (not s.isdigit(), s.zfill(4))))}; "
+              f"net-tie groups: {ties or 'none'}")
+        for n in res.notes:
+            print(f"  note: {n}")
     for f in render(layout, diags, out, show=not args.no_show):
         print(f"wrote {f}")
     return 0
@@ -303,6 +316,13 @@ def main(argv: list[str] | None = None) -> int:
     lay = sub.add_parser("layout", help="generate and preview the layout", parents=[common])
     lay.add_argument("input")
     lay.add_argument("--no-show", action="store_true", help="do not open a window (PNG/SVG still written)")
+    fg = lay.add_argument_group("KiCad footprint export (<out>/kicad/: <lib>.pretty/<name>.kicad_mod, <lib>.kicad_sym)")
+    fg.add_argument("--no-footprint", action="store_true", help="do not write the KiCad footprint/symbol")
+    fg.add_argument("--fp-name", help="footprint and symbol name (default: schematic name)")
+    fg.add_argument("--fp-lib", help="library nickname used in the symbol's Footprint field (default: the name)")
+    fg.add_argument("--port-pad", help="length of the port pads along the line (default 0.5mm, max the line width)")
+    fg.add_argument("--mask", choices=("open", "covered"), default="open",
+                    help="solder mask over the RF copper: open = exposed copper (default, as simulated)")
     lay.set_defaults(func=cmd_layout)
     sm = sub.add_parser("sim", help="simulate (circuit by default)", parents=[common])
     sm.add_argument("input")

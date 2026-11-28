@@ -3,7 +3,7 @@
 Draw a microstrip circuit in KiCad, then simulate it as a circuit and with
 openEMS (FDTD EM). Default band DC–3 GHz. Licence: GPLv3.
 
-Status: **M8** — schematic import, checking, layout generation, circuit
+Status: **M9** — schematic import, checking, layout generation, circuit
 simulation with closed-form and EM-characterised discontinuity models
 ("hammerstad" set, checked against openEMS), chip R/L/C on SMD pads, and
 openEMS EM simulation, wideband (causal) FR4-type dielectric model in both
@@ -46,7 +46,15 @@ Writes `<name>.gem/check.txt` and `design.gem.json` next to the schematic.
 gem layout examples/V5_branchline/V5_branchline.kicad_sch [--no-show]
 ```
 Places the layout, opens a preview window and writes `layout.png`, `layout.svg`
-and `layout.gds` (with `pip install gdstk`).
+and `layout.gds` (with `pip install gdstk`), plus a KiCad footprint and symbol
+in `<name>.gem/kicad/`: `<name>.pretty/<name>.kicad_mod` (copper as F.Cu
+polygons, ports as pads `1…N`, vias as `GND` pads, chip-part pads `R1.1…`,
+net-tie groups so pcbnew DRC is clean) and `<name>.kicad_sym` (pins = ports +
+GND). Add both libraries in KiCad and place the block in your board schematic.
+Options: `--fp-name`, `--fp-lib`, `--port-pad 0.5mm`, `--mask open|covered` (default
+open: no solder mask on the RF copper), `--no-footprint`.
+Check: `/usr/bin/python3 tools/kicad_fp_drc.py <lib>.pretty <name>` (KiCad's
+Python) runs pcbnew DRC on the footprint.
 
 ```
 gem sim examples/V2_open_stub/V2_open_stub.kicad_sch [--no-show]

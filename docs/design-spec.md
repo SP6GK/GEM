@@ -46,6 +46,7 @@ substrate (§11).
 | D15 | Licence | GPLv3 (compatible with openEMS) |
 | D16 | Lumped R/L/C (M7) | SMD footprint presets, 0603 default (KiCad standard land patterns); model = ideal value + pads (+ optional ESL `Ls`), identical in circuit and EM (§6.5) |
 | D17 | Wideband dielectric (M8) | Second substrate symbol `MSUBW`: causal multi-pole Debye model fitted to what is known (Er/TanD at Fref → Djordjevic–Sarkar; optional slope `dEr`, second point, or measured table). Same eps(f) in circuit (per-frequency Er/TanD) and EM (openEMS Debye material). Conflicting data are fitted as well as causality allows and reported (user decision 2026-11-28) |
+| D19 | KiCad export (M9) | One footprint per layout: copper as F.Cu polygons, PORTs → SMD pads (number = Num), vias → `GND` TH pads, chip-part land patterns as pads `<ref>.<pin>` (no separate part footprint), one net-tie group per copper island; plus a matching symbol (user decisions 2026-11-28) |
 | D18 | Run options (M8) | Any SP/EMSETUP/substrate/element parameter can be overridden without editing the schematic (`--set 'TARGET: Key=value'`, shortcut flags); same parser and validation as the schematic; the API (`gem.options`) is shared with the planned GUI |
 
 ## 3. Architecture
@@ -125,7 +126,7 @@ word      := identifier / filename        e.g. Subst=SUB1, File=amp.s2p, Dir=L
 ### 4.4 Invocation
 ```
 gem check  design.kicad_sch          # parse + validate, print netlist summary
-gem layout design.kicad_sch          # layout → preview window + SVG/PNG/GDS (+ KiCad footprint, M9)
+gem layout design.kicad_sch          # layout → preview window + SVG/PNG/GDS + KiCad footprint/symbol (§7.2)
 gem sim    design.kicad_sch --circuit | --em | --both   (default --circuit)
 gem list   [TYPE ...]                # element types and their parameters
 ```
@@ -366,6 +367,53 @@ prints cell count / estimated run time. `gem layout` shows the same preview
 without simulating. With `--no-show` nothing is displayed; the PNGs are still
 written.
 
+### 7.2 KiCad footprint and symbol export (M9)
+`gem layout` writes the simulated layout as one KiCad footprint plus a matching
+symbol to `<out>/kicad/` (`--no-footprint` skips it; module
+`gem/layout/kicad_fp.py`, API `export_kicad(layout, design, dir, FootprintOptions)`):
+
+```
+kicad/<lib>.pretty/<name>.kicad_mod   footprint (KiCad 10 format)
+kicad/<lib>.kicad_sym                 symbol, Footprint field = <lib>:<name>
+kicad/<name>_parts.csv                chip parts: ref, value, package, x/y/rotation (with R/L/C only)
+```
+`<name>` = schematic name (`--fp-name`), `<lib>` = `<name>` (`--fp-lib`).
+
+Footprint content (origin = PORT 1 reference plane; KiCad axes, y down):
+- **Copper:** every element polygon as a filled `fp_poly` on F.Cu — exactly
+  the simulated geometry (the union matches the layout copper to < 1e-4 of the
+  area, all examples). **Solder mask open over the RF copper** (the same
+  polygons on F.Mask; user 2026-11-28): exposed copper, as simulated (mask not
+  modelled). `--mask covered` keeps the mask.
+- **Ports → pads (user, 2026-11-28):** SMD rect pad per PORT, number = PORT
+  `Num`, at the reference plane lying on the line end: width = line width,
+  length `--port-pad` (default 0.5 mm, at most the line width), layers F.Cu +
+  F.Mask.
+- **Vias:** plated through-hole pads `GND` (drill D, pad Pad).
+- **Chip R/L/C (user, 2026-11-28: land pattern in the RF footprint, no
+  separate part footprint):** SMD pads `<ref>.<pin>` (e.g. `R1.1`) with paste,
+  F.Fab outline + value; the parts are listed in the footprint description,
+  the symbol's `Parts` field (symbol `in_bom yes`) and `<name>_parts.csv`.
+- **Net ties:** one `net_tie_pad_groups` entry per copper island with all pads
+  on it. KiCad treats footprint copper graphics touching a pad as a short
+  unless the pad is in a net-tie group, and its connectivity ignores those
+  graphics, so same-numbered pads on one island would show as unconnected;
+  hence unique part-pad numbers and a group even for one-pad islands. Islands
+  without pads (e.g. coupled resonators) are plain copper.
+- F.CrtYd: copper bbox + 0.25 mm; F.Fab: bbox, port labels; attribute
+  `smd` / `through_hole` (with vias) + `exclude_from_pos_files`.
+- The microstrip needs the ground plane under the whole footprint (stated in
+  the description); top-layer pours must keep clearance from the RF copper.
+
+Symbol: one passive pin per port (`P<n>`, number `n`; port 1 left, others
+right) and `GND` at the bottom when there are vias; part pads have no pins.
+
+Check (M9 exit criterion): `tools/kicad_fp_drc.py` (KiCad's Python with
+`pcbnew`) loads the footprint into a board, gives each pad number its own net,
+runs `kicad-cli pcb drc` and reports the F.Cu area. All 14 examples: 0 DRC
+violations, 0 unconnected pads, 0 footprint errors; copper area equal to the
+layout's (V6: 0.0015 mm² from the via circle's polygon).
+
 ## 8. EM simulation (openEMS)
 
 ### 8.1 Geometry
@@ -588,6 +636,7 @@ lines vs an independent 2-D finite-difference field solver (Z within 2 %,
   check.txt            netlist summary + warnings
   layout.svg / .png    preview (§7.1): refdes, pin markers, port planes
   layout.gds           (optional)
+  kicad/               <lib>.pretty/<name>.kicad_mod, <lib>.kicad_sym, <name>_parts.csv (§7.2)
   mesh_xy.png          mesh overlay on layout (visual review)
   circuit.sNp
   em.sNp               + em/ run directories, em_log.txt (cells, timesteps, convergence)
@@ -687,7 +736,7 @@ V2 87 s, V3 35 s, V6 123 s, V7 90 s, V13 15 min (0.32 mm lines on 0.8 mm).
 | M6 | MTAPER, MRSTUB, 90° MCURVE example; gap-aware EM mesh; EM-fitted MGAP Cs; `Metal=thick` option | V9–V11 circuit vs EM; gap model within 0.3 dB of converged EM over the fitted range — **done**: off-grid Cs within 3.8 % (KJK −10…−41 %), V7 within 0.05 dB of thick-metal EM |
 | M7 | Lumped R/L/C in layout and EM (pads + openEMS lumped element), mixed lumped/microstrip example (Wilkinson); EM port reference fix; EM-characterised MCURVE correction | Circuit vs EM for the mixed examples; MCURVE S11 within 2 dB of converged EM — **done**: V12 isolation +2.3 %, S21 within 0.12 dB; V11 S11 within 1.4 dB in the fit band (2.1 dB at 3 GHz); gap table redone after the port fix |
 | M8 | Wideband dielectric (`MSUBW`, causal Debye fit, circuit + openEMS Debye material); run-option overrides and plot options (CLI + API for the GUI); simple examples and V13 to 6 GHz | Circuit vs EM to 6 GHz on wideband FR4; EM loss tracks the circuit over the band (was flat with the single-frequency conductivity) — **done** except V13: resonances/notches within 1.2 % to 6 GHz, line loss within 0.02 dB to 3 GHz (+16 % at 6 GHz, explained); V13 cutoff +3.6 % with the MSTEP fits clamped at their range ends (−9.4 % unclamped; §13 Q8) |
-| M9 | KiCad footprint export of the generated layout | Generated footprint imports into pcbnew; copper matches the simulated layout |
+| M9 | KiCad footprint export of the generated layout | Generated footprint imports into pcbnew; copper matches the simulated layout — **done**: footprint + symbol + parts list; all examples load in pcbnew, 0 DRC violations with distinct nets per pad, copper area equal to the layout |
 | M10 | tkinter GUI: schematic path, simulation options (model set, EM settings, overrides), plotting options, run/progress, results view | All CLI functions reachable; uses `gem.options` / `PlotOptions` |
 | later | CPW/CPWG (+via fence), EM–circuit co-sim with lumped parts, multilayer, sweeps/optimisation, nonlinear (Xyce/qucsator) | — |
 
