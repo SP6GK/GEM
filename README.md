@@ -3,7 +3,7 @@
 Draw a microstrip circuit in KiCad, then simulate it as a circuit and with
 openEMS (FDTD EM). Default band DC–3 GHz. Licence: GPLv3.
 
-Status: **M9** — schematic import, checking, layout generation, circuit
+Status: **M10** — schematic import, checking, layout generation, circuit
 simulation with closed-form and EM-characterised discontinuity models
 ("hammerstad" set, checked against openEMS), chip R/L/C on SMD pads, and
 openEMS EM simulation, wideband (causal) FR4-type dielectric model in both
@@ -74,6 +74,17 @@ EM shows the layout preview, writes `mesh_xy.png`, asks for confirmation
 Optional `EMSETUP` symbol: `MeshRes`, `Margin`, `AirTop`, `Boundary`, `EndCrit`,
 `MaxTS`, `Metal` (`sheet` default, `thick` = extruded copper), `Losses`,
 `Excite`, `Ftand`, `GapCells` (spec §8.6).
+
+## GUI
+```
+gem gui [design.kicad_sch]
+```
+Choose the schematic (file or folder) and the output folder, adjust the
+sweep, substrate, EM and footprint settings (fields read from the schematic;
+changed ones are passed as overrides), then Check / Layout / Mesh preview /
+Start. Tabs show |S| dB, phase, Smith chart, group delay, layout, mesh, the
+schematic and the log; markers M1–M4 with max/min search and delta mode sit
+below the plots (click a plot to place the active marker).
 
 ## Overrides and plot options
 Any schematic value can be changed for one run without editing the schematic:

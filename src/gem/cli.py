@@ -195,6 +195,8 @@ def _run_em(design, diags, path, out, args):
           + (" [fast]" if args.fast else ""))
     for n in pl.notes:
         print(f"note: {n}")
+    if getattr(args, "plan_only", False):
+        return "planned"
     if not args.yes:
         if not sys.stdin.isatty():
             print("gem: not running EM without confirmation; pass --yes")
@@ -208,6 +210,20 @@ def _run_em(design, diags, path, out, args):
         ts = write_touchstone(net, out / "em")
         print(f"EM: {net.nports}-port -> {ts}")
     return net
+
+
+def cmd_mesh(args) -> int:
+    """Layout + EM mesh previews without running openEMS (used by the GUI)."""
+    path = Path(args.input)
+    design, diags = _load_checked(path, args)
+    errors = [d for d in diags if d.level == "error"]
+    if errors:
+        print("\n".join(str(d) for d in errors))
+        print("gem: fix the errors above before meshing")
+        return 1
+    out = output_dir(path, design, getattr(args, "out", None))
+    args.plan_only, args.show_mesh = True, False
+    return 0 if _run_em(design, diags, path, out, args) == "planned" else 1
 
 
 def cmd_sim(args) -> int:
@@ -268,6 +284,11 @@ def plot_options_from_args(args):
         kw["ymax"] = args.ymax
     kw["unwrap"] = args.unwrap
     return PlotOptions(**kw)
+
+
+def cmd_gui(args) -> int:
+    from .gui.app import run
+    return run(args.input)
 
 
 def cmd_list(args) -> int:
@@ -344,6 +365,14 @@ def main(argv: list[str] | None = None) -> int:
     pg.add_argument("--ymax", type=float, help="dB axis top")
     pg.add_argument("--unwrap", action="store_true", help="unwrapped phase")
     sm.set_defaults(func=cmd_sim)
+    me = sub.add_parser("mesh", help="layout and EM mesh previews only (no openEMS run)", parents=[common])
+    me.add_argument("input")
+    me.add_argument("--no-show", action="store_true", help="do not open windows (PNG files still written)")
+    me.add_argument("--fast", action="store_true", help="coarse smoke-mode mesh")
+    me.set_defaults(func=cmd_mesh, yes=False)
+    gu = sub.add_parser("gui", help="graphical front end (tkinter)")
+    gu.add_argument("input", nargs="?", help="schematic to open")
+    gu.set_defaults(func=cmd_gui)
     ls = sub.add_parser("list", help="element types and their parameters")
     ls.add_argument("types", nargs="*", help="only these types (e.g. MSUBW SP)")
     ls.set_defaults(func=cmd_list)

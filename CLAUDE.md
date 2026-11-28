@@ -38,6 +38,9 @@ tell the user.
 - Tests: `.venv/bin/python -m pytest -q`
 - Check a schematic: `.venv/bin/gem check <file.kicad_sch>`
 - Layout (headless): `.venv/bin/gem layout --no-show <file.kicad_sch>` → `<name>.gem/layout.png` and KiCad footprint/symbol in `<name>.gem/kicad/`
+- GUI: `.venv/bin/gem gui [file.kicad_sch]` (runs `python -m gem.cli …` as a child process; logic in
+  `gem/gui/model.py|progress.py|markers.py`, tested without Tk; `tests/test_gui.py` has a hidden-window smoke test).
+  Screenshot for review: `import -window <root.wm_frame()> out.png`.
 - Footprint check in KiCad: `/usr/bin/python3 tools/kicad_fp_drc.py <lib>.pretty <name>` (system python has `pcbnew`;
   pads must be in net-tie groups or footprint copper graphics count as shorts).
 - Circuit sim (headless): `.venv/bin/gem sim --no-show <file.kicad_sch>` → `circuit.sNp`, `plots/`

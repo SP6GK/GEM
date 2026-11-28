@@ -128,6 +128,8 @@ word      := identifier / filename        e.g. Subst=SUB1, File=amp.s2p, Dir=L
 gem check  design.kicad_sch          # parse + validate, print netlist summary
 gem layout design.kicad_sch          # layout → preview window + SVG/PNG/GDS + KiCad footprint/symbol (§7.2)
 gem sim    design.kicad_sch --circuit | --em | --both   (default --circuit)
+gem mesh   design.kicad_sch          # layout + EM mesh previews only (no openEMS run)
+gem gui    [design.kicad_sch]        # graphical front end (§4.5)
 gem list   [TYPE ...]                # element types and their parameters
 ```
 Common flags: `--yes` (skip the EM confirmation prompt), `--no-show` (headless:
@@ -151,6 +153,52 @@ Start/Stop keeps the frequency step. Shortcuts: `--fstart --fstop --points
 **Plot options** (`gem sim`): `--traces S11,S21,S32|all`, `--plots
 db,phase,smith,gd` (gd = group delay), `--funit MHz|GHz`, `--plot-fmin/--plot-fmax`,
 `--ymin/--ymax` (dB axis), `--unwrap`. API: `gem.results.PlotOptions`.
+
+### 4.5 GUI (`gem gui`, M10)
+tkinter window (`gem/gui/`). The GUI never simulates in its own process: it
+runs `python -m gem.cli check|layout|mesh|sim` as a child process with
+`--no-show --out <dir>` and the overrides of §4.4, shows its output in the
+Log tab, and loads what it writes (`circuit.sNp`, `em.sNp`, `layout.png`,
+`mesh_xy.png`). This keeps the window responsive, allows Stop (terminates
+the child, openEMS included) and keeps matplotlib/openEMS out of the Tk
+thread. The schematic is loaded in-process (thread) only to read its values.
+
+Left panel:
+- **Files:** schematic (`File…`, or `Folder…` = folder with one schematic or
+  one named like the folder), output directory (blank: `<name>.gem`).
+- **Frequency sweep:** Start/Stop and Points or Step, read from the SP
+  symbol; circuit model set. Fields that differ from the schematic become
+  overrides (`SP: Start=…, Stop=…, Points|Step=…`); "Reset" restores the
+  schematic values.
+- **Substrate:** reference, model MSUB/MSUBW (`Type=` override), Er, H, T,
+  TanD, Fref (MSUBW).
+- **Simulation:** Circuit / EM / Circuit + EM.
+- **EM simulation:** entries MeshRes, GapCells, EndCrit, MaxTS, Margin,
+  AirTop, Ftand (blank = default); drop-downs Metal, Boundary, Excite
+  (editable); check boxes Losses, Fast smoke mode.
+- **Layout / KiCad export:** footprint on/off, solder mask open/covered,
+  port pad length, footprint name.
+- **Extra overrides:** free `TARGET: Key=value` lines.
+- **Run:** Check, Layout, Mesh preview, Start, Stop; progress bar and status.
+  Progress (`gui/progress.py`): circuit ≈5 %, layout/mesh ≈5 %, the EM port
+  runs share 85 % — inside a run the openEMS energy decay read live from
+  `em/port_<n>.log` (one line every ≈4 s) relative to the end criterion.
+  check / layout / mesh use an indeterminate bar.
+
+Right side tabs: Magnitude (dB), Phase (wrapped/unwrapped), Smith (own
+grid; reflection traces), Group delay, Layout, Mesh, Schematic
+(`kicad-cli sch export pdf` → `pdftoppm`, fit/zoom/scroll), Log (colour-coded
+errors/warnings, the exact command and overrides of every job). Below: trace
+check boxes S_ij (default S_i1 + S22), circuit/EM visibility, frequency unit,
+dB axis bottom, results reload; markers M1–M4 (on, frequency, trace, max/min
+search within the visible frequency range, click on a plot places the active
+marker; on the Smith chart the nearest reflection point), **delta mode**
+against a selectable reference marker (Δf, Δ dB, Δ phase). Readout per marker
+and result set: dB, phase, and for reflections Z and VSWR.
+
+Message boxes: errors (diagnostics `error …`, `gem: …`, non-zero exit) and
+warnings after loading and after every job. Settings (last schematic, output
+directory, mode, window geometry) in `~/.config/gem/gui.json`.
 
 ## 5. Design model
 
@@ -737,7 +785,7 @@ V2 87 s, V3 35 s, V6 123 s, V7 90 s, V13 15 min (0.32 mm lines on 0.8 mm).
 | M7 | Lumped R/L/C in layout and EM (pads + openEMS lumped element), mixed lumped/microstrip example (Wilkinson); EM port reference fix; EM-characterised MCURVE correction | Circuit vs EM for the mixed examples; MCURVE S11 within 2 dB of converged EM — **done**: V12 isolation +2.3 %, S21 within 0.12 dB; V11 S11 within 1.4 dB in the fit band (2.1 dB at 3 GHz); gap table redone after the port fix |
 | M8 | Wideband dielectric (`MSUBW`, causal Debye fit, circuit + openEMS Debye material); run-option overrides and plot options (CLI + API for the GUI); simple examples and V13 to 6 GHz | Circuit vs EM to 6 GHz on wideband FR4; EM loss tracks the circuit over the band (was flat with the single-frequency conductivity) — **done** except V13: resonances/notches within 1.2 % to 6 GHz, line loss within 0.02 dB to 3 GHz (+16 % at 6 GHz, explained); V13 cutoff +3.6 % with the MSTEP fits clamped at their range ends (−9.4 % unclamped; §13 Q8) |
 | M9 | KiCad footprint export of the generated layout | Generated footprint imports into pcbnew; copper matches the simulated layout — **done**: footprint + symbol + parts list; all examples load in pcbnew, 0 DRC violations with distinct nets per pad, copper area equal to the layout |
-| M10 | tkinter GUI: schematic path, simulation options (model set, EM settings, overrides), plotting options, run/progress, results view | All CLI functions reachable; uses `gem.options` / `PlotOptions` |
+| M10 | tkinter GUI: schematic path, simulation options (model set, EM settings, overrides), plotting options, run/progress, results view | All CLI functions reachable; uses `gem.options` — **first version done** (§4.5): child-process runner with log, progress and Stop; plots with 4 markers + delta; layout/mesh/schematic tabs; message boxes |
 | later | CPW/CPWG (+via fence), EM–circuit co-sim with lumped parts, multilayer, sweeps/optimisation, nonlinear (Xyce/qucsator) | — |
 
 M3 and M4 can run in parallel after M2.
