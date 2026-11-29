@@ -17,6 +17,9 @@ One footprint holds the whole RF structure:
   (so same-numbered pads on one island would show as unconnected); with one
   group per island the copper joins P1-line-P2, a stub shorted to GND, or a
   part pad, with 0 DRC violations (checked with kicad-cli pcb drc, M9).
+  Islands that share a pad number (several GND vias, e.g. interdigital
+  resonators) form one group, and the footprint declares duplicate pad numbers
+  as jumpers, so the GND pads count as one net (M12).
 
 The matching symbol has one passive pin per port ("1", "2", ...) and "GND"
 when there are vias; its Footprint field points to `<lib>:<name>`.
@@ -220,7 +223,16 @@ def export_kicad(layout: Layout, design: Design, out_dir: Path, opts: FootprintO
                          f"\t\t(layer \"F.Fab\")\n\t\t(uuid {_q(uid())})\n\t)")
             items.append(_text(f"{pe.ref} {val}", x, y - 1.0, "F.Fab", uid, size=0.6))
 
-    ties = [sorted(g, key=_pad_key) for g in groups.values() if g]
+    # islands sharing a pad number (several GND vias) form one group: KiCad allows a pad number
+    # in one net-tie group only
+    merged: list[set[str]] = []
+    for g in (g for g in groups.values() if g):
+        hit = [m for m in merged if m & g]
+        for m in hit:
+            merged.remove(m)
+            g = g | m
+        merged.append(set(g))
+    ties = [sorted(g, key=_pad_key) for g in merged]
 
     # ---- fab / courtyard / port labels
     allg = unary_union(islands + [Point(v.x, v.y).buffer(v.pad / 2) for v in layout.vias]) if islands else None
@@ -255,7 +267,8 @@ def export_kicad(layout: Layout, design: Design, out_dir: Path, opts: FootprintO
             f"\t(attr {attr} exclude_from_pos_files)"]
     if ties:
         head.append("\t(net_tie_pad_groups " + " ".join(_q(", ".join(t)) for t in ties) + ")")
-    head.append("\t(duplicate_pad_numbers_are_jumpers no)")
+    # several GND via pads: one net, joined by the ground plane (KiCad: duplicate pad numbers are jumpers)
+    head.append(f"\t(duplicate_pad_numbers_are_jumpers {'yes' if len(layout.vias) > 1 else 'no'})")
     text = "\n".join(head + items + ["\t(embedded_fonts no)", ")"]) + "\n"
 
     out_dir = Path(out_dir)

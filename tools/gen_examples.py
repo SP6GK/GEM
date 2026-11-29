@@ -304,7 +304,8 @@ def wizard(name: str, note: str, stop: float, **spec):
 
 def wizard_cases():
     return [
-        wizard("V14_hairpin_bpf", "V14 check: passband edges and centre circuit vs EM (wizard closed-form design).",
+        wizard("V14_hairpin_bpf", "V14 check: passband edges and return loss circuit vs EM (wizard, "
+               "multi-conductor coupled block, curved U-turns).",
                4e9, response="bandpass", impl="hairpin", approx="chebyshev", order=4, ripple_db=0.1,
                f0=2e9, bw=0.2e9),
         wizard("V15_stub_lpf", "V15 check: -3 dB cutoff and stopband circuit vs EM (wizard closed-form design).",
@@ -312,6 +313,9 @@ def wizard_cases():
         wizard("V16_coupled_bpf", "V16 check: passband edges circuit vs EM (wizard closed-form design).",
                4e9, response="bandpass", impl="coupled", approx="chebyshev", order=3, ripple_db=0.1,
                f0=2e9, bw=0.2e9),
+        wizard("V17_interdigital_bpf", "V17 check: passband edges and return loss circuit vs EM "
+               "(wizard, multi-conductor coupled block).", 4e9, response="bandpass", impl="interdigital",
+               approx="chebyshev", order=5, ripple_db=0.1, f0=2e9, bw=0.2e9),
     ]
 
 
@@ -321,5 +325,6 @@ if __name__ == "__main__":
         sch.write(ROOT / "examples" / sch.name)
         print("wrote", sch.name)
     for name, d, note, stop in wizard_cases():
-        d.write(ROOT / "examples" / name, name, None, stop, 10e6, "${KIPRJMOD}/../../kicad/gem_rf.kicad_sym", note)
+        d.write(ROOT / "examples" / name, name, None, stop, 10e6, "${KIPRJMOD}/../../kicad/gem_rf.kicad_sym", note,
+                dated=False)
         print("wrote", name)

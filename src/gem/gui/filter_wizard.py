@@ -20,6 +20,10 @@ from ..units import Kind, UnitError, to_si
 from ..synth import filter as F
 from ..synth import report as R
 
+
+class _Cancelled(Exception):
+    """A newer edit superseded this synthesis."""
+
 TYPES = {"Lowpass": "lowpass", "Highpass": "highpass", "Bandpass": "bandpass", "Bandstop": "bandstop"}
 SUB_FIELDS = ("Er", "H", "T", "TanD", "Fref")
 SUB_DEFAULT = {"Er": "4.4", "H": "1.6mm", "T": "35um", "TanD": "0.02", "Fref": "1GHz"}
@@ -339,11 +343,19 @@ class FilterWizard:
         self.lbl_band.configure(text=F.band_text(spec))
         self.show_msgs([("info", "synthesising …")])
 
+        def progress(text):
+            if gen != self.gen:
+                raise _Cancelled
+            if text:
+                self.q.put(("progress", gen, text))
+
         def work():
             with warnings.catch_warnings():
                 warnings.simplefilter("ignore")
                 try:
-                    d = F.synthesize(spec, sub)
+                    d = F.synthesize(spec, sub, progress=progress)
+                except _Cancelled:
+                    return
                 except (F.FilterError, ValueError) as e:
                     self.q.put(("err", gen, str(e)))
                     return
@@ -395,6 +407,9 @@ class FilterWizard:
             return
         if self.top.winfo_exists():
             self.top.after(120, self._poll)
+
+    def _on_progress(self, text):
+        self.show_msgs([("info", text + " …")])
 
     def _on_err(self, text):
         self.design = None

@@ -89,6 +89,13 @@ def defs() -> dict[str, tuple[list[str], list[str], tuple, tuple]]:
     d["MCLIN"] = ([rect(-5.08, 3.302, 5.08, 1.778), rect(-5.08, -1.778, 5.08, -3.302)],
                   [pin("1", -7.62, 2.54, 0), pin("2", 7.62, 2.54, 180),
                    pin("3", 7.62, -2.54, 180), pin("4", -7.62, -2.54, 0)], (0, 5.08), (0, -5.08))
+    from .elements.mclinn import N_MAX, N_MIN
+    for n in range(N_MIN, N_MAX + 1):          # MCLINn: line k at y_k, pins 2k-1 left, 2k right
+        ys = [round(((n - 1) / 2 - k) * 5.08, 3) for k in range(n)]      # same pitch as MCLIN
+        d[f"MCLIN{n}"] = ([rect(-5.08, y + 0.508, 5.08, y - 0.508) for y in ys],
+                          [p for k, y in enumerate(ys) for p in (pin(str(2 * k + 1), -7.62, y, 0),
+                                                                  pin(str(2 * k + 2), 7.62, y, 180))],
+                          (0, ys[0] + 2.54), (0, ys[-1] - 2.54))
     d["MVIA"] = ([circle(0, 1.27, 1.27, "background"), circle(0, 1.27, 0.508, "none"), poly((0, 0), (0, -1.27))]
                  + ground(-1.27), [pin("1", 0, 5.08, 270)], (2.54, 2.54), (2.54, 0))
     d["R"] = ([rect(-2.54, 1.016, 2.54, -1.016, "none"), poly((-5.08, 0), (-2.54, 0)), poly((2.54, 0), (5.08, 0))],

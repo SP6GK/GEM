@@ -1,4 +1,6 @@
-"""Bandpass implementations: edge-coupled, hairpin, end-coupled (gap), quarter-wave stubs (spec §14.5)."""
+"""Bandpass implementations: edge-coupled, end-coupled (gap), quarter-wave stubs (spec §14.5).
+
+Hairpin and interdigital (coupled-resonator arrays) live in gem.synth.arrays."""
 from __future__ import annotations
 
 import math
@@ -97,103 +99,6 @@ class EdgeCoupled(Implementation):
             b.ideal.append(idl.tline(ms.line(wn, sub, f0)[0], ms.beta(wn, sub, f0) * b.w0, f0))
         b.step(wn, b.w0)
         b.feed()
-
-
-@register
-class Hairpin(Implementation):
-    response, key = "bandpass", "hairpin"
-    title = "Hairpin (tapped)"
-    doc = ("Folded λ/2 resonators of width Wr; adjacent arms coupled over their length (MCLIN), "
-           "coupling k = FBW/sqrt(g_i g_i+1) realised as section coupling C = (πk/2)/(1+(πk/2)²). "
-           "Input/output tapped on the outer arms: Qe = g0 g1/FBW = (π/2)(Z0/Zr)/sin²(ψ), ψ = electrical "
-           "distance of the tap from the resonator centre. Arms = (180° - U-turn)/2 minus the open-end "
-           "extension; the U-turn (two square MBENDs + line of the inner gap) is evaluated at the "
-           "resonator's voltage null, where the bends act through their series L. "
-           "EM check (V14): passband about 35 % narrower than the GEM model, because a two-line "
-           "coupled-line model leaves out each hairpin's other arm (spec §14.7).")
-    options = (opt_z("Zr", None, "resonator line impedance (default Z0)"),
-               Option("Ga", Kind.LENGTH, None, "inner gap between the two arms of a hairpin (default Wr)"))
-    min_order = 2
-
-    def synthesize(self, spec, g, sub, opt, b: Builder):
-        f0, z0, n, fbw = spec.f0, spec.z0, spec.order, spec.fbw
-        zr = opt["Zr"] or z0
-        wr = ms.width(zr, sub, f0)
-        ga = opt["Ga"] or wr
-        br = ms.beta(wr, sub, f0)
-        phi_u = 2 * ms.uturn_half(wr, ga, sub, f0)     # U-turn at the voltage null (see mstrip)
-        arm = (math.pi - phi_u) / 2                     # electrical length of one arm incl. open end
-        if arm <= 0.2:
-            raise ms.SynthError(f"U-turn ({deg(phi_u)}) too long for a λ/2 resonator (reduce Ga)")
-        dl = ms.open_end_dl(wr, sub, f0)
-        b.warn("hairpin: EM gives a passband about 35 % narrower than the GEM circuit model (V14; the "
-               "two-line MCLIN model leaves out the other arm of each hairpin) - check in EM")
-        # couplings
-        secs = []
-        for k in range(1, n):
-            kk = fbw / math.sqrt(g[k] * g[k + 1])
-            jy = HALF_PI * kk
-            c = jy / (1 + jy * jy)
-            s = ms.gap_for_coupling(c, wr, sub, f0, f"resonators {k}-{k + 1}: ")
-            length = arm / ms.coupled_beta(wr, s, sub, f0) - dl
-            secs.append((kk, c, s, b.phys_length(length, f"arms {k}-{k + 1}")))
-        # taps
-        def tap(qe, which):
-            s2 = HALF_PI * (z0 / zr) / qe
-            if s2 >= 1:
-                raise ms.SynthError(f"{which} tap: Qe={qe:.2f} below the minimum {HALF_PI * z0 / zr:.2f} "
-                                    f"(bandwidth too wide for tapping; lower Zr)")
-            psi = math.asin(math.sqrt(s2))
-            la, lb, _ = ms.tee_arms(wr, wr, b.w0, sub, f0)
-            to_u = (psi - phi_u / 2) / br - lb
-            to_open = (HALF_PI - psi) / br - la - dl
-            if to_u <= 0:
-                raise ms.SynthError(f"{which} tap ψ={deg(psi)} lies inside the U-turn (reduce Ga or Zr)")
-            return psi, to_u, b.phys_length(to_open, f"{which} tap to open end")
-        qe_in, qe_out = g[0] * g[1] / fbw, g[n] * g[n + 1] / fbw
-        psi_in, u_in, o_in = tap(qe_in, "input")
-        psi_out, u_out, o_out = tap(qe_out, "output")
-
-        def uturn(h: int) -> list[Part]:
-            a = 90.0 if h > 0 else -90.0                # turn towards +y (away from the input feed)
-            return [Part("MBEND", {"W": wr, "Angle": a}), Part("MLIN", {"W": wr, "L": ga}),
-                    Part("MBEND", {"W": wr, "Angle": a})]
-
-        # ideal model (TEM): tap = open stub (tap -> open end) + line (tap -> centre -> U end);
-        # coupled arms as parallel-coupled sections; whole U-turns between them
-        b.feed()
-        te_in = Part("MTEE", {"W1": wr, "W2": wr, "W3": b.w0, "Flip": 0}, pin_in="3", pin_out="2",
-                     hang={"1": [Part("MLIN", {"W": wr, "L": o_in}), Part("MOPEN", {"W": wr}, pin_out=None)]})
-        b.parts.append(te_in)
-        b.row(te_in, f"input tap, Qe={qe_in:.2f}", f"ψ={deg(psi_in)} from the resonator centre")
-        b.parts.append(Part("MLIN", {"W": wr, "L": u_in}))
-        b.ideal += [idl.open_stub(zr, HALF_PI - psi_in, f0), idl.tline(zr, psi_in + phi_u / 2, f0)]
-        h = -1                                          # arm heading (+1: +x); first arm runs -x
-        for k, (kk, c, s, length) in enumerate(secs):
-            b.parts += uturn(h)
-            h = -h
-            p = Part("MCLIN", {"W": wr, "S": s, "L": length, "Flip": 1 if h > 0 else 0}, pin_in="1",
-                     pin_out="3", hang={"2": [Part("MOPEN", {"W": wr}, pin_out=None)],
-                                        "4": [Part("MOPEN", {"W": wr}, pin_out=None)]})
-            b.parts.append(p)
-            b.row(p, f"k{k + 1}{k + 2} = {kk:.4f}", f"C={20 * math.log10(c):.2f} dB, arm {deg(arm)}")
-            ze, zo, _, _ = ms.coupled(wr, s, sub, f0)
-            zm = math.sqrt(ze * zo)
-            if k > 0:
-                b.ideal.append(idl.tline(zr, phi_u, f0))
-            b.ideal.append(idl.coupled_section(ze * zr / zm, zo * zr / zm, arm, f0))
-        b.parts += uturn(h)
-        h = -h
-        b.parts.append(Part("MLIN", {"W": wr, "L": u_out}))
-        te_out = Part("MTEE", {"W1": wr, "W2": wr, "W3": b.w0, "Flip": 0 if h > 0 else 1}, pin_in="1",
-                      pin_out="3", hang={"2": [Part("MLIN", {"W": wr, "L": o_out}),
-                                               Part("MOPEN", {"W": wr}, pin_out=None)]})
-        b.parts.append(te_out)
-        b.row(te_out, f"output tap, Qe={qe_out:.2f}", f"ψ={deg(psi_out)} from the resonator centre")
-        b.ideal += [idl.tline(zr, phi_u / 2 + psi_out, f0), idl.open_stub(zr, HALF_PI - psi_out, f0)]
-        b.feed()
-        b.note(f"Zr={zr:g} Ω (W={wr * 1e3:.3f} mm), inner gap Ga={ga * 1e3:.3f} mm, U-turn {deg(phi_u)}; "
-               f"coupling between non-adjacent arms is neglected")
 
 
 @register

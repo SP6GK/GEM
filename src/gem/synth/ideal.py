@@ -45,6 +45,11 @@ def short_stub(z: float, theta0: float, f0: float) -> Block:
     return shunt(lambda f: -1j / (z * np.tan(theta0 * f / f0)))
 
 
+def inverter(j: float) -> Block:
+    """Ideal admittance inverter J (frequency independent): ABCD [[0, j/J], [jJ, 0]]."""
+    return lambda f: _abcd(np.zeros(len(f)), 1j / j, 1j * j, np.zeros(len(f)))
+
+
 def coupled_section(z0e: float, z0o: float, theta0: float, f0: float) -> Block:
     """Parallel-coupled section used between pins 1 and 3 (2 and 4 open), TEM."""
     def blk(f):

@@ -92,6 +92,16 @@ def test_vias_and_ground_pin(tmp_path):
     assert sorted(re.findall(r'\(number "([^"]+)"', r.symbol.read_text())) == ["1", "2", "GND"]
 
 
+def test_several_ground_vias_form_one_tie_group(tmp_path):
+    """V17 interdigital: five resonators, each its own island with a GND via; all GND pads are one
+    net-tie group and the footprint declares duplicate pad numbers as jumpers (M12)."""
+    d, lay, r = export("V17_interdigital_bpf", tmp_path)
+    text = r.footprint.read_text()
+    assert r.net_ties == [["1", "2", "GND"]]
+    assert text.count('(pad "GND" thru_hole') == 5
+    assert "(duplicate_pad_numbers_are_jumpers yes)" in text
+
+
 def test_single_pad_islands_are_tied(tmp_path):
     """V7: each island carries one port; a one-pad net-tie group stops KiCad flagging the copper as a short."""
     d, lay, r = export("V7_series_gap", tmp_path, name="gapblock", lib="rf", port_pad_length=1e-3)
@@ -105,7 +115,7 @@ def test_kicad_loads_and_drc_is_clean(tmp_path):
     ok = subprocess.run([SYS_PY, "-c", "import pcbnew"], capture_output=True).returncode == 0 if Path(SYS_PY).exists() else False
     if not ok:
         pytest.skip("KiCad's pcbnew Python module not available")
-    for name in ("V12_wilkinson", "V6_shorted_stub", "V7_series_gap"):
+    for name in ("V12_wilkinson", "V6_shorted_stub", "V7_series_gap", "V17_interdigital_bpf"):
         d, lay, r = export(name, tmp_path)
         out = subprocess.run([SYS_PY, str(ROOT / "tools" / "kicad_fp_drc.py"), str(r.footprint.parent), name,
                               "--board", str(tmp_path / f"{name}.kicad_pcb")], capture_output=True, text=True)

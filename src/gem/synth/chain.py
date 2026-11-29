@@ -3,9 +3,12 @@
 A chain is a list of Parts from port 1 to port 2. Each part is entered at
 `pin_in` and left at `pin_out` (None for a terminating part such as MOPEN or
 MVIA); `hang` attaches side chains to other pins (stubs on a tee, open ends
-of coupled lines). The same chain is written as a KiCad XML netlist (parsed
-in-process for the circuit simulation) and as a KiCad schematic, so the
-wizard's preview and the exported file describe the same circuit.
+of coupled lines). An `Array` describes parallel-line structures instead
+(hairpin, interdigital: one coupled block over all resonators, split into
+sections where a tap tee replaces a line). Both are written as a KiCad XML
+netlist (parsed in-process for the circuit simulation) and as a KiCad
+schematic, so the wizard's preview and the exported file describe the same
+circuit.
 """
 from __future__ import annotations
 
@@ -44,6 +47,63 @@ class Board:
     lines: list[str] = field(default_factory=list)
 
 
+@dataclass
+class Section:
+    """A stretch of an Array: a coupled block over `lines` (MCLINn / MCLIN / MLIN; None when every
+    line is an insert) and parts inserted in the other lines (tap tees: pin 1 at the L side, 2 at R)."""
+    part: Part | None
+    lines: list[int]
+    inserts: dict[int, Part] = field(default_factory=dict)
+
+
+@dataclass
+class Array:
+    """Parallel lines 0..nlines-1 (line 0 on the block x-axis, the others towards -y). Every block
+    runs from its L end (x=0) to its R end; sections follow each other along x.
+
+    ends:  (line, 'L'|'R') -> chain terminating that line end (MOPEN, MLIN + MOPEN, MVIA, ...)
+    links: chains from one line end to another (U-turns)
+    feeds: (port number, section, line, pin of the insert, chain to the port)
+    """
+    nlines: int
+    sections: list[Section]
+    ends: dict[tuple[int, str], list[Part]] = field(default_factory=dict)
+    links: list[tuple[tuple[int, str], tuple[int, str], list[Part]]] = field(default_factory=list)
+    feeds: list[tuple[int, int, int, str, list[Part]]] = field(default_factory=list)
+
+    def items(self):
+        for sec in self.sections:
+            if sec.part is not None:
+                yield sec.part
+        for sec in self.sections:
+            yield from sec.inserts.values()
+        for *_, seq in self.feeds:
+            yield from walk(seq)
+        for seq in self.ends.values():
+            yield from walk(seq)
+        for *_, seq in self.links:
+            yield from walk(seq)
+
+    def pin(self, line: int, k: int, side: str) -> tuple[str, str]:
+        """(ref, pin) of `line` at the `side` end of section k."""
+        sec = self.sections[k]
+        if line in sec.inserts:
+            return sec.inserts[line].ref, "1" if side == "L" else "2"
+        return sec.part.ref, block_pin(sec.part, sec.lines.index(line), side)
+
+    def outer(self, line: int, side: str) -> tuple[str, str]:
+        return self.pin(line, 0 if side == "L" else len(self.sections) - 1, side)
+
+
+def block_pin(part: Part, k: int, side: str) -> str:
+    """Pin of the k-th line (0-based) of a coupled block at its L (x=0) or R end."""
+    if part.etype == "MCLIN":
+        return {(0, "L"): "1", (0, "R"): "2", (1, "L"): "4", (1, "R"): "3"}[(k, side)]
+    if part.etype == "MLIN":
+        return "1" if side == "L" else "2"
+    return str(2 * k + 1) if side == "L" else str(2 * k + 2)
+
+
 def fmt_value(v: Any, kind: Kind) -> str:
     if kind is Kind.LENGTH:
         return f"{round(v * 1e3, 3):g}mm"
@@ -69,7 +129,10 @@ def value_string(p: Part) -> str:
     return ", ".join(out)
 
 
-def walk(parts: list[Part]):
+def walk(parts):
+    if isinstance(parts, Array):
+        yield from parts.items()
+        return
     for p in parts:
         yield p
         for seq in p.hang.values():
@@ -85,25 +148,51 @@ def number(parts: list[Part]) -> None:
         p.ref = f"{pre}{count[pre]}"
 
 
-def _nets(parts: list[Part]) -> list[list[tuple[str, str]]]:
+def _chain(nets: list, start, seq: list[Part]):
+    cur = start
+    for p in seq:
+        nets.append([cur, (p.ref, p.pin_in)])
+        for pin, sub in p.hang.items():
+            _chain(nets, (p.ref, pin), sub)
+        if p.pin_out is None:
+            return None
+        cur = (p.ref, p.pin_out)
+    return cur
+
+
+def _nets(parts) -> list[list[tuple[str, str]]]:
     nets: list[list[tuple[str, str]]] = []
-
-    def chain(start, seq):
-        cur = start
-        for p in seq:
-            nets.append([cur, (p.ref, p.pin_in)])
-            for pin, sub in p.hang.items():
-                chain((p.ref, pin), sub)
-            if p.pin_out is None:
-                return None
-            cur = (p.ref, p.pin_out)
-        return cur
-
-    end = chain(("P1", "1"), parts)
-    if end is None:
-        raise ValueError("chain ends without a through path to port 2")
-    nets.append([end, ("P2", "1")])
+    if isinstance(parts, Array):
+        _array_nets(parts, nets)
+    else:
+        end = _chain(nets, ("P1", "1"), parts)
+        if end is None:
+            raise ValueError("chain ends without a through path to port 2")
+        nets.append([end, ("P2", "1")])
+    seen: set = set()
+    for net in nets:
+        for node in net:
+            if node in seen:
+                raise ValueError(f"pin {node[0]}.{node[1]} is connected twice")
+            seen.add(node)
     return nets
+
+
+def _array_nets(a: Array, nets: list) -> None:
+    last = len(a.sections) - 1
+    for line in range(a.nlines):
+        for k in range(last):
+            nets.append([a.pin(line, k, "R"), a.pin(line, k + 1, "L")])
+    for (line, side), seq in a.ends.items():
+        if _chain(nets, a.outer(line, side), seq) is not None:
+            raise ValueError(f"end chain of line {line} side {side} must terminate")
+    for (la, sa), (lb, sb), seq in a.links:
+        nets.append([_chain(nets, a.outer(la, sa), seq), a.outer(lb, sb)])
+    for port, k, line, pin, seq in a.feeds:
+        part = a.sections[k].inserts[line]
+        end = _chain(nets, (part.ref, pin), seq)
+        if port:
+            nets.append([end, (f"P{port}", "1")])
 
 
 def netlist(parts: list[Part], board: Board) -> str:
@@ -186,17 +275,95 @@ def _place_chain(sch, start, travel, seq: list[Part]):
     return cur, d
 
 
-def schematic(parts: list[Part], board: Board):
-    """gem.kicad_sch.Sch of the chain; paper size and origin chosen to fit."""
+def _port(board: Board, n: int) -> Part:
+    return Part("PORT", {"value": f"Num={n}, Z={board.z1 if n == 1 else board.z2:g}Ohm"}, ref=f"P{n}",
+                pin_out=None)
+
+
+ROW = 5.08          # array schematic: line pitch (= MCLIN / MCLINn symbol pitch)
+
+
+def _place_array(s, a: Array, board: Board, x0: float, y0: float) -> None:
+    """Blocks in columns (one per section), lines in rows; line ends get net labels and their
+    terminations / U-turns are drawn below the array; tap tees sit outside the outer rows with
+    their feed and port."""
+    from ..kicad_sch import GRID, snap_up
+    row = {line: y0 + line * ROW for line in range(a.nlines)}
+    out_y = {0: y0 - 2 * ROW, a.nlines - 1: y0 + (a.nlines + 1) * ROW}       # outer tee rows
+    widths = []
+    for sec in a.sections:
+        txt = [value_string(p) for p in ([sec.part] if sec.part else []) + list(sec.inserts.values())]
+        widths.append(max([15.24] + [len(t) * 1.05 + 2.54 for t in txt]))
+    xs, x = [], x0
+    for k, w in enumerate(widths):
+        if k:
+            x += snap_up((widths[k - 1] + w) / 2 + GRID)
+        xs.append(x)
+    pins: dict[tuple[int, int, str], tuple[float, float]] = {}
+    tee_pins: dict[tuple[int, int], dict] = {}
+    for k, (sec, xc) in enumerate(zip(a.sections, xs)):
+        if sec.part is not None:
+            l0 = sec.lines[0]
+            pts = s.place(sec.part.etype, sec.part.ref, value_string(sec.part),
+                          pin=block_pin(sec.part, 0, "L"), to=(xc - 7.62, row[l0]))
+            for i, line in enumerate(sec.lines):
+                pins[(line, k, "L")] = pts[block_pin(sec.part, i, "L")]
+                pins[(line, k, "R")] = pts[block_pin(sec.part, i, "R")]
+        for line, p in sec.inserts.items():
+            top = line == 0
+            pts = s.place(p.etype, p.ref, value_string(p), pin="1", to=(xc - 7.62, out_y[line]),
+                          mirror=None if top else "x")
+            pins[(line, k, "L")], pins[(line, k, "R")] = pts["1"], pts["2"]
+            tee_pins[(k, line)] = pts
+    last = len(a.sections) - 1
+    for line in range(a.nlines):
+        for k in range(last):
+            s.wire(pins[(line, k, "R")], pins[(line, k + 1, "L")])
+    # line ends: stub + label
+    names = {}
+    for line in range(a.nlines):
+        for side, k, dx in (("L", 0, -1), ("R", last, 1)):
+            p = pins[(line, k, side)]
+            q_ = (round(p[0] + dx * 2 * GRID, 3), p[1])
+            s.wire(p, q_)
+            names[(line, side)] = f"E{line + 1}{side}"
+            s.label(names[(line, side)], q_, 180 if dx < 0 else 0)
+    # feeds (tee pin 3 outwards) with their ports
+    for port, k, line, pin, seq in a.feeds:
+        d = (0, -1) if line == 0 else (0, 1)
+        _place_chain(s, tee_pins[(k, line)][pin], d, seq + [_port(board, port)])
+    # terminations and U-turns, below the array
+    items = [([names[key]], seq, None) for key, seq in a.ends.items()]
+    items += [([names[ea]], seq, names[eb]) for ea, eb, seq in a.links]
+    y = snap_up(max(pt[1] for pt in s.owner) + 12.7)          # below everything placed so far
+    x, col_w, x_max = x0, 60.96, max(xs[-1] + 40.0, x0 + 4 * 60.96)
+    for (start,), seq, end in items:
+        if x + col_w > x_max:
+            x, y = x0, y + 12.7
+        pt = (round(x, 3), round(y, 3))
+        s.label(start, pt, 180)
+        cur, d = _place_chain(s, pt, (1, 0), seq)
+        if end is not None:
+            q_ = (round(cur[0] + 2 * GRID, 3), cur[1])
+            s.wire(cur, q_)
+            s.label(end, q_, 0)
+        x += col_w
+
+
+def schematic(parts, board: Board):
+    """gem.kicad_sch.Sch of the chain / array; paper size and origin chosen to fit."""
     from ..kicad_sch import Sch
     number(parts)
 
     def build(x0: float, y0: float, paper: str):
         s = Sch(board.name, board.title, paper=paper, generator="gem_wizard", avoid=True)
         s.header(board.lines, (board.sub_type, board.sub_value), board.sweep_value)
+        if isinstance(parts, Array):
+            _place_array(s, parts, board, x0 + 20.32, y0 + 15.24)
+            return s
         p1 = s.place("PORT", "P1", f"Num=1, Z={board.z1:g}Ohm", pin="1", to=(x0, y0))
         cur, d = _place_chain(s, p1["1"], (1, 0), parts)
-        _place_chain(s, cur, d, [Part("PORT", {"value": f"Num=2, Z={board.z2:g}Ohm"}, ref="P2", pin_out=None)])
+        _place_chain(s, cur, d, [_port(board, 2)])
         return s
 
     def extent(s):

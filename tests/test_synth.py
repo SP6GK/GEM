@@ -1,4 +1,4 @@
-"""Filter wizard (spec §14, M11): prototypes, microstrip synthesis, implementations, export."""
+"""Filter wizard (spec §14, M11/M12): prototypes, microstrip synthesis, implementations, export."""
 import math
 import os
 import shutil
@@ -23,6 +23,18 @@ FR4_LOSSLESS = R.lossless(FR4)
 
 def db(x):
     return 20 * np.log10(np.abs(x) + 1e-15)
+
+
+_CACHE: dict = {}
+
+
+def synth(resp, impl, approx, n, ripple=0.1, sub=None, **kw):
+    """F.synthesize with a cache (the resonator arrays take ~10 s each)."""
+    sub = sub or FR4
+    key = (resp, impl, approx, n, ripple, id(sub), repr(sorted(kw.items())))
+    if key not in _CACHE:
+        _CACHE[key] = F.synthesize(F.FilterSpec(resp, impl, approx, n, ripple, **kw), sub)
+    return _CACHE[key]
 
 
 # ---- prototypes -----------------------------------------------------------------------
@@ -119,6 +131,7 @@ CASES = [
     ("highpass", "stubs", dict(fc=1e9), 5),
     ("bandpass", "coupled", dict(f0=2e9, bw=0.2e9), 4),
     ("bandpass", "hairpin", dict(f0=2e9, bw=0.2e9), 4),
+    ("bandpass", "interdigital", dict(f0=2e9, bw=0.2e9), 5),
     ("bandpass", "stubs", dict(f0=2e9, bw=0.8e9, options={"h": 0.5}), 5),
     ("bandstop", "stubs", dict(f0=2e9, bw=1e9), 5),
 ]
@@ -128,14 +141,14 @@ CASES = [
 def test_gem_model_follows_the_ideal_design(resp, impl, kw, n):
     """Closed-form corrections: the generated chain on GEM's circuit models (lossless) puts the
     -3 dB edges where the ideal distributed model has them."""
-    d = F.synthesize(F.FilterSpec(resp, impl, "chebyshev", n, 0.1, **kw), FR4_LOSSLESS)
+    d = synth(resp, impl, "chebyshev", n, 0.1, FR4_LOSSLESS, **kw)
     assert d.ok, d.diags
     start, stop, step = F.sweep_for(d)
     f, _, s21, diags = R.gem_response(d, start, stop, step / 2)
     assert not [x for x in diags if x.level == "error"]
     ideal = F.edges_3db(f, d.ideal_response(f)[1])
     gem = F.edges_3db(f, s21)
-    tol = {"hairpin": 0.03, "stubs": 0.035 if resp == "bandpass" else 0.025}.get(impl, 0.025)
+    tol = {"hairpin": 0.01, "interdigital": 0.01, "stubs": 0.035 if resp == "bandpass" else 0.025}.get(impl, 0.025)
     k = 1 if resp in ("lowpass", "highpass") else 2        # passband edge(s), not stopband re-entries
     assert len(gem) >= k
     for a, b in zip(ideal[:k], gem[:k]):
@@ -146,10 +159,45 @@ def test_gem_model_follows_the_ideal_design(resp, impl, kw, n):
 
 def test_ideal_models_track_the_prototype():
     for resp, impl, kw, n in CASES:
-        d = F.synthesize(F.FilterSpec(resp, impl, "butterworth", 3 if impl != "coupled" else 3, **kw), FR4)
+        d = synth(resp, impl, "butterworth", 3, 0.1, FR4, **kw)
         assert d.ok, (impl, d.diags)
         note = [x.message for x in d.diags if "ideal distributed model" in x.message]
         assert note, impl
+
+
+@pytest.mark.parametrize("impl,n", [("hairpin", 4), ("interdigital", 5)])
+def test_resonator_arrays_match_the_prototype(impl, n):
+    """One coupled block over all lines, Dishal steps and the final tuning: the GEM model (lossless)
+    has the prototype's band edges and return loss."""
+    d = synth("bandpass", impl, "chebyshev", n, 0.1, FR4_LOSSLESS, f0=2e9, bw=0.2e9)
+    assert d.ok, d.diags
+    f, s11, s21, _ = R.gem_response(d, 1.7e9, 2.3e9, 1e6)
+    lum = F.edges_3db(f, d.lumped(f)[1])
+    gem = F.edges_3db(f, s21)
+    assert gem[0] == pytest.approx(lum[0], rel=0.005) and gem[1] == pytest.approx(lum[1], rel=0.005)
+    band = (f >= 1.905e9) & (f <= 2.095e9)
+    assert db(s11[band]).max() < -11
+    assert any("final tuning" in x.message for x in d.diags)
+    from gem.synth.chain import Array, walk
+    assert isinstance(d.parts, Array)
+    blocks = [p for p in walk(d.parts) if p.etype.startswith("MCLIN")]
+    assert max(int(p.etype[5:] or 2) for p in blocks) == (2 * n if impl == "hairpin" else n)
+
+
+def test_resonator_array_zr_choice_and_cancel():
+    d = synth("bandpass", "hairpin", "chebyshev", 4, 0.1, FR4, f0=2e9, bw=0.2e9)
+    assert any("chosen automatically" in x.message for x in d.diags)
+    d = synth("bandpass", "hairpin", "chebyshev", 4, 0.1, FR4, f0=2e9, bw=0.2e9, options={"Zr": 50.0})
+    assert not d.ok and "cannot reach Qe" in d.diags[0].message
+
+    class Stop(Exception):
+        pass
+
+    def progress(text):
+        raise Stop
+    with pytest.raises(Stop):
+        F.synthesize(F.FilterSpec("bandpass", "interdigital", "chebyshev", 3, f0=2e9, bw=0.2e9), FR4,
+                     progress=progress)
 
 
 def test_spec_errors_and_rules():
@@ -183,7 +231,7 @@ def test_end_coupled_on_thin_high_er_substrate():
 def test_layout_of_generated_chains_is_clean():
     from gem.layout.placer import place
     for resp, impl, kw, n in CASES:
-        d = F.synthesize(F.FilterSpec(resp, impl, "chebyshev", n, 0.1, **kw), FR4)
+        d = synth(resp, impl, "chebyshev", n, 0.1, FR4, **kw)
         design, diags = d.gem_design("t")
         lay, ld = place(design)
         assert lay is not None, (impl, ld)
@@ -195,8 +243,8 @@ def test_layout_of_generated_chains_is_clean():
 def test_exported_schematic_loads_as_the_same_circuit(tmp_path):
     from gem.circuit.engine import simulate
     from gem.kicad import load_schematic
-    for resp, impl, kw, n in (CASES[1], CASES[5]):
-        d = F.synthesize(F.FilterSpec(resp, impl, "chebyshev", n, 0.1, **kw), FR4)
+    for resp, impl, kw, n in (CASES[1], CASES[5], CASES[6]):
+        d = synth(resp, impl, "chebyshev", n, 0.1, FR4, **kw)
         path = d.write(tmp_path / impl, impl)
         assert (tmp_path / impl / "sym-lib-table").exists()
         d1, g1 = load_schematic(path)

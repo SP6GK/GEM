@@ -153,6 +153,17 @@ class Sch:
         self.wire(frm, to)
         return pins
 
+    def label(self, name: str, pt, angle: int = 0):
+        """Local net label at pt (a wire end); angle 0: text to the right, 180: to the left."""
+        just = "left bottom" if angle in (0, 90) else "right bottom"
+        self.items.append(f"  (label {q(name)} (at {pt[0]} {pt[1]} {angle}) (fields_autoplaced yes) "
+                          f"(effects (font (size 1.27 1.27)) (justify {just})) "
+                          f"(uuid {q(self._uuid('lbl/' + name + '/' + str(pt)))}))\n")
+        w = len(name) * 1.3
+        x0 = pt[0] if angle in (0, 90) else pt[0] - w
+        self.boxes.append((x0, pt[1] - 1.8, x0 + w, pt[1] + 0.3))
+        self.owner[(round(pt[0], 3), round(pt[1], 3))] = (0.0, 0.0)
+
     def text(self, s, x, y):
         self.texts.append((s, x, y))
 

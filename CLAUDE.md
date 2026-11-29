@@ -41,6 +41,13 @@ tell the user.
 - GUI: `.venv/bin/gem gui [file.kicad_sch]` (runs `python -m gem.cli …` as a child process; logic in
   `gem/gui/model.py|progress.py|markers.py`, tested without Tk; `tests/test_gui.py` has a hidden-window smoke test).
   Screenshot for review: `import -window <root.wm_frame()> out.png`.
+- Multi-conductor coupled lines (M12, spec §9.2): `gem.circuit.mtl` (MoM C/C0 + modal MTL, per-mode KJ
+  dispersion), elements `MCLIN3..MCLIN24` in `gem/elements/mclinn.py`. Coupled-resonator filters (hairpin,
+  interdigital) in `gem.synth.arrays` (Array representation in `synth/chain.py`, extraction helpers in
+  `synth/resonator.py`; Dishal in-place steps + final least-squares tuning on the circuit model — user decision,
+  D20 amended). Hairpin U-turns are MCURVE (square MBEND model has no length, §13 Q11).
+- `report.lossless()` keeps Er(f) of an MSUBW only for direct circuit calls; through a netlist the
+  MSUBW is rebuilt from its text (TanD=0 -> no dispersion). Check wizard designs on an MSUB with Er(f0).
 - Filter wizard (M11, spec §14): `gem.synth` (prototype, mstrip, chain, filter, lowpass/highpass/bandpass/bandstop,
   report), GUI `gem/gui/filter_wizard.py`; CLI `.venv/bin/gem filter --list | --type bp --impl hairpin --f0 2GHz --bw 10% …`.
   Closed-form corrections only (user decision); stubs on tees are solved against the MTEE model (`mstrip.solve_stub`).

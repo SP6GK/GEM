@@ -43,23 +43,33 @@ def substrate_from_schematic(path: Path, ref: str | None = None) -> Substrate:
     return sub
 
 
+class _NoLoss:
+    """Wideband dielectric with its Er(f) kept and TanD(f) = 0."""
+
+    def __init__(self, d):
+        self._d = d
+
+    def er(self, f):
+        return self._d.er(f)
+
+    def tand(self, f):
+        return np.zeros(np.shape(f))
+
+    def __getattr__(self, k):
+        return getattr(self._d, k)
+
+
 def lossless(sub: Substrate) -> Substrate:
-    """Copy without dielectric and (practically) conductor loss, also in its symbol parameters."""
+    """Copy without dielectric and (practically) conductor loss, for analysis. A wideband
+    substrate keeps its Er(f) (rebuilding it with TanD=0 would also remove the dispersion);
+    the symbol parameters say TanD=0, Cond=1e12."""
     from dataclasses import replace
     params = dict(sub.params)
     if params:
         params.update(TanD=0.0, Cond=1e12)
         params.pop("TanD2", None)
-    out = replace(sub, tand=0.0, cond=1e12, params=params)
-    if sub.dielectric is not None:
-        out = substrate_from_text(", ".join(f"{k}={v}" for k, v in _texts(sub.kind, params).items()), sub.kind)
-    return out
-
-
-def _texts(kind: str, params: dict) -> dict[str, str]:
-    from .chain import fmt_value
-    cls = REGISTRY[kind]
-    return {k: fmt_value(v, cls.param(k).kind) for k, v in params.items() if v is not None and cls.param(k)}
+    dielectric = _NoLoss(sub.dielectric) if sub.dielectric is not None else None
+    return replace(sub, tand=0.0, cond=1e12, params=params, dielectric=dielectric)
 
 
 def gem_response(d: FilterDesign, start: float, stop: float, step: float, model: str = "hammerstad"):

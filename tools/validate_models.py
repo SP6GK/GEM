@@ -25,7 +25,7 @@ EX = Path(__file__).resolve().parents[1] / "examples"
 NAMES = ["V1_mlin50", "V2_open_stub", "V3a_bend_square", "V3b_bend_mitred", "V4_coupled_bpf",
          "V5_branchline", "V6_shorted_stub", "V7_series_gap", "V8_cross_stubs", "V9_radial_stub",
          "V10_taper", "V11_curved_bend", "V12_wilkinson", "V13_lpf_6g",
-         "V14_hairpin_bpf", "V15_stub_lpf", "V16_coupled_bpf"]
+         "V14_hairpin_bpf", "V15_stub_lpf", "V16_coupled_bpf", "V17_interdigital_bpf"]
 
 
 def peak(f, y, mode):
@@ -113,7 +113,7 @@ def metrics(name: str, n: rf.Network) -> dict[str, float]:
                 "S21@3G dB": at(f, s[:, 1, 0], 3), "S21@4G dB": at(f, s[:, 1, 0], 4),
                 "S21@5G dB": at(f, s[:, 1, 0], 5), "S21@6G dB": at(f, s[:, 1, 0], 6),
                 "IL@1G dB": -at(f, s[:, 1, 0], 1)}
-    if tag in ("V14", "V16"):                      # M11 wizard bandpass filters (lossy FR4)
+    if tag in ("V14", "V16", "V17"):               # M11/M12 wizard bandpass filters (lossy FR4)
         band = (f > 1.4) & (f < 2.6)
         f1, f2 = rel_edges(f[band], s[band, 1, 0])
         return {"peak S21 dB": s[band, 1, 0].max(), "edge1 (-3dB rel) GHz": f1, "edge2 (-3dB rel) GHz": f2,
