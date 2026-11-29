@@ -47,6 +47,7 @@ substrate (§11).
 | D16 | Lumped R/L/C (M7) | SMD footprint presets, 0603 default (KiCad standard land patterns); model = ideal value + pads (+ optional ESL `Ls`), identical in circuit and EM (§6.5) |
 | D17 | Wideband dielectric (M8) | Second substrate symbol `MSUBW`: causal multi-pole Debye model fitted to what is known (Er/TanD at Fref → Djordjevic–Sarkar; optional slope `dEr`, second point, or measured table). Same eps(f) in circuit (per-frequency Er/TanD) and EM (openEMS Debye material). Conflicting data are fitted as well as causality allows and reported (user decision 2026-11-28) |
 | D19 | KiCad export (M9) | One footprint per layout: copper as F.Cu polygons, PORTs → SMD pads (number = Num), vias → `GND` TH pads, chip-part land patterns as pads `<ref>.<pin>` (no separate part footprint), one net-tie group per copper island; plus a matching symbol (user decisions 2026-11-28) |
+| D20 | Filter wizard (M11) | Distributed microstrip filters only (LP/HP/BP/BS, several topologies each); prototypes Butterworth, Chebyshev, Bessel, Gaussian, linear phase 0.5°/0.05°; **closed-form corrections only** (no optimisation on the circuit model); **Chebyshev ladders odd order only** (user decisions 2026-11-28). Output = a normal GEM schematic (§14) |
 | D18 | Run options (M8) | Any SP/EMSETUP/substrate/element parameter can be overridden without editing the schematic (`--set 'TARGET: Key=value'`, shortcut flags); same parser and validation as the schematic; the API (`gem.options`) is shared with the planned GUI |
 
 ## 3. Architecture
@@ -131,6 +132,8 @@ gem sim    design.kicad_sch --circuit | --em | --both   (default --circuit)
 gem mesh   design.kicad_sch          # layout + EM mesh previews only (no openEMS run)
 gem gui    [design.kicad_sch]        # graphical front end (§4.5)
 gem list   [TYPE ...]                # element types and their parameters
+gem filter --type bp --impl hairpin --f0 2GHz --bw 10% -n 4 [--sub ...|--sub-from X.kicad_sch] [--gui]
+                                     # filter wizard (§14)
 ```
 Common flags: `--yes` (skip the EM confirmation prompt), `--no-show` (headless:
 write PNGs, open no windows — used by tests and agents), `--fast` (EM smoke
@@ -716,6 +719,9 @@ V4/V5 dimensions are starting points to be tuned in M5).
 | V11 | 90° MCURVE R/W≈2 | S11 within 2 dB of converged EM (after the M7 correction) |
 | V12 | Wilkinson 1 GHz, 0603 100 Ω resistor (lumped in EM) | Isolation minimum within 3 %, \|S21\|,\|S31\| within 0.3 dB |
 | V13 | Stepped-impedance LPF (Chebyshev 0.1 dB, N=5, fc 2.5 GHz), 20/100 Ω, 0.8 mm FR4 `MSUBW`, to 6 GHz | −3 dB cutoff within 2 %, stopband \|S21\| within 2 dB |
+| V14 | Hairpin BPF from the filter wizard (Chebyshev 0.1 dB, N=4, 1.9–2.1 GHz, tapped, Zr=50 Ω, Ga=Wr), FR4 `MSUBW`, to 4 GHz | Passband edges (−3 dB rel. to peak) circuit vs EM within 2 % |
+| V15 | Open-stub LPF from the wizard (Chebyshev 0.1 dB, N=5, fc 1.5 GHz, Zh 120 Ω, Zs 30 Ω), FR4 `MSUBW`, to 4.5 GHz | −3 dB cutoff circuit vs EM within 2 % |
+| V16 | Edge-coupled BPF from the wizard (Chebyshev 0.1 dB, N=3, 1.9–2.1 GHz), FR4 `MSUBW`, to 4 GHz | Centre within 2 %, −3 dB bandwidth within 10 % |
 
 Circuit models are additionally unit-tested against published values /
 qucsator where available.
@@ -772,6 +778,21 @@ vs EM, `tools/validate_models.py`):
 EM run times (6 GHz, default mesh, 2 excitations, 3-pole Debye): V1 21 s,
 V2 87 s, V3 35 s, V6 123 s, V7 90 s, V13 15 min (0.32 mm lines on 0.8 mm).
 
+**Results M11 (2026-11-29): filter wizard designs** (circuit hammerstad, lossy
+FR4 `MSUBW`, vs EM at default settings; edges 3 dB below the peak |S21|):
+
+| ID | Quantity | hammerstad | EM | Verdict |
+|---|---|---|---|---|
+| V16 | edges / centre / BW / peak \|S21\| | 1.861, 2.127 / 1.994 GHz / 265 MHz / −3.05 dB | 1.856, 2.108 / 1.982 GHz / 252 MHz / −3.26 dB | pass: edges +0.3 / +0.9 %, centre +0.6 %, BW +5 % |
+| V15 | −3 dB cutoff / IL @1 GHz | 1.650 GHz / 0.36 dB | 1.560 GHz / 0.53 dB | **not met** (+5.8 %): the stub tees have width ratio W3/W1 = 6.55/0.37 mm = 18. Same filter with Zs = 50 Ω (ratio 8.3): 1.605 vs 1.595 GHz (+0.6 %, pass). The MTEE model fails at large width ratios (§13 Q10) |
+| V14 | edges / centre / BW / peak \|S21\| | 1.897, 2.091 / 1.994 GHz / 194 MHz / −4.28 dB | 1.903, 2.028 / 1.966 GHz / 125 MHz / −6.82 dB | **not met**: centre +1.5 %, bandwidth 55 % wider than EM (EM = 0.64 × circuit); EM shows transmission zeros near 1.73 and 2.17 GHz that the model lacks. Ga = 6 mm (scratch run): circuit 173 MHz, EM 125 MHz (0.72 ×), centre +3.3 %. See §13 Q9 |
+
+EM stopband levels below about −40 dB are the end-criterion floor (−40 dB
+energy): S21 ripples between −40 and −55 dB in all three runs, also near DC
+for the bandpass filters. Stopband depth needs `--end-crit=-50` or lower.
+EM run times (4–4.5 GHz, 2 excitations): V14 20 min (0.33 Mcells), V15 41 min
+(0.57 Mcells, 0.37 mm lines), V16 33 min (0.65 Mcells).
+
 
 | M | Content | Exit criterion |
 |---|---|---|
@@ -785,6 +806,7 @@ V2 87 s, V3 35 s, V6 123 s, V7 90 s, V13 15 min (0.32 mm lines on 0.8 mm).
 | M7 | Lumped R/L/C in layout and EM (pads + openEMS lumped element), mixed lumped/microstrip example (Wilkinson); EM port reference fix; EM-characterised MCURVE correction | Circuit vs EM for the mixed examples; MCURVE S11 within 2 dB of converged EM — **done**: V12 isolation +2.3 %, S21 within 0.12 dB; V11 S11 within 1.4 dB in the fit band (2.1 dB at 3 GHz); gap table redone after the port fix |
 | M8 | Wideband dielectric (`MSUBW`, causal Debye fit, circuit + openEMS Debye material); run-option overrides and plot options (CLI + API for the GUI); simple examples and V13 to 6 GHz | Circuit vs EM to 6 GHz on wideband FR4; EM loss tracks the circuit over the band (was flat with the single-frequency conductivity) — **done** except V13: resonances/notches within 1.2 % to 6 GHz, line loss within 0.02 dB to 3 GHz (+16 % at 6 GHz, explained); V13 cutoff +3.6 % with the MSTEP fits clamped at their range ends (−9.4 % unclamped; §13 Q8) |
 | M9 | KiCad footprint export of the generated layout | Generated footprint imports into pcbnew; copper matches the simulated layout — **done**: footprint + symbol + parts list; all examples load in pcbnew, 0 DRC violations with distinct nets per pad, copper area equal to the layout |
+| M11 | Filter wizard: prototypes, distributed implementations with closed-form corrections, lumped / ideal / GEM-model response, schematic and layout preview, export to a GEM schematic; GUI window and `gem filter` | Generated schematics load and simulate unchanged; GEM circuit model within a few % of the ideal design; EM reference cases V14–V16 — implemented; EM: V16 pass, V15 +5.8 % (MTEE ratio 18, §13 Q10), V14 bandwidth 35 % narrow in EM (§13 Q9) |
 | M10 | tkinter GUI: schematic path, simulation options (model set, EM settings, overrides), plotting options, run/progress, results view | All CLI functions reachable; uses `gem.options` — **first version done** (§4.5): child-process runner with log, progress and Stop; plots with 4 markers + delta; layout/mesh/schematic tabs; message boxes |
 | later | CPW/CPWG (+via fence), EM–circuit co-sim with lumped parts, multilayer, sweeps/optimisation, nonlinear (Xyce/qucsator) | — |
 
@@ -829,3 +851,131 @@ Open (defaults in place, revisit when relevant):
    their range ends now (V13: +3.6 %); **planned:** an EM-characterised step
    table as for MGAP/MCURVE (sweep W_wide/W_narrow, W/H, Er; ≈2–4 h EM),
    validated on V13 — to be scheduled after the current milestones.
+
+9. **Hairpin coupling (M11, open):** V14's EM passband is 0.64 × the GEM
+   model's (two-line MCLIN between adjacent arms). In the fundamental mode
+   the two arms of a hairpin carry opposite voltages, so the outer arms
+   cancel part of the inner pair's coupling. Pairwise superposition of the
+   coupled-line couplings predicts 0.78 × (Ga = Wr) and 0.86 × (Ga = 6 mm);
+   EM gives 0.64 × and 0.72 × — the same trend with Ga, plus a further
+   ≈0.82 × not explained (taps / Qe or non-adjacent couplings; EM also shows
+   two transmission zeros). Options: a multi-conductor coupled-line element
+   (also needed for interdigital / combline), an EM-characterised hairpin
+   coupling table, or a closed-form superposition correction in the wizard
+   (would leave the circuit model wider than the design). The wizard warns
+   on every hairpin design until this is resolved.
+10. **MTEE at large width ratios (M11, open):** the Hammerstad tee with a
+   stub 18 × wider than the through line (V15) puts the cutoff 5.8 % high vs
+   EM; at 8.3 × it is within 0.6 %. The wizard warns above 8.5. Candidates:
+   EM-characterised tee table together with the MSTEP table (Q8), or a
+   higher default stub impedance for the open-stub LPF (Zs 30 Ω now).
+
+## 14. Component wizards (M11)
+
+### 14.1 Filter wizard: overview
+`gem filter …` (CLI) and *Tools → Filter wizard…* / the **Filter wizard…**
+button in `gem gui` (also `gem filter --gui`). Code: `gem.synth`
+(no Tk) and `gem.gui.filter_wizard`. The wizard turns a specification into a
+**normal GEM schematic** (MSUB/MSUBW, SP block, PORTs, 50 Ω feed lines,
+gem_rf elements) that `gem sim`, `gem layout`, the EM run and the footprint
+export process like any hand-drawn one (D20).
+
+Specification: type (lowpass, highpass, bandpass, bandstop), implementation,
+approximation, order N, Chebyshev ripple, `fc` (LP/HP passband edge) or `f0`
+and `BW` (BP/BS; edges f0 ∓ BW/2, `BW` also as `10%`), Z0, implementation
+options, substrate (typed, or taken from the loaded schematic / any
+schematic), feed length, minimum width and gap (warnings).
+Band edges: Chebyshev = ripple edge, all others = −3 dB.
+
+### 14.2 Prototypes (`gem.synth.prototype`)
+g0…g(n+1), ladder starting with a shunt C. Butterworth and Chebyshev by the
+closed forms. Bessel, Gaussian (|H|² = 1/Σ ω^2k/k!) and the linear-phase
+approximations are all-pole functions S21 = E(0)/E(s) synthesised by
+Darlington's method (F F(−s) = E E(−s) − E(0)², minimum-phase F, Cauer
+continued fraction with exact degree bookkeeping), then scaled to −3 dB at
+Ω = 1. N ≤ 15 (closed forms), ≤ 10 (synthesised).
+**Linear phase 0.5° / 0.05°** (equiripple phase error, cf. Ulbrich & Piloty):
+no table was available, so the wizard computes them: for a band [0, ω_e] the
+condition |arg E(jω) − ω| ≤ ε is linear in the coefficients (E(jω) inside a
+cone), feasibility is a linear program, ω_e is maximised by bisection. Tests
+check n equal-height extrema of ±ε (Chebyshev alternation). The values are
+computed, not copied from Zverev's tables; Bessel values match the published
+tables to 4 digits.
+
+### 14.3 Responses shown
+- **lumped**: the prototype with the usual mappings (LP f/fc, HP −fc/f,
+  BP/BS from the geometric centre of the requested edges, so the edges are
+  exact).
+- **ideal**: TEM model of the distributed design (lines, stubs, coupled
+  sections, gap capacitors; lossless). The wizard reports its −3 dB edges
+  against the lumped prototype.
+- **GEM model**: the generated chain on GEM's circuit models (hammerstad set,
+  substrate losses), i.e. what `gem sim` will give.
+
+### 14.4 Element chains and export (`gem.synth.chain`)
+A design is a chain of gem_rf parts from port 1 to port 2; parts entered and
+left at any pins, side chains hang on other pins (tee stubs, coupled-line
+open ends). The same chain is written as a KiCad XML netlist (parsed
+in-process for the GEM-model curve, no kicad-cli) and as a KiCad schematic
+(`gem.kicad_sch`, moved from the example generator): symbols are oriented
+from the pin directions so turns (hairpin U-turns) are drawn as turns, and
+the wizard's writer widens gaps until symbols and texts do not overlap.
+Paper size grows with the drawing; values at element defaults are omitted.
+Lengths are rounded to 1 µm. Tests: the exported file loads through
+kicad-cli to the identical circuit (|ΔS| < 1e-9).
+
+### 14.5 Implementations and closed-form corrections
+Dimensions come from the same models as the circuit simulation (Hammerstad–
+Jensen / Kirschning–Jansen with dispersion at the design frequency, Er(f)
+of MSUBW), so the GEM model reproduces the targets.
+
+| Type | Implementation | Synthesis | Corrections |
+|---|---|---|---|
+| LP | Stepped impedance (Zh, Zl, first C/L) | Zh sin θ = ωL, sin θ/Zl = ωC | neighbouring sections' parasitic C / L (Hong 5.1.2) and the MSTEP C / L, solved iteratively; θ > 45° noted |
+| LP | Open stubs, quasi-lumped (Zh, Zs) | series Zh lines; shunt open stubs tan θ/Zs = ωC − lines' end capacitance | stub length solved so that **MTEE junction model + stub (with open end)** give the needed susceptance at fc; series lines shortened by the MTEE reference planes la/lb |
+| LP | Radial stubs (Zh, Angle, Wi) | as above with MRSTUB (March model) | radius solved through the MTEE model; resonances add transmission zeros |
+| HP | λ/4 shorted stubs (F0, h) | Matthaei / Hong 5.2.2 stub filter with FBW = 2(1 − fc/F0); passband fc … 2F0 − fc | stub (with via inductance) solved to resonate with the MTEE junction at F0; lines − la − lb |
+| BP | Edge-coupled λ/2 | J inverters (Pozar 8.8) → Z0e/Z0o → W, S (coupled-line model) | length = 90° of the mean even/odd β minus the open end; MSTEP between sections; where a wider line would reach the neighbour's open end (clearance < S/2) a spacer of length S is inserted and its phase taken out of the sections (minimum-norm) |
+| BP | Hairpin, tapped (Zr, Ga) | coupling k = FBW/√(g g) as section coupling C = (πk/2)/(1+(πk/2)²) at fixed Wr; taps Qe = (π/2)(Z0/Zr)/sin²ψ (ψ from the resonator centre) | U-turn evaluated at the resonator's voltage null (bends act through their series L — treating them as their mean phase put the band 5.6 % high); tap tee reference planes; open ends |
+| BP | End-coupled λ/2 (gaps) | J → B = J/(1−J²) → gap S from the EM-fitted MGAP model; θ = π − ½[atan 2B + atan 2B] | gap shunt C as line length. Practical only for narrow bands (FBW ≲ 1 %) |
+| BP | λ/4 shorted (or λ/2 open) stubs (h) | Matthaei / Hong 5.2.2 (wide bands) | as HP |
+| BS | λ/4 open stubs | Z = 4Z0/(πg·FBW), λ/4 lines of Z0 (Pozar) | stub solved with the MTEE model at the band edge f1 (finite susceptance there); lines − la − lb |
+
+Interdigital and combline filters need a multi-conductor coupled-line element
+(each resonator couples to both neighbours over its full length), planned.
+
+Accuracy of the synthesis itself (ideal model vs lumped prototype, −3 dB):
+edge-coupled and hairpin ≤ 0.3 %; stub BP/HP ≤ 1.2 % (approximate at
+FBW ≈ 100 %); stepped impedance +5 % at −3 dB (ripple edge +0.6 %); open-stub
+LP −2 %; radial-stub LP −7 % (steeper skirt, ripple edge kept); bandstop
++8…9 % / −5 % (narrow-band formula used at FBW 50 %). GEM model vs ideal
+(lossless FR4 1.6 mm, tests): within 1 % for all implementations except
+the hairpin (centre 0.5 %, bandwidth 5–10 % narrow: the arms are shorter
+than λ/4) and stub bandpass filters with very wide stubs (≈ 3 %).
+
+These numbers say that the GEM circuit model reproduces the design; whether
+the layout does is decided in EM (§14.7).
+
+### 14.6 Wizard window
+Left: specification, implementation options (with their defaults and a
+description of the method), substrate (*From GEM window* takes the main
+window's substrate fields including overrides; *From schematic…*), layout
+limits, plot options, export folder/name. Right: Response (lumped, ideal,
+GEM model; |S21|, |S11| or group delay), Elements (g values and the element
+table with electrical and physical values), Schematic (kicad-cli render of
+the file that would be exported), Layout (GEM placer), and messages.
+Synthesis runs in a worker thread after each edit (0.5 s debounce).
+*Export & open in GEM* writes `<folder>/<name>/<name>.kicad_sch` and loads
+it in the main window.
+
+### 14.7 EM validation of wizard designs
+V14–V16 (§11) are wizard outputs written unchanged by `tools/gen_examples.py`.
+Edge-coupled (V16): circuit vs EM within 1 % in edges and centre — the
+wizard's design holds in EM. Open-stub LPF (V15): +5.8 % in cutoff because of
+the MTEE model at width ratio 18; +0.6 % at ratio 8.3, so the wizard warns
+for any tee with a width ratio above 8.5 (`TEE_RATIO_EM`). Hairpin (V14):
+centre +1.5 %, but the EM passband is about 35 % narrower than designed;
+the wizard shows a warning on every hairpin design (§13 Q9). Not yet
+checked in EM: stepped impedance (V13 is a hand design with the same
+MSTEP issue, §13 Q8), radial-stub LPF, stub HP/BP, bandstop and end-coupled.
+

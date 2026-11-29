@@ -61,9 +61,25 @@ def render(layout: Layout, diags: list[Diagnostic], out_dir: Path, show: bool) -
         matplotlib.use("Agg")
     import matplotlib.pyplot as plt
 
+    fig = plt.figure(figsize=(10, 7.5))
+    draw(fig, layout, diags)
+    out_dir.mkdir(parents=True, exist_ok=True)
+    paths = [out_dir / "layout.png", out_dir / "layout.svg"]
+    fig.savefig(paths[0], dpi=150)
+    fig.savefig(paths[1])
+    if show:
+        plt.show()
+    plt.close(fig)
+    return paths
+
+
+def draw(fig, layout: Layout, diags: list[Diagnostic]) -> None:
+    """Layout preview on a matplotlib Figure (no pyplot: usable inside Tk)."""
+    from matplotlib.patches import Circle
+
     x0, y0, x1, y1 = (v * MM for v in layout.bbox)
     span = max(x1 - x0, y1 - y0, 1.0)
-    fig, ax = plt.subplots(figsize=(10, 7.5))
+    ax = fig.add_subplot(111)
     ax.set_facecolor("#eef3e8")             # substrate
 
     for poly in _polys(layout.copper):
@@ -90,7 +106,7 @@ def render(layout: Layout, diags: list[Diagnostic], out_dir: Path, show: bool) -
                                 alpha=0.85, zorder=5))
 
     for v in layout.vias:
-        ax.add_patch(plt.Circle((v.x * MM, v.y * MM), v.drill / 2 * MM, facecolor="#333333",
+        ax.add_patch(Circle((v.x * MM, v.y * MM), v.drill / 2 * MM, facecolor="#333333",
                                 edgecolor="black", lw=0.5, zorder=5))
 
     # ports: reference plane + arrow pointing into the structure
@@ -123,12 +139,3 @@ def render(layout: Layout, diags: list[Diagnostic], out_dir: Path, show: bool) -
     if notes:
         fig.text(0.01, 0.01, "\n".join(notes[:8]), fontsize=7, color="#a02020", va="bottom", family="monospace")
     fig.tight_layout(rect=(0, 0.03 * min(len(notes), 8), 1, 1))
-
-    out_dir.mkdir(parents=True, exist_ok=True)
-    paths = [out_dir / "layout.png", out_dir / "layout.svg"]
-    fig.savefig(paths[0], dpi=150)
-    fig.savefig(paths[1])
-    if show:
-        plt.show()
-    plt.close(fig)
-    return paths

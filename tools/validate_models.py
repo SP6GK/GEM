@@ -24,7 +24,8 @@ from gem.results import plot                     # noqa: E402
 EX = Path(__file__).resolve().parents[1] / "examples"
 NAMES = ["V1_mlin50", "V2_open_stub", "V3a_bend_square", "V3b_bend_mitred", "V4_coupled_bpf",
          "V5_branchline", "V6_shorted_stub", "V7_series_gap", "V8_cross_stubs", "V9_radial_stub",
-         "V10_taper", "V11_curved_bend", "V12_wilkinson", "V13_lpf_6g"]
+         "V10_taper", "V11_curved_bend", "V12_wilkinson", "V13_lpf_6g",
+         "V14_hairpin_bpf", "V15_stub_lpf", "V16_coupled_bpf"]
 
 
 def peak(f, y, mode):
@@ -49,6 +50,18 @@ def notches(f, y, bands, mode="min"):
         k = (f >= lo) & (f <= hi)
         out.append(peak(f[k], y[k], mode))
     return out
+
+
+def rel_edges(f, y, drop=3.0):
+    """Edges where |S21| dB falls `drop` below its maximum (lossy filters: band position)."""
+    i = int(np.argmax(y))
+    lvl = y[i] - drop
+    lo = np.where(y[:i] < lvl)[0]
+    hi = np.where(y[i:] < lvl)[0]
+    f1 = np.interp(lvl, [y[lo[-1]], y[lo[-1] + 1]], [f[lo[-1]], f[lo[-1] + 1]]) if len(lo) else np.nan
+    j = i + hi[0] if len(hi) else None
+    f2 = np.interp(lvl, [y[j], y[j - 1]], [f[j], f[j - 1]]) if j else np.nan
+    return f1, f2
 
 
 def metrics(name: str, n: rf.Network) -> dict[str, float]:
@@ -100,6 +113,17 @@ def metrics(name: str, n: rf.Network) -> dict[str, float]:
                 "S21@3G dB": at(f, s[:, 1, 0], 3), "S21@4G dB": at(f, s[:, 1, 0], 4),
                 "S21@5G dB": at(f, s[:, 1, 0], 5), "S21@6G dB": at(f, s[:, 1, 0], 6),
                 "IL@1G dB": -at(f, s[:, 1, 0], 1)}
+    if tag in ("V14", "V16"):                      # M11 wizard bandpass filters (lossy FR4)
+        band = (f > 1.4) & (f < 2.6)
+        f1, f2 = rel_edges(f[band], s[band, 1, 0])
+        return {"peak S21 dB": s[band, 1, 0].max(), "edge1 (-3dB rel) GHz": f1, "edge2 (-3dB rel) GHz": f2,
+                "centre GHz": (f1 + f2) / 2, "BW MHz": (f2 - f1) * 1e3,
+                "S11 min pass dB": s[(f > f1) & (f < f2), 0, 0].min(), "S21@1.5G dB": at(f, s[:, 1, 0], 1.5)}
+    if tag == "V15":
+        k = np.where(s[:, 1, 0] < -3)[0]
+        return {"-3 dB GHz": f[k[0]] if len(k) else np.nan, "IL@1G dB": -at(f, s[:, 1, 0], 1),
+                "S11 max pass dB": s[(f > 0.1) & (f < 1.4), 0, 0].max(), "S21@2.5G dB": at(f, s[:, 1, 0], 2.5),
+                "S21@3G dB": at(f, s[:, 1, 0], 3), "S21@4G dB": at(f, s[:, 1, 0], 4)}
     if tag == "V9":
         return {"notch GHz": peak(f, s[:, 1, 0], "min"), "notch depth dB": s[:, 1, 0].min()}
     if tag == "V10":
@@ -130,7 +154,13 @@ def main(argv: list[str]) -> int:
         emf = override.get(name.split("_")[0]) or next(out.glob("em.s*p"), None)
         if emf:
             em = rf.Network(str(emf))
-            res["EM"] = em if len(em.f) == len(res["ideal"].f) else em.interpolate(res["ideal"].frequency)
+            if len(em.f) != len(res["ideal"].f) or em.f[-1] != res["ideal"].f[-1]:
+                lo, hi = max(em.f[0], res["ideal"].f[0]), min(em.f[-1], res["ideal"].f[-1])
+                for k in list(res):                         # compare on the common range only
+                    res[k] = res[k][f"{lo}-{hi}hz"]
+                em = em.interpolate(res["ideal"].frequency)
+                print(f"    (EM sweep {em.f[0] / 1e9:g}-{hi / 1e9:g} GHz: compared on the common range)")
+            res["EM"] = em
         mm = {k: metrics(name, v) for k, v in res.items()}
         print(name)
         for key in mm["ideal"]:

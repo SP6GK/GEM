@@ -41,6 +41,10 @@ tell the user.
 - GUI: `.venv/bin/gem gui [file.kicad_sch]` (runs `python -m gem.cli …` as a child process; logic in
   `gem/gui/model.py|progress.py|markers.py`, tested without Tk; `tests/test_gui.py` has a hidden-window smoke test).
   Screenshot for review: `import -window <root.wm_frame()> out.png`.
+- Filter wizard (M11, spec §14): `gem.synth` (prototype, mstrip, chain, filter, lowpass/highpass/bandpass/bandstop,
+  report), GUI `gem/gui/filter_wizard.py`; CLI `.venv/bin/gem filter --list | --type bp --impl hairpin --f0 2GHz --bw 10% …`.
+  Closed-form corrections only (user decision); stubs on tees are solved against the MTEE model (`mstrip.solve_stub`).
+  Schematic writer `gem/kicad_sch.py` (moved from tools; `avoid=True` for wizards keeps texts apart).
 - Footprint check in KiCad: `/usr/bin/python3 tools/kicad_fp_drc.py <lib>.pretty <name>` (system python has `pcbnew`;
   pads must be in net-tie groups or footprint copper graphics count as shorts).
 - Circuit sim (headless): `.venv/bin/gem sim --no-show <file.kicad_sch>` → `circuit.sNp`, `plots/`

@@ -6,26 +6,13 @@ microstrip formulas; they are refined during validation (M5).
 """
 from __future__ import annotations
 
-import json
-import math
-import uuid
+import sys
 from pathlib import Path
 
-from kicad_symbols import FMT_VERSION, FOOTPRINT_DEFAULT, defs, pin_offsets, q, symbol_sexpr
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
+from gem.kicad_sch import Sch as _Sch  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[1]
-LIB = "gem_rf"
-F = "(effects (font (size 1.27 1.27)))"
-F_LEFT = "(effects (font (size 1.27 1.27)) (justify left))"
-F_HIDE = "(effects (font (size 1.27 1.27)) hide)"
-FV = "(effects (font (size 1.0 1.0)))"
-CHAR_W = 0.9          # mm per character of a size-1.0 KiCad stroke-font field (measured ~0.86)
-GRID = 2.54
-
-
-def snap_up(v: float) -> float:
-    return math.ceil(v / GRID - 1e-9) * GRID
-
 FR4 = "Er=4.4, H=1.6mm, T=35um, TanD=0.02, Cond=5.8e7"
 SWEEP = "Start=10MHz, Stop=3GHz, Step=10MHz"
 # M8: wideband FR4 (Djordjevic-Sarkar from the 1 GHz values) and 6 GHz sweeps
@@ -36,126 +23,17 @@ WB6 = (("MSUBW", FR4W), SWEEP6)
 W50, W35 = "3.02mm", "5.19mm"
 
 
-class Sch:
+class Sch(_Sch):
+    """Example schematics: FR4 / 3 GHz header defaults, library path relative to examples/<name>/."""
+
     def __init__(self, name: str, title: str, paper: str = "A4"):
-        self.name, self.title, self.paper = name, title, paper
-        self.owner: dict[tuple, tuple[float, float]] = {}   # pin point -> (value width, half length)
-        self.root_uuid = self._uuid("root")
-        self.items: list[str] = []
-        self.used: set[str] = set()
-        self.texts: list[tuple[str, float, float]] = []
-
-    def _uuid(self, key: str) -> str:
-        return str(uuid.uuid5(uuid.NAMESPACE_URL, f"gem/{self.name}/{key}"))
-
-    @staticmethod
-    def _xform(p, rot, mirror):
-        x, y = p[0], -p[1]                      # library (y up) -> sheet (y down)
-        a = math.radians(rot)                   # KiCad: rotate first, then mirror (sheet axes)
-        c, s = round(math.cos(a)), round(math.sin(a))
-        x, y = x * c + y * s, -x * s + y * c
-        if mirror == "x":
-            y = -y
-        elif mirror == "y":
-            x = -x
-        return (x, y)
-
-    def place(self, sym, ref, value, *, at=None, pin=None, to=None, rot=0, mirror=None):
-        """Place a symbol by origin (at) or so that `pin` lands on point `to`."""
-        offs = {k: self._xform(v, rot, mirror) for k, v in pin_offsets(sym).items()}
-        if at is None:
-            ox, oy = offs[pin]
-            at = (to[0] - ox, to[1] - oy)
-        X, Y = round(at[0], 3), round(at[1], 3)
-        self.used.add(sym)
-        _, _, rpos, vpos = defs()[sym]
-        if rot in (90, 270):
-            # field angle is stored relative to the symbol: 90 keeps the text horizontal
-            # Field angles are relative to the symbol; 90 keeps text horizontal. The
-            # justification is mirrored too, so it differs between 90 and 270 deg.
-            j = "right" if rot == 90 else "left"
-            rf = f"(at {X + 5.08} {Y - 1.27} 90) (effects (font (size 1.27 1.27)) (justify {j}))"
-            vf = f"(at {X + 5.08} {Y + 1.27} 90) (effects (font (size 1.0 1.0)) (justify {j}))"
-        else:
-            rf = f"(at {X + rpos[0]} {Y - rpos[1]} 0) {F}"
-            vf = f"(at {X + vpos[0]} {Y - vpos[1]} 0) {FV}"
-        mir = f" (mirror {mirror})" if mirror else ""
-        fp = FOOTPRINT_DEFAULT.get(sym, "")
-        part = "yes" if fp else "no"
-        pins = " ".join(f"(pin {q(n)} (uuid {q(self._uuid(ref + '/' + n))}))" for n in offs)
-        self.items.append(
-            f"  (symbol (lib_id {q(LIB + ':' + sym)}) (at {X} {Y} {rot}){mir} (unit 1)"
-            f" (exclude_from_sim yes) (in_bom {part}) (on_board {part}) (dnp no)\n"
-            f"    (uuid {q(self._uuid(ref))})\n"
-            f"    (property \"Reference\" {q(ref)} {rf})\n"
-            f"    (property \"Value\" {q(value)} {vf})\n"
-            f"    (property \"Footprint\" {q(fp)} (at {X} {Y} 0) {F_HIDE})\n"
-            f"    (property \"Datasheet\" \"\" (at {X} {Y} 0) {F_HIDE})\n"
-            f"    {pins}\n"
-            f"    (instances (project {q(self.name)} (path {q('/' + self.root_uuid)} (reference {q(ref)}) (unit 1))))\n"
-            f"  )\n")
-        pts = {k: (round(X + v[0], 3), round(Y + v[1], 3)) for k, v in offs.items()}
-        half = max((abs(v[0]) for v in offs.values()), default=0.0) if rot in (0, 180) else 0.0
-        width = len(value) * CHAR_W if rot in (0, 180) else 0.0
-        for pt in pts.values():
-            self.owner[pt] = (width, half)
-        return pts
-
-    def wire(self, a, b):
-        if a == b:
-            return
-        segs = [(a, b)] if (a[0] == b[0] or a[1] == b[1]) else [(a, (b[0], a[1])), ((b[0], a[1]), b)]
-        for s, e in segs:
-            key = f"w{len(self.items)}"
-            self.items.append(f"  (wire (pts (xy {s[0]} {s[1]}) (xy {e[0]} {e[1]})) "
-                              f"(stroke (width 0) (type default)) (uuid {q(self._uuid(key))}))\n")
-
-    def attach(self, frm, sym, ref, value, *, pin="1", d=(1, 0), gap=None, rot=0, mirror=None, dy=0.0,
-               extra=0.0):
-        """Place `sym` so its `pin` sits `gap` away from point `frm` in direction d; wire them.
-
-        For horizontal attachment without an explicit gap, the gap is chosen so
-        the value texts of both symbols do not overlap. dy offsets the new
-        symbol vertically (L-shaped wire)."""
-        if gap is None:
-            gap = 5.08
-            if d[1] == 0 and rot in (0, 180):
-                w_prev, h_prev = self.owner.get(frm, (0.0, 0.0))
-                h_new = max((abs(v[0]) for v in pin_offsets(sym).values()), default=0.0)
-                w_new = len(value) * CHAR_W
-                gap = max(gap, snap_up((w_prev + w_new) / 2 + 2.54 - h_prev - h_new)) + extra
-        to = (round(frm[0] + d[0] * gap, 3), round(frm[1] + d[1] * gap + dy, 3))
-        pins = self.place(sym, ref, value, pin=pin, to=to, rot=rot, mirror=mirror)
-        self.wire(frm, to)
-        return pins
-
-    def text(self, s, x, y):
-        self.texts.append((s, x, y))
+        super().__init__(name, title, paper, generator="gem_examples")
 
     def header(self, title_lines, sub=("MSUB", FR4), sweep=SWEEP):
-        self.place(sub[0], "SUB1", sub[1], at=(48.26, 38.1))
-        self.place("SP", "SIM1", sweep, at=(137.16, 38.1))
-        for i, line in enumerate(title_lines):
-            self.text(line, 25.4, 17.78 + 3.81 * i)
+        super().header(title_lines, sub, sweep)
 
     def write(self, folder: Path):
-        folder.mkdir(parents=True, exist_ok=True)
-        libsyms = "".join(symbol_sexpr(n, LIB + ":") for n in sorted(self.used))
-        texts = "".join(
-            f"  (text {q(s)} (exclude_from_sim no) (at {x} {y} 0) {F_LEFT} (uuid {q(self._uuid('t' + s))}))\n"
-            for s, x, y in self.texts)
-        sch = (f"(kicad_sch (version {FMT_VERSION}) (generator \"gem_examples\") (generator_version \"1.0\")\n"
-               f"  (uuid {q(self.root_uuid)})\n  (paper {q(self.paper)})\n"
-               f"  (title_block (title {q(self.title)}))\n"
-               f"  (lib_symbols\n{libsyms}  )\n{''.join(self.items)}{texts}"
-               f"  (sheet_instances (path \"/\" (page \"1\")))\n)\n")
-        (folder / f"{self.name}.kicad_sch").write_text(sch)
-        (folder / f"{self.name}.kicad_pro").write_text(json.dumps(
-            {"meta": {"filename": f"{self.name}.kicad_pro", "version": 1}}, indent=2) + "\n")
-        (folder / "sym-lib-table").write_text(
-            '(sym_lib_table\n  (version 7)\n  (lib (name "gem_rf")(type "KiCad")'
-            '(uri "${KIPRJMOD}/../../kicad/gem_rf.kicad_sym")(options "")(descr "GEM RF elements"))\n)\n')
-
+        return super().write(folder, "${KIPRJMOD}/../../kicad/gem_rf.kicad_sym")
 
 Y = 101.6        # main signal row
 X0 = 30.48       # port 1 pin
@@ -415,8 +293,33 @@ def v13(lc=(4.64, 7.41, 4.64), ll=(6.34, 6.34)):
     return s
 
 
+def wizard(name: str, note: str, stop: float, **spec):
+    """Reference cases generated by the filter wizard (M11): FR4 1.6 mm, wideband dielectric."""
+    from gem.synth import filter as F
+    from gem.synth import report as R
+    d = F.synthesize(F.FilterSpec(**spec), R.substrate_from_text(FR4W, "MSUBW"))
+    assert d.ok, d.diags
+    return name, d, note, stop
+
+
+def wizard_cases():
+    return [
+        wizard("V14_hairpin_bpf", "V14 check: passband edges and centre circuit vs EM (wizard closed-form design).",
+               4e9, response="bandpass", impl="hairpin", approx="chebyshev", order=4, ripple_db=0.1,
+               f0=2e9, bw=0.2e9),
+        wizard("V15_stub_lpf", "V15 check: -3 dB cutoff and stopband circuit vs EM (wizard closed-form design).",
+               4.5e9, response="lowpass", impl="stubs", approx="chebyshev", order=5, ripple_db=0.1, fc=1.5e9),
+        wizard("V16_coupled_bpf", "V16 check: passband edges circuit vs EM (wizard closed-form design).",
+               4e9, response="bandpass", impl="coupled", approx="chebyshev", order=3, ripple_db=0.1,
+               f0=2e9, bw=0.2e9),
+    ]
+
+
 if __name__ == "__main__":
     for sch in (v1(), v2(), v3(0, "a"), v3(0.57, "b"), v4(), v5(), v6(), v7(), v8(), v9(), v10(), v11(), v12(),
                 v13()):
         sch.write(ROOT / "examples" / sch.name)
         print("wrote", sch.name)
+    for name, d, note, stop in wizard_cases():
+        d.write(ROOT / "examples" / name, name, None, stop, 10e6, "${KIPRJMOD}/../../kicad/gem_rf.kicad_sym", note)
+        print("wrote", name)

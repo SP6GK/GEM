@@ -6,6 +6,8 @@ import math
 import sys
 from pathlib import Path
 
+import numpy as np
+
 from .checks import check_design
 from .design import Design
 from .diagnostics import Diagnostic, has_errors
@@ -309,6 +311,100 @@ def cmd_list(args) -> int:
     return 0
 
 
+def _freq_arg(text: str | None, what: str) -> float | None:
+    from .units import Kind, to_si
+    if text is None:
+        return None
+    try:
+        return to_si(text, Kind.FREQ)
+    except ValueError as e:
+        raise SystemExit(f"gem filter: --{what}: {e}") from None
+
+
+def cmd_filter(args) -> int:
+    """Filter wizard on the command line (spec §14)."""
+    from .synth import filter as F
+    from .synth import report as R
+    from .units import Kind, parse_value_string, to_si
+    from .units import fmt as _fmt
+    if args.gui:
+        from .gui.filter_wizard import run
+        return run()
+    if args.list:
+        for resp in F.RESPONSES:
+            for impl in F.implementations(resp):
+                print(f"{resp}/{impl.key}: {impl.title}"
+                      + (" (Chebyshev: odd orders only)" if impl.ladder else ""))
+                for o in impl.options:
+                    d = "auto" if o.default is None else _fmt(o.default, o.kind)
+                    ch = f" one of {'/'.join(o.choices)}" if o.choices else ""
+                    print(f"    {o.name:7s} {o.kind.value:10s} default {d}{ch} - {o.doc}")
+        print("approximations: " + ", ".join(F.APPROXIMATIONS))
+        return 0
+    try:
+        if args.sub_from:
+            sub = R.substrate_from_schematic(Path(args.sub_from))
+        else:
+            sub = R.substrate_from_text(args.sub or R.DEFAULT_SUB, args.sub_type)
+        opts: dict[str, str] = {}
+        for o in args.opt or []:
+            opts.update(parse_value_string(o))
+        resp = F.canonical_response(args.type)
+        impl_key = args.impl or F.implementations(resp)[0].key
+        impl = F.get(resp, impl_key)
+        bw = args.bw
+        f0 = _freq_arg(args.f0, "f0")
+        if bw is not None and bw.strip().endswith("%"):
+            bw_v = float(bw.strip()[:-1]) / 100 * (f0 or 0)
+        else:
+            bw_v = _freq_arg(bw, "bw")
+        spec = F.FilterSpec(response=resp, impl=impl_key, approx=args.approx, order=args.order,
+                            ripple_db=args.ripple, fc=_freq_arg(args.fc, "fc") or 1e9, f0=f0 or 2e9,
+                            bw=bw_v or 0.2e9, z0=args.z0,
+                            feed=to_si(args.feed, Kind.LENGTH) if args.feed else 5e-3,
+                            w_min=to_si(args.wmin, Kind.LENGTH) if args.wmin else 0.1e-3,
+                            s_min=to_si(args.smin, Kind.LENGTH) if args.smin else 0.1e-3,
+                            options=F.parse_options(impl, opts))
+        d = F.synthesize(spec, sub)
+    except (F.FilterError, ValueError) as e:
+        print(f"gem filter: {e}", file=sys.stderr)
+        return 2
+    print(d.title)
+    print(F.band_text(d.spec), "|", F.APPROXIMATIONS[d.spec.approx], f"N={d.spec.order}")
+    for x in d.diags:
+        print(x)
+    if not d.ok:
+        return 1
+    print()
+    print(R.table_text(d))
+    stop = _freq_arg(args.stop, "stop")
+    start, stop, step = F.sweep_for(d, None, stop, None)
+    f = np.arange(start, stop + step / 2, step)
+    print()
+    print(R.summary(d, f, d.lumped(f)[1], "lumped prototype"))
+    print(R.summary(d, f, d.ideal_response(f)[1], "ideal TL model  "))
+    gf, g11, g21, gd = R.gem_response(d, start, stop, step)
+    if gf is not None:
+        print(R.summary(d, gf, g21, "GEM circuit     "))
+    if args.no_write:
+        return 0
+    short = {"lowpass": "lpf", "highpass": "hpf", "bandpass": "bpf", "bandstop": "bsf"}[resp]
+    name = args.name or f"{short}_{impl_key}_{d.spec.approx}{d.spec.order}"
+    folder = Path(args.out or ".") / name
+    path = d.write(folder, name, start, stop, step)
+    print(f"wrote {path}")
+    if args.plot:
+        from matplotlib.figure import Figure
+        fig = Figure(figsize=(9, 5.5))
+        curves = {"lumped": (f, *d.lumped(f)), "ideal": (f, *d.ideal_response(f))}
+        if gf is not None:
+            curves["GEM"] = (gf, g11, g21)
+        R.draw(fig, d, curves)
+        fig.savefig(folder / "wizard_response.png", dpi=120)
+        print(f"wrote {folder / 'wizard_response.png'}")
+    return 0
+
+
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(prog="gem", description="KiCad RF schematic → circuit / openEMS simulation")
     sub = ap.add_subparsers(dest="cmd", required=True)
@@ -373,6 +469,31 @@ def main(argv: list[str] | None = None) -> int:
     gu = sub.add_parser("gui", help="graphical front end (tkinter)")
     gu.add_argument("input", nargs="?", help="schematic to open")
     gu.set_defaults(func=cmd_gui)
+    fl = sub.add_parser("filter", help="filter wizard: synthesise a microstrip filter into a GEM schematic")
+    fl.add_argument("--list", action="store_true", help="list implementations, options and approximations")
+    fl.add_argument("--gui", action="store_true", help="open the wizard window (same as Tools > Filter wizard)")
+    fl.add_argument("--type", default="lowpass", help="lowpass|highpass|bandpass|bandstop (lp/hp/bp/bs)")
+    fl.add_argument("--impl", help="implementation (see --list; default: the first of the type)")
+    fl.add_argument("--approx", default="chebyshev", help="butterworth|chebyshev|bessel|gaussian|linphase05|linphase005")
+    fl.add_argument("-n", "--order", type=int, default=5)
+    fl.add_argument("--ripple", type=float, default=0.1, help="Chebyshev ripple [dB]")
+    fl.add_argument("--fc", help="lowpass/highpass passband edge, e.g. 1.5GHz")
+    fl.add_argument("--f0", help="bandpass/bandstop centre")
+    fl.add_argument("--bw", help="bandpass/bandstop bandwidth, e.g. 200MHz or 10%%")
+    fl.add_argument("--z0", type=float, default=50.0, help="port impedance [Ohm]")
+    fl.add_argument("--opt", action="append", metavar="'Key=value, ...'", help="implementation options")
+    fl.add_argument("--sub", help=f"substrate parameters (default '{'Er=4.4, H=1.6mm, T=35um, TanD=0.02'}')")
+    fl.add_argument("--sub-type", default="MSUB", choices=("MSUB", "MSUBW"))
+    fl.add_argument("--sub-from", metavar="SCH", help="take the substrate from a GEM schematic")
+    fl.add_argument("--feed", help="port feed line length (default 5mm)")
+    fl.add_argument("--wmin", help="minimum line width (warning), default 0.1mm")
+    fl.add_argument("--smin", help="minimum gap (warning), default 0.1mm")
+    fl.add_argument("--stop", help="sweep stop of the generated SP block")
+    fl.add_argument("--name", help="schematic name (default from type/implementation/order)")
+    fl.add_argument("-o", "--out", help="parent directory (schematic goes to <out>/<name>/)")
+    fl.add_argument("--no-write", action="store_true", help="only print the design")
+    fl.add_argument("--plot", action="store_true", help="also write wizard_response.png")
+    fl.set_defaults(func=cmd_filter)
     ls = sub.add_parser("list", help="element types and their parameters")
     ls.add_argument("types", nargs="*", help="only these types (e.g. MSUBW SP)")
     ls.set_defaults(func=cmd_list)

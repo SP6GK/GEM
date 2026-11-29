@@ -22,7 +22,7 @@ def test_example_is_clean(name):
     assert [str(x) for x in diags if x.level in ("error", "warning")] == []
     assert d.substrates["SUB1"].er == 4.4
     assert (d.sweep.stop - d.sweep.start) / (d.sweep.points - 1) == pytest.approx(10e6)   # 10 MHz step
-    assert d.sweep.stop in (3e9, 6e9)
+    assert d.sweep.stop in (3e9, 4e9, 4.5e9, 6e9)
 
 
 def test_v5_branchline_topology():

@@ -104,6 +104,30 @@ class ImageView(ttk.Frame):
         self.canvas.configure(scrollregion=(0, 0, w, h))
 
 
+def scrollable(master, width: int = 430):
+    """Vertically scrollable frame; returns the inner frame (its .master_frame goes into the parent)."""
+    outer = ttk.Frame(master)
+    canvas = tk.Canvas(outer, width=width, highlightthickness=0)
+    sb = ttk.Scrollbar(outer, orient="vertical", command=canvas.yview)
+    inner = ttk.Frame(canvas)
+    inner.bind("<Configure>", lambda e: canvas.configure(scrollregion=canvas.bbox("all"),
+                                                         width=inner.winfo_reqwidth()))
+    canvas.create_window((0, 0), window=inner, anchor="nw")
+    canvas.configure(yscrollcommand=sb.set)
+    sb.pack(side="right", fill="y")
+    canvas.pack(side="left", fill="both", expand=True)
+
+    def wheel(e):
+        canvas.yview_scroll(-1 if (getattr(e, "num", 0) == 4 or getattr(e, "delta", 0) > 0) else 1, "units")
+    for w in (canvas, inner):
+        w.bind("<Enter>", lambda e: (canvas.bind_all("<Button-4>", wheel), canvas.bind_all("<Button-5>", wheel),
+                                     canvas.bind_all("<MouseWheel>", wheel)))
+        w.bind("<Leave>", lambda e: (canvas.unbind_all("<Button-4>"), canvas.unbind_all("<Button-5>"),
+                                     canvas.unbind_all("<MouseWheel>")))
+    inner.master_frame = outer
+    return inner
+
+
 # ---------------------------------------------------------------- plot tab
 
 class PlotTab(ttk.Frame):
@@ -160,6 +184,11 @@ class App:
         self.var_sch.set(initial or cfg.get("schematic", ""))
         self.var_out.set("" if initial else cfg.get("out", ""))
         self.var_mode.set(cfg.get("mode", "Circuit"))
+        menu = tk.Menu(root)
+        tools = tk.Menu(menu, tearoff=0)
+        tools.add_command(label="Filter wizard…", command=self.open_filter_wizard)
+        menu.add_cascade(label="Tools", menu=tools)
+        root.config(menu=menu)
         root.protocol("WM_DELETE_WINDOW", self.on_close)
         root.after(100, self._poll)
         if initial:
@@ -167,26 +196,7 @@ class App:
 
     # ---------------------------------------------------------------- layout helpers
     def _scrollable(self, master):
-        outer = ttk.Frame(master)
-        canvas = tk.Canvas(outer, width=430, highlightthickness=0)
-        sb = ttk.Scrollbar(outer, orient="vertical", command=canvas.yview)
-        inner = ttk.Frame(canvas)
-        inner.bind("<Configure>", lambda e: canvas.configure(scrollregion=canvas.bbox("all"),
-                                                             width=inner.winfo_reqwidth()))
-        canvas.create_window((0, 0), window=inner, anchor="nw")
-        canvas.configure(yscrollcommand=sb.set)
-        sb.pack(side="right", fill="y")
-        canvas.pack(side="left", fill="both", expand=True)
-
-        def wheel(e):
-            canvas.yview_scroll(-1 if (getattr(e, "num", 0) == 4 or getattr(e, "delta", 0) > 0) else 1, "units")
-        for w in (canvas, inner):
-            w.bind("<Enter>", lambda e: (canvas.bind_all("<Button-4>", wheel), canvas.bind_all("<Button-5>", wheel),
-                                         canvas.bind_all("<MouseWheel>", wheel)))
-            w.bind("<Leave>", lambda e: (canvas.unbind_all("<Button-4>"), canvas.unbind_all("<Button-5>"),
-                                         canvas.unbind_all("<MouseWheel>")))
-        inner.master_frame = outer
-        return inner
+        return scrollable(master)
 
     @staticmethod
     def _row(frame, r, label, widget, hint: str = ""):
@@ -213,6 +223,8 @@ class App:
         ttk.Button(f, text="Browse…", command=self.browse_out).grid(row=3, column=1, sticky="w", padx=2, pady=2)
         ttk.Label(f, text="(blank: <name>.gem next to the schematic)", foreground="gray40").grid(
             row=3, column=2, columnspan=2, sticky="w")
+        ttk.Button(f, text="Filter wizard…", command=self.open_filter_wizard).grid(
+            row=4, column=1, sticky="w", padx=2, pady=2)
 
         # sweep
         s = ttk.LabelFrame(p, text="Frequency sweep (from SP; edit to override)")
@@ -926,6 +938,23 @@ class App:
             on.set(False)
             fr.set("")
         self.markers_changed()
+
+    # ---------------------------------------------------------------- wizards
+    def open_filter_wizard(self):
+        from .filter_wizard import FilterWizard
+
+        def get_sub():
+            if self.snap is None:
+                return None
+            f = self.gui_fields()
+            return f.subst_kind, dict(f.subst)
+
+        def on_open(path: Path):
+            self.var_sch.set(str(path))
+            self.var_out.set("")
+            self.load()
+            self.root.lift()
+        self.wizard = FilterWizard(self.root, get_sub, on_open, start_dir=str(self.sch.parent.parent) if self.sch else "")
 
     # ---------------------------------------------------------------- config
     def _load_cfg(self) -> dict:
