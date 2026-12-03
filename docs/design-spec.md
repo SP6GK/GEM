@@ -49,6 +49,7 @@ substrate (§11).
 | D19 | KiCad export (M9) | One footprint per layout: copper as F.Cu polygons, PORTs → SMD pads (number = Num), vias → `GND` TH pads, chip-part land patterns as pads `<ref>.<pin>` (no separate part footprint), one net-tie group per copper island; plus a matching symbol (user decisions 2026-11-28) |
 | D20 | Filter wizard (M11) | Distributed microstrip filters only (LP/HP/BP/BS, several topologies each); prototypes Butterworth, Chebyshev, Bessel, Gaussian, linear phase 0.5°/0.05°; **closed-form corrections only** (no optimisation on the circuit model); **Chebyshev ladders odd order only** (user decisions 2026-11-28). Output = a normal GEM schematic (§14). **Amended M12 (user 2026-11-29):** the coupled-resonator arrays (hairpin, interdigital) end with a bounded tuning step on the full GEM circuit model (lengths ±4 %, gaps ±25 %, taps), because per-resonator extraction leaves 1–3 % detuning and cannot see couplings between non-adjacent resonators (§14.5) |
 | D21 | Multi-conductor coupled lines (M12) | `MCLIN3` … `MCLIN24`: N parallel strips, per-line widths and gaps; quasi-static method of moments (exact image Green's function) + modal multi-conductor line solution, Kirschning–Jansen dispersion per mode (§9.2). The hairpin and interdigital filters use one such block over all lines |
+| D23 | Via model (M13) | EM-characterised: Goldfarb–Pucel × k(W/H, D/H) of the line attached to the via, from an openEMS table (§9.1); EM mesher refines the drill and pad (ViaCells, §8.3) (user 2026-11-29) |
 | D22 | Hairpin U-turns (M12) | Curved (one 180° `MCURVE`, EM-characterised) instead of two square `MBEND`s: the Gupta square-corner model has no length and decides a hairpin's centre frequency (V14 +4.1 % vs EM; centreline model −8.7 %). An EM-characterised MBEND table is planned together with the MSTEP table (user 2026-11-29; §13 Q8, Q11) |
 | D18 | Run options (M8) | Any SP/EMSETUP/substrate/element parameter can be overridden without editing the schematic (`--set 'TARGET: Key=value'`, shortcut flags); same parser and validation as the schematic; the API (`gem.options`) is shared with the planned GUI |
 
@@ -305,7 +306,7 @@ local x-axis (swaps left/right) — the only handedness control.
 | `MCROSS` | 1..4 | **W1**..**W4** | junction rectangle | Gupta/Wheeler cross, Er-corrected (qucsator) |
 | `MCLIN` | 1..4 | **W**, **S**, **L**, Flip=0 | two rectangles | Kirschning–Jansen coupled microstrip (even/odd), KJ 1984 dispersion |
 | `MCLIN3`…`MCLIN24` | 1..2N | W (all lines) / W1..WN, S (all gaps) / S1..S(N−1), **L**, Flip=0 | N rectangles | multi-conductor lines: MoM capacitance matrices + modal MTL, per-mode KJ dispersion (§9.2) |
-| `MVIA` | 1 | **D** (drill), Pad=2·D | pad + PEC cylinder to ground | Goldfarb–Pucel L + R |
+| `MVIA` | 1 | **D** (drill), Pad=2·D | pad + PEC cylinder to ground | Goldfarb–Pucel L × EM factor k(W/H, D/H) of the attached line (hammerstad, M13, §9.1); Goldfarb–Pucel L (ideal) |
 | `TLIN` | 1,2 | **Z**, **E** (deg), **F** | **not allowed in layout/EM** | ideal line |
 | `R`/`L`/`C` | 1,2 | KiCad value; fields Pkg=0603 (0402/0603/0805/1206/none, or from the KiCad Footprint field), W (pad width), Ls (ESL), Subst | two pads + body across the gap (§6.5); Pkg=none: circuit-only | pad MLIN – [component ∥ pad-gap π] – pad MLIN; EM: openEMS lumped element (§6.5) |
 | `SNP` (S1P…S4P) | 1..N (ground implicit) | **File** | **not allowed in EM (v1)** | Touchstone, interpolated |
@@ -539,6 +540,12 @@ layout's (V6: 0.0015 mm² from the via circle's polygon).
   EM gap coupling is ~0.8 dB too high on FR4 (V7, M6 convergence study:
   GapCells 2/4/6/8 → |S21| −23.66/−23.71/−23.74/−23.75 dB at 1 GHz; the
   old global refinement needed 3× (15 min) to reach −23.6 dB).
+- **Vias** (M13): **ViaCells** (default 4) uniform cells across the drill,
+  continued symmetrically outwards with cells of twice that size over the pad
+  (at most 3 per side, never within ¾·d of a strip edge). Without it a pad
+  smaller than the strip cells is unresolved: a 0.2 mm via on 1.6 mm FR4 under
+  a 3.2 mm line had L 35 % low; with it the refine-1 mesh is within 2 % of
+  refine 2 for D/H ≥ 0.25 (D/H 0.125: −14 %; refine 2 → 3 within 1 %).
 - Neighbouring cells grow by ≤ **1.5×** (`SmoothMeshLines`).
 - Collect fixed lines from all polygon edges, pin planes, port planes and via
   extents, then smooth; report cell count and estimated timestep before
@@ -587,7 +594,7 @@ layout's (V6: 0.0015 mm² from the via circle's polygon).
 - Runs in `<name>.gem/em/port_<n>/`; uses all CPU cores.
 
 ### 8.6 EMSETUP parameters
-`MeshRes=20, GapCells=4, Margin=10·H, AirTop=15·H, Boundary=PML8|MUR, EndCrit=-40dB,
+`MeshRes=20, GapCells=4, ViaCells=4, Margin=10·H, AirTop=15·H, Boundary=PML8|MUR, EndCrit=-40dB,
 MaxTS=1e6, Metal=sheet|thick, Losses=1|0, Excite=all|<n,...>,
 Ftand=auto` (MSUB only; MSUBW uses the Debye material, §8.1). Absent symbol →
 all defaults. Every value can be overridden per run (§4.4).
@@ -623,6 +630,7 @@ circuit and EM describe the same copper.
 | MCROSS | Gupta/Wheeler cross with qucsator's asymmetric widths and Er correction (fit for Er=9.9, scaled by Z0/√εeff ratio); fit range 0.3 ≤ W/H ≤ 3 |
 | MCLIN | as "ideal" plus Kirschning–Jansen (1984) dispersion of even/odd εeff and Z0. Deviation from qucsator: P1 of the even/odd εeff dispersion uses the single-line form `0.27488 + (…)·u` (qucsator has `0.27488 · (…)·u`); with it both modes reduce to the single-line dispersion for S→∞ (tested). Impedance dispersion uses the single-line Z_L(f), εeff(f) of width W. |
 | MCLINn | §9.2 with per-mode Kirschning–Jansen dispersion of εeff and Z0 |
+| MVIA | **EM-characterised (M13):** L = k·L_Goldfarb–Pucel(H, D), k from an openEMS table over W/H 0.5/1/2/4 × D/H 0.125/0.25/0.5 (Pad = 2·D, Er 4.4), bilinear in ln(W/H), ln(D/H) on ln k; W = the width of the line attached to the via (engine context, no type special-casing); outside the table clamped (note). k = 1.10 … 1.95: the current crowding from the strip into the drill adds inductance, the more the wider the line. Pad = W: −3 %, Er 2.2 / 10: about +3 / −4 % (within the table's uncertainty). Data `docs/data/via_em.json`, regenerate with `tools/via_sweep.py` |
 | MCURVE | **EM-characterised equivalent uniform line (M7)**: impedance zc·Z0(W), electrical length kθ·β·R·\|θ\|, losses of the straight line. zc, kθ from an openEMS table (`gem.circuit.curve_table`): W/H 0.5/1.9/3 × R/W 1/1.5/2/3/5 × Er 2.2/4.4/10 (90 cases × 2 meshes, ≈5.5 h), least-squares fit of S11/S21 over 0.5–2.5 GHz, first-order Richardson extrapolation from meshes 1× and 2×. PCHIP interpolation in ln(R/W), ln(W/H), ln(Er); outside the table inputs are clamped (info note) except R/W > 5, where the deviation from 1 is scaled with W/R. Characterised for 90°; other angles get the same factors per unit length (note). Data `docs/data/curve_em_sheet.json`, regenerate with `tools/curve_sweep.py --emit`. |
 | R, L, C | footprint model §6.5: pad MLIN – [component ∥ MGAP π-network of the pads] – pad MLIN |
 | MTAPER | same in both sets: cascade of uniform MLIN sections |
@@ -655,6 +663,22 @@ i.e. first order); for W/H 0.5, R/W 1 they differ by 4 % (kθ 0.575 vs
 0.550) — that corner of the table is uncertain to about ±4 %. Data
 `docs/data/curve_em_conv.json`.
 
+Via model (M13): `tools/via_sweep.py` simulates P1 – MLIN(W, 10H) – MVIA
+(lossless, sheet, ViaCells 4, mesh refine 2; H = 1.6 mm, Er 4.4) and reads
+the via at the pad centre. A shorted line is a hard 1-port measurement: the
+excited port sees a full standing wave, its own line measurement is biased
+(β 0.3–0.4 %, which is 4–5 % in L) and fails where a voltage null reaches the
+probes, and de-embedding with a constant line impedance leaves a ±10 %
+ripple on high-impedance lines. The tool therefore takes the port's raw
+v, i at its measurement plane, forms Γ with Z(f) and de-embeds with β(f) of a
+separately simulated matched line (passive port, same mesh rules). Result:
+L(f) flat within ±2 % over 0.4–2.4 GHz; refine 2 → 3 changes L by ≤ 2 %
+(checked at W/H 2 / D/H 0.125 and W/H 1 / D/H 0.25). W/H 0.5 with D/H 0.5
+(drill as wide as the line, pad twice as wide) cannot be extracted (the pad
+swallows the reference plane); its table entry is the mean of its
+neighbours. Goldfarb–Pucel is low by 10 % (narrow lines) to 95 % (W/H 4,
+D/H 0.5); for a 50 Ω line on 1.6 mm FR4 with a 0.6 mm drill, 498 vs 362 pH.
+
 Tests (no qucsator available): open-end ΔL vs the Hammerstad–Jensen ΔL fit
 (within 8 %), open end ≡ line extension ΔL, gap → two open ends for large S,
 step W1=W2 → thru and mirror symmetry, corner C/L hand calculation, lossless
@@ -672,7 +696,7 @@ from line lengths only:
 | MTEE, MCROSS | ideal node + MLIN arms from each reference plane to the junction centre (lengths from the §6.3 junction rectangle) |
 | MSTEP | ideal thru (step appears through the adjacent line impedances) |
 | MOPEN, MGAP | ideal open (no end-effect, no gap coupling) |
-| MVIA | Goldfarb–Pucel inductance to ground |
+| MVIA | Goldfarb–Pucel inductance to ground (no EM factor) |
 | MCLIN | Kirschning–Jansen static even/odd Z0 and εeff (Hammerstad–Jensen εeff), no dispersion; conductor loss of an isolated line of width W for both modes, dielectric loss per mode |
 | MCLINn | §9.2, static (no dispersion) |
 | TLIN, SnP | ideal line, interpolated Touchstone |
@@ -758,7 +782,7 @@ V4/V5 dimensions are starting points to be tuned in M5).
 | V14 | Hairpin BPF from the filter wizard (Chebyshev 0.1 dB, N=4, 1.9–2.1 GHz, tapped, Ga=Wr), FR4 `MSUBW`, to 4 GHz. M11: two-line sections, square U-turns, Zr=50 Ω; **M12: one 8-line block, curved U-turns, Zr=55 Ω (auto)** | Passband edges (−3 dB rel. to peak) circuit vs EM within 2 % |
 | V15 | Open-stub LPF from the wizard (Chebyshev 0.1 dB, N=5, fc 1.5 GHz, Zh 120 Ω, Zs 30 Ω), FR4 `MSUBW`, to 4.5 GHz | −3 dB cutoff circuit vs EM within 2 % |
 | V16 | Edge-coupled BPF from the wizard (Chebyshev 0.1 dB, N=3, 1.9–2.1 GHz), FR4 `MSUBW`, to 4 GHz | Centre within 2 %, −3 dB bandwidth within 10 % |
-| V17 | Interdigital BPF from the wizard (M12; Chebyshev 0.1 dB, N=5, 1.9–2.1 GHz, tapped, Zr=50 Ω, vias D=0.6 mm / pad 3.04 mm), FR4 `MSUBW`, to 4 GHz | Passband edges circuit vs EM within 2 % |
+| V17 | Interdigital BPF from the wizard (M12, redesigned M13 with the via model; Chebyshev 0.1 dB, N=5, 1.9–2.1 GHz, tapped, Zr=50 Ω, vias D=0.6 mm / pad 3.04 mm), FR4 `MSUBW`, to 4 GHz | Passband edges circuit vs EM within 2 % |
 
 Circuit models are additionally unit-tested against published values /
 qucsator where available.
@@ -831,6 +855,18 @@ FR4 `MSUBW`, vs EM at default settings; edges 3 dB below the peak |S21|):
 | V14 (M12 design) | edges / centre / BW / peak \|S21\| | 1.885, 2.103 / 1.994 GHz / 217 MHz / −4.03 dB | 1.898, 2.112 / 2.005 GHz / 214 MHz / −4.36 dB | **pass**: edges −0.7 / −0.4 %, centre −0.5 %, BW +1.5 %; the transmission zero near 2.4 GHz and the spurious band at 3.3–3.8 GHz agree as well. EM passband 1.898–2.112 GHz for a 1.9–2.1 GHz design. 20 min, 2 excitations |
 | V17 | edges / centre / BW / peak \|S21\| | 1.888, 2.075 / 1.982 GHz / 188 MHz / −5.36 dB | 1.832, 2.014 / 1.923 GHz / 182 MHz / −5.83 dB | **not met**: every resonator ≈ 3.1 % lower in EM (edges and BW scale together). The vias: V6 with V17's via (D 0.6, pad 3.02 mm) has its 2 GHz notch +1.2 % high in the circuit as with its own via (M8), i.e. ≈ 1.3° of extra phase at 2 GHz beyond the line bias — ≈ 2 % on a λ/4 resonator. Pads 1.2 mm: +2.7 % (pads beside the open ends: 0.4 %). See §13 Q12 |
 
+**Results M13 (2026-11-29): EM-characterised via model** (circuit hammerstad
+with the via table; EM with the via mesh rule, ViaCells 4):
+
+| ID | Quantity | hammerstad (M12 → M13) | EM | Verdict |
+|---|---|---|---|---|
+| V6 | notches 2 / 4 GHz | 2.058 / 4.083 → **2.040 / 4.050 GHz** | 2.034 / 4.040 GHz | pass: +1.2 / +1.1 % → **+0.3 / +0.3 %** |
+| V17 (M12 design) | centre / edges | +3.1 % → **+1.2 %** (1.946 GHz; edges +1.6 / +0.9 %) | 1.922 GHz (new mesh; old mesh 1.923) | the EM result barely moved: the error was the circuit's via |
+| V17 (M13 design, regenerated) | edges / centre / BW / peak \|S21\| | 1.888, 2.076 / 1.982 GHz / 188 MHz / −5.37 dB | 1.857, 2.059 / 1.958 GHz / 202 MHz / −5.68 dB | **pass**: edges +1.7 / +0.8 %, centre +1.2 %, BW −6.9 %; EM passband 1.857–2.059 GHz for a 1.9–2.1 GHz design (lossy, −3 dB below the peak). 21 min |
+
+The remaining +1.2 % on V17 is about the EM line-phase bias (≈0.5 %, V1/V10)
+plus the via pads (V17 pads = line width, the table is for Pad = 2·D).
+
 The M11 hairpin is kept as reference data (`docs/data/v14_m11_hairpin_em.s2p`,
 schematic in commit d7ed6ef): as one 8-line block it gives 132 vs 125 MHz
 (§9.2, test `test_old_v14_hairpin_bandwidth_against_em`).
@@ -854,6 +890,7 @@ EM run times (4–4.5 GHz, 2 excitations): V14 20 min (0.33 Mcells), V15 41 min
 | M7 | Lumped R/L/C in layout and EM (pads + openEMS lumped element), mixed lumped/microstrip example (Wilkinson); EM port reference fix; EM-characterised MCURVE correction | Circuit vs EM for the mixed examples; MCURVE S11 within 2 dB of converged EM — **done**: V12 isolation +2.3 %, S21 within 0.12 dB; V11 S11 within 1.4 dB in the fit band (2.1 dB at 3 GHz); gap table redone after the port fix |
 | M8 | Wideband dielectric (`MSUBW`, causal Debye fit, circuit + openEMS Debye material); run-option overrides and plot options (CLI + API for the GUI); simple examples and V13 to 6 GHz | Circuit vs EM to 6 GHz on wideband FR4; EM loss tracks the circuit over the band (was flat with the single-frequency conductivity) — **done** except V13: resonances/notches within 1.2 % to 6 GHz, line loss within 0.02 dB to 3 GHz (+16 % at 6 GHz, explained); V13 cutoff +3.6 % with the MSTEP fits clamped at their range ends (−9.4 % unclamped; §13 Q8) |
 | M9 | KiCad footprint export of the generated layout | Generated footprint imports into pcbnew; copper matches the simulated layout — **done**: footprint + symbol + parts list; all examples load in pcbnew, 0 DRC violations with distinct nets per pad, copper area equal to the layout |
+| M13 | EM-characterised via model (table over W/H × D/H), via mesh refinement in EM (ViaCells + pad rule), engine passes attached line widths to element models; wizard stub/interdigital designs use the same via model | Via table converged (refine 2 → 3 ≤ 2 %); V6 notch circuit vs EM within 0.5 % (was 1.2 %); V17 interdigital within 1.5 % (was 3.1 %) |
 | M12 | Multi-conductor coupled lines (MCLINn); hairpin rebuilt on one coupled block with curved U-turns; interdigital filter; coupled-resonator design (in-place extraction + final tuning, D20 amended) | MTL validated against HJ/KJ/MCLIN and the M11 hairpin's EM bandwidth; GEM model of hairpin / interdigital on the prototype (edges 0.5 %, in-band S11 < −11 dB); EM reference cases V14 (new) and V17 |
 | M11 | Filter wizard: prototypes, distributed implementations with closed-form corrections, lumped / ideal / GEM-model response, schematic and layout preview, export to a GEM schematic; GUI window and `gem filter` | Generated schematics load and simulate unchanged; GEM circuit model within a few % of the ideal design; EM reference cases V14–V16 — implemented; EM: V16 pass, V15 +5.8 % (MTEE ratio 18, §13 Q10), V14 bandwidth 35 % narrow in EM (§13 Q9) |
 | M10 | tkinter GUI: schematic path, simulation options (model set, EM settings, overrides), plotting options, run/progress, results view | All CLI functions reachable; uses `gem.options` — **first version done** (§4.5): child-process runner with log, progress and Stop; plots with 4 markers + delta; layout/mesh/schematic tabs; message boxes |
@@ -926,7 +963,10 @@ Open (defaults in place, revisit when relevant):
    third of the way from Gupta). **Decided 2026-11-29 (user):** hairpins use
    curved U-turns now (D22); an EM-characterised bend table (square and
    mitred, over W/H and Er, like MCURVE) is planned with the MSTEP table.
-12. **Shorted ends of λ/4 resonators (M12, open):** V17 (interdigital) is
+12. ~~**Shorted ends of λ/4 resonators (M12)**~~ — resolved in M13 (user
+   2026-11-29): EM-characterised via model (§9.1, D23); V6 +1.2 → +0.3 %,
+   V17 +3.1 → +1.2 % (§11). Original analysis:
+   **Shorted ends of λ/4 resonators (M12):** V17 (interdigital) is
    3.1 % high in the circuit model vs EM. A shorted stub with the same via
    (V6 variant) is +1.2 % at its λ/2 notch, which would give ≈ 2 % on a λ/4
    resonator (the via sits at the current maximum), plus the known EM line
@@ -1067,7 +1107,8 @@ the MTEE model at width ratio 18; +0.6 % at ratio 8.3, so the wizard warns
 for any tee with a width ratio above 8.5 (`TEE_RATIO_EM`). Hairpin (V14, M12
 design): within 0.7 % in edges, 1.5 % in bandwidth (the M11 design with
 two-line sections was 55 % wide). Interdigital (V17): 3.1 % high in the
-circuit model, from the via / shorted-end modelling (§13 Q12). Not yet
+circuit model with the Goldfarb–Pucel via (M12); with the EM-characterised
+via model (M13) +1.7 / +0.8 % in edges, EM passband 1.857–2.059 GHz. Not yet
 checked in EM: stepped impedance (V13 is a hand design with the same
 MSTEP issue, §13 Q8), radial-stub LPF, stub HP/BP, bandstop and end-coupled.
 

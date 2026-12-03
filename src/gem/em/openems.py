@@ -246,9 +246,24 @@ def plan(design: Design, layout: Layout, fast: bool = False,
                 fixed["x"] += [bx0, bx1]
     if diags:
         return None, diags
+    via_cell = math.inf
     for v in layout.vias:
+        # uniform cells across the drill (ViaCells), continued symmetrically outwards with cells of
+        # twice that size over the pad, at most 3 of them: the current crowds into the via there, and
+        # a pad smaller than the strip cells is otherwise unresolved (thin vias: L 35 % low). Stopping
+        # short keeps the strip edges' thirds-rule lines intact.
+        nv = max(2, int(round(em.via_cells * refine)))
+        r, rp = v.drill / 2 * MM, v.pad / 2 * MM
+        cell = 2 * r / nv
+        via_cell = min(via_cell, cell)
+        k_out = min(3, int(math.ceil((rp - r) / (2 * cell) - 1e-9))) if rp > r else 0
+        offs = list(np.linspace(-r, r, nv + 1)) + [sg * (r + 2 * cell * k) for k in range(1, k_out + 1)
+                                                    for sg in (-1, 1)]
         for ax, c in (("x", v.x * MM), ("y", v.y * MM)):
-            fixed[ax] += [c, c - v.drill / 2 * MM, c + v.drill / 2 * MM]
+            near_edge = [e.c for e in edges if e.axis == ax]
+            fixed[ax] += [c + o for o in offs                   # outward lines stay off strip edges
+                          if abs(o) <= r + 1e-9 or all(abs(c + o - ec) > 0.75 * d for ec in near_edge)]
+    merge_tol = min(d_min, via_cell) / 4     # lateral only; z grading follows the strip edges
     for p in ports:
         a = p.axis
         b = p.boundary
@@ -258,7 +273,7 @@ def plan(design: Design, layout: Layout, fast: bool = False,
     grid = ContinuousStructure().GetGrid()
     grid.SetDeltaUnit(1e-3)
     for a in "xy":
-        merged = _merge([v for v in fixed[a] if lo[a] - 1e-9 <= v <= hi[a] + 1e-9], d_min / 4)
+        merged = _merge([v for v in fixed[a] if lo[a] - 1e-9 <= v <= hi[a] + 1e-9], merge_tol)
         for v in sorted(set(soft[a])):   # only where they do not create cells below d/2
             if lo[a] < v < hi[a] and np.min(np.abs(merged - v)) >= d / 2:
                 merged = np.sort(np.append(merged, v))
@@ -455,9 +470,11 @@ def _waves(port, ext_m: float, z0):
 
 
 def simulate(design: Design, layout: Layout, pl: EMPlan, out_dir: Path, progress=print,
-             port_lines: dict | None = None) -> tuple[rf.Network | None, list[Diagnostic]]:
+             port_lines: dict | None = None, port_raw: dict | None = None) -> tuple[rf.Network | None, list[Diagnostic]]:
     """Run openEMS once per excited port. If `port_lines` is a dict, it receives
-    {port number: (Z_line, gamma)} measured on the numerical port sections."""
+    {port number: (Z_line, gamma)} measured on the numerical port sections; `port_raw` receives
+    {excited port: (v, i, distance [m] from the measurement plane to the reference plane)}
+    (characterisation tools de-embed with an independently measured line)."""
     diags: list[Diagnostic] = []
     n = len(pl.ports)
     excite = list(range(1, n + 1))
@@ -494,6 +511,8 @@ def simulate(design: Design, layout: Layout, pl: EMPlan, out_dir: Path, progress
         for p, op in zip(pl.ports, ports):
             op.CalcPort(str(sim_dir), f)
             vi[j][p.number] = _vi_ref(op, p.ext * 1e-3)
+            if port_raw is not None and p.number == j:
+                port_raw[j] = (np.array(op.uf_tot), np.array(op.if_tot), p.ext * 1e-3 - op.measplane_shift * 1e-3)
             zmeas[p.number].append((p.number != j, np.array(op.Z_ref), 1j * np.array(op.beta)))
         if j == excite[0]:
             k = int(np.argmin(abs(f - (f[0] + f[-1]) / 2)))

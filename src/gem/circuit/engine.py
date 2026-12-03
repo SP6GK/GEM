@@ -22,6 +22,10 @@ class CircuitContext:
     base_dir: Path                  # for relative file paths (Touchstone blocks)
     model: str = "hammerstad"       # model set (spec §9.1)
     notes: list[str] = field(default_factory=list)   # model-validity remarks -> info diagnostics
+    # strip width of the other elements attached at each pin (None: none or ambiguous); lets a
+    # model depend on what it is connected to (e.g. a via at the end of a line) without the
+    # engine knowing element types
+    attached_widths: dict[str, float | None] = field(default_factory=dict)
 
     @property
     def hammerstad(self) -> bool:
@@ -57,10 +61,27 @@ def simulate(design: Design, base_dir: Path | None = None,
     # the line models use Er(f), TanD(f) (circuit.models.mline_media)
     f_c = (design.sweep.start + design.sweep.stop) / 2
     subs = {k: s.at(f_c) for k, s in design.substrates.items()}
+    by_ref = {e.ref: e for e in design.elements}
+
+    def attached(e, pin):
+        net = e.pins.get(pin)
+        if net is None or net not in design.nets:
+            return None
+        ws = set()
+        for r, p in design.nets[net].nodes:
+            if r == e.ref or r not in by_ref:
+                continue
+            o = by_ref[r]
+            w = REGISTRY[o.type].pin_width(o.params, p)
+            if w is not None:
+                ws.add(round(w, 12))
+        return ws.pop() if len(ws) == 1 else None
+
     for e in design.elements:
         cls = REGISTRY[e.type]
         subst = subs.get(e.subst) if e.subst else None
-        ctx = CircuitContext(e.ref, base_dir, model)
+        ctx = CircuitContext(e.ref, base_dir, model,
+                             attached_widths={pin: attached(e, pin) for pin in cls.pins})
         try:
             ntw = cls.circuit(e.params, subst, freq, ctx)
         except (ParamError, NotImplementedError) as ex:

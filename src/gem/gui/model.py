@@ -20,6 +20,7 @@ from ..units import Kind, UnitError, fmt, to_si
 EM_FIELDS: list[tuple[str, str, str, tuple[str, ...]]] = [
     ("MeshRes", "Mesh resolution [cells/λ]", "entry", ()),
     ("GapCells", "Cells across narrow gaps", "entry", ()),
+    ("ViaCells", "Cells across a via drill", "entry", ()),
     ("EndCrit", "End criterion [dB]", "entry", ()),
     ("MaxTS", "Max. timesteps", "entry", ()),
     ("Margin", "Lateral margin (blank: 10·H)", "entry", ()),

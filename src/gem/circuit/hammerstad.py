@@ -536,3 +536,31 @@ def curve(freq: rf.Frequency, w: float, radius: float, angle_deg: float, s: Subs
     net = cm._media(freq, zc * m.z0_characteristic, m.gamma).line(kt * radius * math.radians(abs(angle_deg)), "m")
     net.name = name
     return net, notes
+
+
+# ---- via at a line end (M13) -----------------------------------------------------------
+
+def via_factors(w: float | None, d: float, h: float) -> tuple[float, list[str]]:
+    """EM-characterised ratio L_via / L_Goldfarb-Pucel for a via (drill d, pad 2d) at the end of a
+    line of width w on height h (gem.circuit.via_table: openEMS, interpolated bilinearly in
+    ln(W/H), ln(D/H) on ln k). Inputs outside the table are clamped (note). w=None: the table
+    value at W = pad width."""
+    from . import via_table as vt
+    notes = []
+    u = (w if w else 2 * d) / h
+    dh = d / h
+
+    def clamp(v, axis, what):
+        lo, hi = axis[0], axis[-1]
+        if v < lo or v > hi:
+            notes.append(f"via model: {what}={v:.3g} outside the EM table {lo:g}..{hi:g}, clamped")
+        return min(max(v, lo), hi)
+    lu, ld = math.log(clamp(u, vt.U, "W/H")), math.log(clamp(dh, vt.DH, "D/H"))
+    xs, ys = [math.log(v) for v in vt.U], [math.log(v) for v in vt.DH]
+    i = min(max(np.searchsorted(xs, lu) - 1, 0), len(xs) - 2)
+    j = min(max(np.searchsorted(ys, ld) - 1, 0), len(ys) - 2)
+    tx, ty = (lu - xs[i]) / (xs[i + 1] - xs[i]), (ld - ys[j]) / (ys[j + 1] - ys[j])
+    t = vt.LN_K
+    lk = ((1 - tx) * (1 - ty) * t[i][j] + tx * (1 - ty) * t[i + 1][j]
+          + (1 - tx) * ty * t[i][j + 1] + tx * ty * t[i + 1][j + 1])
+    return math.exp(lk), notes

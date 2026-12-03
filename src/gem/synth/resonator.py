@@ -56,9 +56,10 @@ class Ckt:
         for k, nd in enumerate(nodes):
             self.nodes.setdefault(nd, []).append((ntw, k))
 
-    def el(self, etype: str, nodes, **params) -> None:
+    def el(self, etype: str, nodes, attached: dict | None = None, **params) -> None:
+        """attached: pin -> width of the line connected there (models that depend on it, e.g. MVIA)."""
         cls = REGISTRY[etype]
-        ctx = CircuitContext(f"e{self.n}", Path("."))
+        ctx = CircuitContext(f"e{self.n}", Path("."), attached_widths=attached or {})
         self._add(cls.circuit(cls._check(dict(params)), self.sub, self.freq, ctx), nodes)
 
     def block(self, widths, gaps, length: float, nodes) -> None:

@@ -166,10 +166,24 @@ def to_ckt(arr: Array, sub, f, probe: tuple[int, str] | None = None, z0: float =
     for i, net in enumerate(nets):
         for n_ in net:
             node[n_] = f"n{i}"
+    parts = {p.ref: p for p in walk(arr)}
+    members: dict[str, list] = {}
+    for (ref, pin), nd in node.items():
+        members.setdefault(nd, []).append((ref, pin))
+
+    def width_at(ref, pin):
+        nd = node.get((ref, pin))
+        ws = {round(REGISTRY[parts[r].etype].pin_width(REGISTRY[parts[r].etype]._check(dict(parts[r].params)), q), 12)
+              for r, q in members.get(nd, []) if r != ref and r in parts
+              and REGISTRY[parts[r].etype].pin_width(REGISTRY[parts[r].etype]._check(dict(parts[r].params)), q)}
+        return ws.pop() if len(ws) == 1 else None
     c = rs.Ckt(sub, f)
     for p in walk(arr):
         pins = REGISTRY[p.etype].pins
-        c.el(p.etype, [node.get((p.ref, pin), f"x_{p.ref}_{pin}") for pin in pins], **p.params)
+        # only the via model uses attached widths today; computing them for every part would cost
+        # time in the many extraction circuits
+        att = {pin: width_at(p.ref, pin) for pin in pins} if p.etype == "MVIA" else None
+        c.el(p.etype, [node.get((p.ref, pin), f"x_{p.ref}_{pin}") for pin in pins], attached=att, **p.params)
     if probe is not None:
         c.port(node[arr.outer(*probe)], z0)
     else:

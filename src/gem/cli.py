@@ -39,7 +39,8 @@ def overrides_from_args(args) -> list[str]:
     if sp:
         out.append("SP: " + ", ".join(sp))
     em = [f"{k}={v}" for k, v in (("Metal", getattr(args, "metal", None)), ("MeshRes", getattr(args, "mesh_res", None)),
-                                  ("GapCells", getattr(args, "gap_cells", None)), ("Losses", getattr(args, "losses", None)),
+                                  ("GapCells", getattr(args, "gap_cells", None)), ("ViaCells", getattr(args, "via_cells", None)),
+                                  ("Losses", getattr(args, "losses", None)),
                                   ("Excite", getattr(args, "excite", None)), ("EndCrit", getattr(args, "end_crit", None)),
                                   ("Ftand", getattr(args, "ftand", None))) if v is not None]
     if em:
@@ -422,6 +423,7 @@ def main(argv: list[str] | None = None) -> int:
     og.add_argument("--metal", choices=("sheet", "thick"), help="EM copper model (EMSETUP Metal; default sheet)")
     og.add_argument("--mesh-res", help="EM cells per wavelength (EMSETUP MeshRes)")
     og.add_argument("--gap-cells", help="EM cells across narrow gaps (EMSETUP GapCells)")
+    og.add_argument("--via-cells", help="EM cells across a via drill (EMSETUP ViaCells)")
     og.add_argument("--losses", choices=("0", "1"), help="EM losses (EMSETUP Losses)")
     og.add_argument("--excite", help="EM excited ports, 'all' or '1,2' (EMSETUP Excite)")
     og.add_argument("--end-crit", help="EM energy end criterion in dB (EMSETUP EndCrit)")

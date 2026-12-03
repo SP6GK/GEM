@@ -429,4 +429,9 @@ class MVIA(_Physical):
     @classmethod
     def circuit(cls, p, subst, freq, ctx):
         lv = cm.via_inductance(subst.h, p["D"])
+        if ctx.hammerstad:          # EM-characterised: current crowding from the line into the via (M13)
+            k, notes = hm.via_factors(ctx.attached_widths.get("1"), p["D"], subst.h)
+            lv *= k
+            for n in notes:
+                ctx.note(n)
         return cm.one_port(freq, 2j * math.pi * freq.f * lv, ctx.name)

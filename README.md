@@ -3,9 +3,10 @@
 Draw a microstrip circuit in KiCad, then simulate it as a circuit and with
 openEMS (FDTD EM). Default band DC–3 GHz. Licence: GPLv3.
 
-Status: **M12** — schematic import, checking, layout generation, circuit
+Status: **M13** — schematic import, checking, layout generation, circuit
 simulation with closed-form and EM-characterised discontinuity models
-("hammerstad" set, checked against openEMS), multi-conductor coupled lines,
+("hammerstad" set incl. gaps, curves and vias, checked against openEMS),
+multi-conductor coupled lines,
 chip R/L/C on SMD pads, and openEMS EM simulation, wideband (causal)
 FR4-type dielectric model in both, KiCad footprint export, GUI, and a filter
 wizard (see `docs/design-spec.md` §12).
@@ -123,7 +124,7 @@ gem sim --traces S21,S11 --plots db,gd --funit GHz --plot-fmax 4GHz ...
 ```
 `--set 'TARGET: Key=value, ...'` takes SP, EM, SUB (the only substrate), a
 substrate or an element reference. Shortcuts: `--fstart --fstop --points
---step --model --metal --mesh-res --gap-cells --losses --excite --end-crit
+--step --model --metal --mesh-res --gap-cells --via-cells --losses --excite --end-crit
 --ftand --out`. `gem list [TYPE]` prints every element's parameters.
 
 ## Examples

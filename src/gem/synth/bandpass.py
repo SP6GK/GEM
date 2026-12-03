@@ -178,7 +178,7 @@ def stub_filter(b: Builder, spec, g, sub, opt, f0: float, fbw: float, kind: str)
         left, right = widths[i - 1], widths[i]
         bst = ms.beta(ws[i], sub, f0)
         if kind == "short":
-            dl_via = math.atan(w_om * ms.via_inductance(sub, d_via) / zs[i]) / bst
+            dl_via = math.atan(w_om * ms.via_inductance(sub, d_via, ws[i]) / zs[i]) / bst
             l0 = HALF_PI / bst - arms[i][2] - dl_via
             length = ms.solve_stub(ms.shorted_stub_y(ws[i], d_via, sub, f0), left, right, ws[i], sub, f0, 0.0,
                                    l0, f"stub {i}: ") if l0 > 0 else l0

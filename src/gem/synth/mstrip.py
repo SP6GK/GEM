@@ -240,10 +240,10 @@ def open_stub_y(w: float, sub: Substrate, f: float):
 
 
 def shorted_stub_y(w: float, via_d: float, sub: Substrate, f: float):
-    """L -> admittance of an MLIN of length L ended by an MVIA (Goldfarb-Pucel L), lossless."""
+    """L -> admittance of an MLIN of length L ended by an MVIA (GEM's via model), lossless."""
     z, _ = line(w, sub, f)
     bt = beta(w, sub, f)
-    ze = 2j * math.pi * f * via_inductance(sub, via_d)
+    ze = 2j * math.pi * f * via_inductance(sub, via_d, w)
     return lambda L: 1 / (z * (ze + 1j * z * math.tan(bt * L)) / (z + 1j * ze * math.tan(bt * L)))
 
 
@@ -270,8 +270,11 @@ def uturn_half(w: float, ga: float, sub: Substrate, f: float) -> float:
     return math.atan(zin.imag / z)
 
 
-def via_inductance(sub: Substrate, d: float) -> float:
-    return cm.via_inductance(sub.h, d)
+def via_inductance(sub: Substrate, d: float, w: float | None = None) -> float:
+    """Inductance of a via (drill d) at the end of a line of width w, as GEM's circuit model has it
+    (Goldfarb-Pucel x the EM factor of the hammerstad set)."""
+    from ..circuit import hammerstad as hm
+    return cm.via_inductance(sub.h, d) * hm.via_factors(w, d, sub.h)[0]
 
 
 @_quiet

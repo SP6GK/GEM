@@ -32,13 +32,13 @@ def sweep_to_params(sw: Sweep) -> dict[str, Any]:
     return {"Start": sw.start, "Stop": sw.stop, "Points": sw.points, "Model": sw.model}
 
 
-_EM_FIELDS = (("MeshRes", "mesh_res"), ("GapCells", "gap_cells"), ("Margin", "margin"), ("AirTop", "air_top"),
+_EM_FIELDS = (("MeshRes", "mesh_res"), ("GapCells", "gap_cells"), ("ViaCells", "via_cells"), ("Margin", "margin"), ("AirTop", "air_top"),
               ("Boundary", "boundary"), ("EndCrit", "end_crit_db"), ("MaxTS", "max_timesteps"),
               ("Metal", "metal_model"), ("Losses", "losses"), ("Excite", "excite"), ("Ftand", "f_tand"))
 
 
 def em_setup_from_params(p: dict[str, Any]) -> EMSetup:
-    return EMSetup(mesh_res=p["MeshRes"], gap_cells=p["GapCells"], margin=p.get("Margin"),
+    return EMSetup(mesh_res=p["MeshRes"], gap_cells=p["GapCells"], via_cells=p["ViaCells"], margin=p.get("Margin"),
                    air_top=p.get("AirTop"), boundary=p["Boundary"].upper(), end_crit_db=p["EndCrit"],
                    max_timesteps=int(p["MaxTS"]), metal_model=p["Metal"].lower(), losses=bool(p["Losses"]),
                    excite=str(p["Excite"]), f_tand=p.get("Ftand"))

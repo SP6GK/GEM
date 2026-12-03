@@ -72,6 +72,13 @@ tell the user.
 - A passive MSL port is matched to its *line* impedance (PML), not to the PORT Z: build S
   with line-referenced waves and renormalise (fixed in M7). Validate any port change on a
   non-50 Ω line between 50 Ω ports: |S11|²+|S21|² must be 1.
+- Via EM characterisation (M13, ~25 min at refine 2): `.venv/bin/python tools/via_sweep.py docs/data/via_em.json
+  --via-cells 4 --refine 2`, then `--emit docs/data/via_em.json src/gem/circuit/via_table.py`. A via ending a
+  line is a 1-port with |S11|~1: never de-embed with the excited port's own line measurement (biased, glitches
+  at standing-wave nulls) - the tool uses raw v/i + a separately simulated matched line (`--reextract`
+  recomputes from saved raw data). EM vias need the pad rule (`ViaCells`, spec §8.3): thin vias were 35 % low.
+- MVIA's circuit model needs the attached line width: `CircuitContext.attached_widths` (engine, generic);
+  wizard extraction circuits pass it in `arrays.to_ckt`; synthesis uses `mstrip.via_inductance(sub, d, w)`.
 - Regenerate symbol library: `.venv/bin/python tools/kicad_symbols.py`
 - Regenerate examples: `.venv/bin/python tools/gen_examples.py` (overwrites in place)
 - KiCad symbol placement: rotation is applied first, then mirror (sheet axes);
