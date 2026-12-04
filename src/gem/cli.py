@@ -350,24 +350,50 @@ def cmd_filter(args) -> int:
         opts: dict[str, str] = {}
         for o in args.opt or []:
             opts.update(parse_value_string(o))
-        resp = F.canonical_response(args.type)
-        impl_key = args.impl or F.implementations(resp)[0].key
-        impl = F.get(resp, impl_key)
+        mask = None
+        if args.mask or args.mask_file:
+            from .synth import mask as M
+            text = args.mask or Path(args.mask_file).read_text()
+            mask = M.parse_mask(text.replace(";", "\n") if args.mask else text,
+                                float(args.margin) if args.margin is not None else M.DEFAULT_MARGIN)
+            plan = M.analyse(mask)
+            resp = plan.response
+        else:
+            resp = F.canonical_response(args.type)
+        impl_key = args.impl or (None if mask else F.implementations(resp)[0].key)
+        impl = F.get(resp, impl_key) if impl_key else None
         bw = args.bw
         f0 = _freq_arg(args.f0, "f0")
         if bw is not None and bw.strip().endswith("%"):
             bw_v = float(bw.strip()[:-1]) / 100 * (f0 or 0)
         else:
             bw_v = _freq_arg(bw, "bw")
-        spec = F.FilterSpec(response=resp, impl=impl_key, approx=args.approx, order=args.order,
+        spec = F.FilterSpec(response=resp, impl=impl_key or "", approx=args.approx or "chebyshev", order=args.order,
                             ripple_db=args.ripple, fc=_freq_arg(args.fc, "fc") or 1e9, f0=f0 or 2e9,
                             bw=bw_v or 0.2e9, z0=args.z0,
                             feed=to_si(args.feed, Kind.LENGTH) if args.feed else 5e-3,
                             w_min=to_si(args.wmin, Kind.LENGTH) if args.wmin else 0.1e-3,
                             s_min=to_si(args.smin, Kind.LENGTH) if args.smin else 0.1e-3,
-                            options=F.parse_options(impl, opts))
-        d = F.synthesize(spec, sub)
-    except (F.FilterError, ValueError) as e:
+                            options={k: v for k, v in F.parse_options(impl, opts).items() if k in opts}
+                            if impl else {})
+        if mask is not None:
+            res = M.search(mask, sub, spec, impl=impl_key, approx=args.approx,
+                           progress=lambda t: print(f"  {t}", file=sys.stderr) if t else None)
+            print(M.candidate_table(res))
+            usable = [c for c in res.candidates if c.design is not None and c.design.ok]
+            if not usable:
+                print("gem filter: no filter could be designed for the mask", file=sys.stderr)
+                return 1
+            k = (args.pick or 1) - 1
+            if not 0 <= k < len(usable):
+                print(f"gem filter: --pick must be 1..{len(usable)}", file=sys.stderr)
+                return 2
+            chosen = usable[k]
+            print(f"\nchosen: {chosen.label()}\n")
+            d = chosen.design
+        else:
+            d = F.synthesize(spec, sub)
+    except (F.FilterError, ValueError, OSError) as e:
         print(f"gem filter: {e}", file=sys.stderr)
         return 2
     print(d.title)
@@ -379,6 +405,8 @@ def cmd_filter(args) -> int:
     print()
     print(R.table_text(d))
     stop = _freq_arg(args.stop, "stop")
+    if mask is not None and stop is None:
+        stop = max(d.plot_stop, mask.f_max * 1.05)
     start, stop, step = F.sweep_for(d, None, stop, None)
     f = np.arange(start, stop + step / 2, step)
     print()
@@ -390,9 +418,11 @@ def cmd_filter(args) -> int:
     if args.no_write:
         return 0
     short = {"lowpass": "lpf", "highpass": "hpf", "bandpass": "bpf", "bandstop": "bsf"}[resp]
-    name = args.name or f"{short}_{impl_key}_{d.spec.approx}{d.spec.order}"
+    name = args.name or f"{short}_{d.spec.impl}_{d.spec.approx}{d.spec.order}"
     folder = Path(args.out or ".") / name
-    path = d.write(folder, name, start, stop, step)
+    note = (f"Limit mask (margin {mask.margin:g} dB): " + "; ".join(lim.text() for lim in mask.limits)) \
+        if mask is not None else ""
+    path = d.write(folder, name, start, stop, step, note=note)
     print(f"wrote {path}")
     if args.plot:
         from matplotlib.figure import Figure
@@ -400,7 +430,7 @@ def cmd_filter(args) -> int:
         curves = {"lumped": (f, *d.lumped(f)), "ideal": (f, *d.ideal_response(f))}
         if gf is not None:
             curves["GEM"] = (gf, g11, g21)
-        R.draw(fig, d, curves)
+        R.draw(fig, d, curves, mask=mask)
         fig.savefig(folder / "wizard_response.png", dpi=120)
         print(f"wrote {folder / 'wizard_response.png'}")
     return 0
@@ -476,7 +506,8 @@ def main(argv: list[str] | None = None) -> int:
     fl.add_argument("--gui", action="store_true", help="open the wizard window (same as Tools > Filter wizard)")
     fl.add_argument("--type", default="lowpass", help="lowpass|highpass|bandpass|bandstop (lp/hp/bp/bs)")
     fl.add_argument("--impl", help="implementation (see --list; default: the first of the type)")
-    fl.add_argument("--approx", default="chebyshev", help="butterworth|chebyshev|bessel|gaussian|linphase05|linphase005")
+    fl.add_argument("--approx", help="butterworth|chebyshev|bessel|gaussian|linphase05|linphase005 "
+                                     "(default chebyshev; with --mask: Chebyshev and Butterworth are tried)")
     fl.add_argument("-n", "--order", type=int, default=5)
     fl.add_argument("--ripple", type=float, default=0.1, help="Chebyshev ripple [dB]")
     fl.add_argument("--fc", help="lowpass/highpass passband edge, e.g. 1.5GHz")
@@ -495,6 +526,12 @@ def main(argv: list[str] | None = None) -> int:
     fl.add_argument("-o", "--out", help="parent directory (schematic goes to <out>/<name>/)")
     fl.add_argument("--no-write", action="store_true", help="only print the design")
     fl.add_argument("--plot", action="store_true", help="also write wizard_response.png")
+    mg = fl.add_argument_group("limit mask mode (spec §14.8): type, edges, ripple and order come from the mask")
+    mg.add_argument("--mask", metavar="'S21>=-1dB 1.9GHz..2.1GHz; S21<=-30dB 0..1.6GHz; ...'",
+                    help="limits, ';'-separated; with --impl only the order (and approximation) are searched")
+    mg.add_argument("--mask-file", metavar="FILE", help="limits, one per line ('#' comments)")
+    mg.add_argument("--margin", help="dB every limit must be cleared by (default 1)")
+    mg.add_argument("--pick", type=int, help="use candidate K of the ranked list (default 1)")
     fl.set_defaults(func=cmd_filter)
     ls = sub.add_parser("list", help="element types and their parameters")
     ls.add_argument("types", nargs="*", help="only these types (e.g. MSUBW SP)")

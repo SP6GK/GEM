@@ -46,6 +46,10 @@ tell the user.
   interdigital) in `gem.synth.arrays` (Array representation in `synth/chain.py`, extraction helpers in
   `synth/resonator.py`; Dishal in-place steps + final least-squares tuning on the circuit model — user decision,
   D20 amended). Hairpin U-turns are MCURVE (square MBEND model has no length, §13 Q11).
+- Filter wizard limit-mask mode (M14, spec §14.8): `gem.synth.mask` (parse_mask, analyse, centre, search,
+  candidate_table); quick synthesis `F.synthesize(..., quick=True)` skips physical stub solves (Builder.solve_stub);
+  resonator arrays give `ideal_only`; `Implementation.mask_options` for mask-derived options. Search uses the ideal
+  model, verification the GEM lossy model (user decisions D24). A full automatic bandpass search takes ~45 s.
 - `report.lossless()` keeps Er(f) of an MSUBW only for direct circuit calls; through a netlist the
   MSUBW is rebuilt from its text (TanD=0 -> no dispersion). Check wizard designs on an MSUB with Er(f0).
 - Filter wizard (M11, spec §14): `gem.synth` (prototype, mstrip, chain, filter, lowpass/highpass/bandpass/bandstop,

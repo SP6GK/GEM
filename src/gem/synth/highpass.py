@@ -16,6 +16,10 @@ class ShortedStubs(Implementation):
     options = (Option("F0", Kind.FREQ, None, "frequency where the stubs are λ/4 (default 2·fc)"),) + STUB_OPTIONS
     min_order = 3
 
+    def mask_options(self, pass_lo, pass_hi):
+        # upper passband edge 2*F0 - fc 15 % above the mask's highest passband frequency
+        return {"F0": (pass_lo + 1.15 * pass_hi) / 2}
+
     def plot_stop(self, spec):
         return 2.2 * (spec.options.get("F0") or 2 * spec.fc)
 

@@ -36,7 +36,7 @@ class OpenStubs(Implementation):
             # match the stub + MTEE susceptance at the band edge f1 (finite there; a pole at f0)
             f1 = spec.f1
             b1 = math.tan(HALF_PI * f1 / f0) / zs[k]
-            length = ms.solve_stub(ms.open_stub_y(ws[k], sub, f1), b.w0, b.w0, ws[k], sub, f1, b1, l0,
+            length = b.solve_stub(ms.open_stub_y(ws[k], sub, f1), b.w0, b.w0, ws[k], sub, f1, b1, l0,
                                    f"stub {k + 1}: ", 0.7 * l0, 1.3 * l0) if l0 > 0 else l0
             stub = [Part("MLIN", {"W": ws[k], "L": b.phys_length(length, f"stub {k + 1}")}),
                     Part("MOPEN", {"W": ws[k]}, pin_out=None)]

@@ -166,6 +166,11 @@ class Implementation:
                    d: "Builder") -> None:
         raise NotImplementedError
 
+    def mask_options(self, pass_lo: float, pass_hi: float) -> dict[str, Any]:
+        """Option values derived from a limit mask's passband span (mask mode, §14.8); applied
+        where the user left the option blank."""
+        return {}
+
 
 IMPLEMENTATIONS: dict[tuple[str, str], Implementation] = {}
 
@@ -232,15 +237,23 @@ def parse_options(impl: Implementation, raw: dict[str, str]) -> dict[str, Any]:
 class Builder:
     """Collects the pieces an implementation produces."""
 
-    def __init__(self, spec: FilterSpec, sub: Substrate, progress=None):
+    def __init__(self, spec: FilterSpec, sub: Substrate, progress=None, quick: bool = False):
         self.spec, self.sub = spec, sub
         self._progress = progress
+        self.quick = quick           # electrical design only: skip the physical stub solves (mask search)
         self.parts: list[Part] = []
         self.ideal: list[idl.Block] = []
         self.rows: list[tuple] = []
         self.diags: list[Diagnostic] = []
         self.f = spec.f_design
         self.w0 = ms.width(spec.z0, sub, self.f)
+
+    def solve_stub(self, *args, **kw) -> float:
+        """mstrip.solve_stub, or its starting estimate l0 in quick mode (the ideal model does not
+        depend on the physical stub length)."""
+        if self.quick:
+            return args[7] if len(args) > 7 else kw["l0"]
+        return ms.solve_stub(*args, **kw)
 
     def progress(self, text: str | None) -> None:
         """Report a long step (text) or just a heartbeat (None); the callback may raise to cancel."""
@@ -332,9 +345,10 @@ def sweep_for(d: FilterDesign, start=None, stop=None, step=None) -> tuple[float,
     return start, stop, step
 
 
-def synthesize(spec: FilterSpec, sub: Substrate, progress=None) -> FilterDesign:
+def synthesize(spec: FilterSpec, sub: Substrate, progress=None, quick: bool = False) -> FilterDesign:
     """Run the implementation; problems come back as diagnostics (errors stop the export).
-    progress(text | None) is called during long syntheses and may raise to cancel."""
+    progress(text | None) is called during long syntheses and may raise to cancel. quick: electrical
+    design only (ideal model right, physical stub lengths are estimates; mask search)."""
     spec.response = canonical_response(spec.response)
     impl = get(spec.response, spec.impl)
     try:
@@ -357,7 +371,7 @@ def synthesize(spec: FilterSpec, sub: Substrate, progress=None) -> FilterDesign:
     except PrototypeError as e:
         raise FilterError(str(e)) from None
     opt = parse_options(impl, {}) | {k: v for k, v in spec.options.items() if v is not None}
-    b = Builder(spec, sub, progress)
+    b = Builder(spec, sub, progress, quick)
     try:
         impl.synthesize(spec, g, sub, opt, b)
     except ms.SynthError as e:

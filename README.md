@@ -3,7 +3,7 @@
 Draw a microstrip circuit in KiCad, then simulate it as a circuit and with
 openEMS (FDTD EM). Default band DC–3 GHz. Licence: GPLv3.
 
-Status: **M13** — schematic import, checking, layout generation, circuit
+Status: **M14** — schematic import, checking, layout generation, circuit
 simulation with closed-form and EM-characterised discontinuity models
 ("hammerstad" set incl. gaps, curves and vias, checked against openEMS),
 multi-conductor coupled lines,
@@ -107,9 +107,18 @@ and junction susceptance, steps, gap capacitance, bends, vias). Hairpin and
 interdigital filters are coupled-resonator arrays on one multi-conductor
 block: their gaps, taps and lengths are solved on GEM's circuit model, ending
 with a short tuning of the whole filter to the prototype (6–20 s); see spec §14.
+**Limit-mask mode** (*Mode: Limit mask* in the wizard, or `gem filter --mask`): enter
+limits such as `S21 >= -8 dB 1.9GHz..2.1GHz` / `S21 <= -30 dB 0..1.6GHz` /
+`S11 <= -12 dB 1.9GHz..2.1GHz`; the wizard derives the filter type and edges, tries every
+topology (or the one you pick), Chebyshev and Butterworth and the orders, and ranks the
+designs that meet the mask with a 1 dB margin in GEM's lossy circuit model (fewest
+resonators, then lowest loss). The plot shows the mask with the chosen design's curves;
+the candidate list switches between the ranked designs (spec §14.8).
+
 Command line:
 ```
 gem filter --list
+gem filter --mask "S21>=-3dB 0..1.5GHz; S11<=-15dB 0..1.5GHz; S21<=-30dB 2.2GHz..4GHz" -o designs --plot
 gem filter --type bp --impl hairpin --f0 2GHz --bw 10% -n 4 --sub-from board.kicad_sch -o designs --plot
 gem filter --type bp --impl interdigital --f0 2GHz --bw 200MHz -n 5 --opt "ViaD=0.4mm" 
 gem filter --type lp --impl stubs --fc 1.5GHz -n 5 --opt "Zh=120, Zs=25" --sub "Er=3.66, H=0.508mm, TanD=0.004"

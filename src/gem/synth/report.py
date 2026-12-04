@@ -110,11 +110,37 @@ CURVE_STYLE = {"lumped": dict(color="0.45", ls="--", lw=1.2), "ideal": dict(colo
                "GEM": dict(color="#d62728", lw=1.6)}
 
 
-def draw(fig, d: FilterDesign, curves: dict[str, tuple], f_unit: float = 1e9, ymin: float = -60.0,
-         show_s11: bool = True, delay: bool = False) -> None:
-    """|S21| (and |S11|) in dB of the given curves {label: (f, s11, s21)} on a matplotlib Figure."""
+MASK_STYLE = {("S21", "max"): "#c62828", ("S21", "min"): "#2e7d32", ("S11", "max"): "#6a1b9a",
+              ("S11", "min"): "#6a1b9a"}
+
+
+def draw_mask(ax, mask, f_unit: float, ymin: float) -> None:
+    """Limit lines of a mask, the forbidden side of |S21| limits shaded, the margin dotted (§14.8)."""
+    seen = set()
+    for lim in mask.limits:
+        col = MASK_STYLE[(lim.param, lim.kind)]
+        x = [lim.f1 / f_unit, lim.f2 / f_unit]
+        key = (lim.param, lim.kind)
+        ax.plot(x, [lim.level] * 2, color=col, lw=2.2, ls="-" if lim.param == "S21" else "--",
+                solid_capstyle="butt",
+                label=None if key in seen else f"mask {lim.param} {'≥' if lim.kind == 'min' else '≤'}")
+        seen.add(key)
+        if lim.param == "S21":
+            far = 2.0 if lim.kind == "max" else ymin
+            ax.fill_between(x, [lim.level] * 2, [far] * 2, color="#d32f2f", alpha=0.07, lw=0)
+        if mask.margin > 0:
+            m = lim.level + mask.margin if lim.kind == "min" else lim.level - mask.margin
+            ax.plot(x, [m] * 2, color=col, lw=0.9, ls=":")
+
+
+def draw(fig, d: FilterDesign | None, curves: dict[str, tuple], f_unit: float = 1e9, ymin: float = -60.0,
+         show_s11: bool = True, delay: bool = False, mask=None) -> None:
+    """|S21| (and |S11|) in dB of the given curves {label: (f, s11, s21)} on a matplotlib Figure;
+    with `mask` (gem.synth.mask.Mask) its limit lines too. d=None: mask only."""
     fig.clear()
     ax = fig.add_subplot(111)
+    if mask is not None and not delay:
+        ymin = min(ymin, min(lim.level for lim in mask.limits) - 15)
     for label, (f, s11, s21) in curves.items():
         if f is None:
             continue
@@ -129,9 +155,17 @@ def draw(fig, d: FilterDesign, curves: dict[str, tuple], f_unit: float = 1e9, ym
         if show_s11:
             ax.plot(x, 20 * np.log10(np.abs(s11) + 1e-15), label=f"{label} |S11|", alpha=0.55,
                     **{**st, "lw": 1.0, "ls": ":"})
-    sp = d.spec
-    for fe in ((sp.fc,) if sp.response in ("lowpass", "highpass") else (sp.f1, sp.f2)):
-        ax.axvline(fe / f_unit, color="0.6", lw=0.8, ls="-.")
+    if mask is not None and not delay:
+        draw_mask(ax, mask, f_unit, ymin)
+        ax.set_xlim(0, max([mask.f_max * 1.05] + [np.max(c[0]) for c in curves.values() if c[0] is not None])
+                    / f_unit)
+    if d is not None:
+        sp = d.spec
+        for fe in ((sp.fc,) if sp.response in ("lowpass", "highpass") else (sp.f1, sp.f2)):
+            ax.axvline(fe / f_unit, color="0.6", lw=0.8, ls="-.")
+        ax.set_title(d.title, fontsize=10)
+    elif mask is not None:
+        ax.set_title(f"Limit mask (margin {mask.margin:g} dB)", fontsize=10)
     ax.set_xlabel(f"Frequency [{ {1e9: 'GHz', 1e6: 'MHz'}.get(f_unit, 'Hz') }]")
     if delay:
         ax.set_ylabel("Group delay [ns]")
@@ -139,6 +173,7 @@ def draw(fig, d: FilterDesign, curves: dict[str, tuple], f_unit: float = 1e9, ym
         ax.set_ylabel("dB")
         ax.set_ylim(ymin, 2)
     ax.grid(True, alpha=0.4)
-    ax.legend(fontsize=8, loc="lower left" if sp.response in ("lowpass", "bandstop") else "lower right")
-    ax.set_title(d.title, fontsize=10)
+    resp = d.spec.response if d is not None else "bandpass"
+    if ax.get_legend_handles_labels()[0]:
+        ax.legend(fontsize=7, loc="lower left" if resp in ("lowpass", "bandstop") else "lower right")
     fig.tight_layout()

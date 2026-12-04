@@ -49,6 +49,7 @@ substrate (§11).
 | D19 | KiCad export (M9) | One footprint per layout: copper as F.Cu polygons, PORTs → SMD pads (number = Num), vias → `GND` TH pads, chip-part land patterns as pads `<ref>.<pin>` (no separate part footprint), one net-tie group per copper island; plus a matching symbol (user decisions 2026-11-28) |
 | D20 | Filter wizard (M11) | Distributed microstrip filters only (LP/HP/BP/BS, several topologies each); prototypes Butterworth, Chebyshev, Bessel, Gaussian, linear phase 0.5°/0.05°; **closed-form corrections only** (no optimisation on the circuit model); **Chebyshev ladders odd order only** (user decisions 2026-11-28). Output = a normal GEM schematic (§14). **Amended M12 (user 2026-11-29):** the coupled-resonator arrays (hairpin, interdigital) end with a bounded tuning step on the full GEM circuit model (lengths ±4 %, gaps ±25 %, taps), because per-resonator extraction leaves 1–3 % detuning and cannot see couplings between non-adjacent resonators (§14.5) |
 | D21 | Multi-conductor coupled lines (M12) | `MCLIN3` … `MCLIN24`: N parallel strips, per-line widths and gaps; quasi-static method of moments (exact image Green's function) + modal multi-conductor line solution, Kirschning–Jansen dispersion per mode (§9.2). The hairpin and interdigital filters use one such block over all lines |
+| D24 | Filter wizard limit-mask mode (M14) | Optional mode: user limits on \|S21\| / \|S11\| → type, edges and ripple from the mask; search with the **ideal (lossless, distributed) model**, **verify** the shortlist with the GEM lossy circuit model; rank: meets the mask in GEM, then **fewest resonators, then lowest passband loss**, then smallest area; **margin 1 dB** default (user-settable) on every limit; approximations tried **Chebyshev + Butterworth** unless the user fixes one; topology automatic unless the user picks one (then only the order is searched) (user decisions 2026-12-03; §14.8) |
 | D23 | Via model (M13) | EM-characterised: Goldfarb–Pucel × k(W/H, D/H) of the line attached to the via, from an openEMS table (§9.1); EM mesher refines the drill and pad (ViaCells, §8.3) (user 2026-11-29) |
 | D22 | Hairpin U-turns (M12) | Curved (one 180° `MCURVE`, EM-characterised) instead of two square `MBEND`s: the Gupta square-corner model has no length and decides a hairpin's centre frequency (V14 +4.1 % vs EM; centreline model −8.7 %). An EM-characterised MBEND table is planned together with the MSTEP table (user 2026-11-29; §13 Q8, Q11) |
 | D18 | Run options (M8) | Any SP/EMSETUP/substrate/element parameter can be overridden without editing the schematic (`--set 'TARGET: Key=value'`, shortcut flags); same parser and validation as the schematic; the API (`gem.options`) is shared with the planned GUI |
@@ -890,6 +891,7 @@ EM run times (4–4.5 GHz, 2 excitations): V14 20 min (0.33 Mcells), V15 41 min
 | M7 | Lumped R/L/C in layout and EM (pads + openEMS lumped element), mixed lumped/microstrip example (Wilkinson); EM port reference fix; EM-characterised MCURVE correction | Circuit vs EM for the mixed examples; MCURVE S11 within 2 dB of converged EM — **done**: V12 isolation +2.3 %, S21 within 0.12 dB; V11 S11 within 1.4 dB in the fit band (2.1 dB at 3 GHz); gap table redone after the port fix |
 | M8 | Wideband dielectric (`MSUBW`, causal Debye fit, circuit + openEMS Debye material); run-option overrides and plot options (CLI + API for the GUI); simple examples and V13 to 6 GHz | Circuit vs EM to 6 GHz on wideband FR4; EM loss tracks the circuit over the band (was flat with the single-frequency conductivity) — **done** except V13: resonances/notches within 1.2 % to 6 GHz, line loss within 0.02 dB to 3 GHz (+16 % at 6 GHz, explained); V13 cutoff +3.6 % with the MSTEP fits clamped at their range ends (−9.4 % unclamped; §13 Q8) |
 | M9 | KiCad footprint export of the generated layout | Generated footprint imports into pcbnew; copper matches the simulated layout — **done**: footprint + symbol + parts list; all examples load in pcbnew, 0 DRC violations with distinct nets per pad, copper area equal to the layout |
+| M14 | Filter wizard limit-mask mode: mask parser (text, CLI `--mask`), type/edge analysis, design centring, ideal-model search over topology / approximation / ripple / order, GEM-model verification and ranking; mask plot with the candidate's curves; candidate list in the GUI | LP / HP / BP / BS masks give designs that meet the mask in the GEM lossy model where physically possible; reasons reported for the rest (tests, §14.8) |
 | M13 | EM-characterised via model (table over W/H × D/H), via mesh refinement in EM (ViaCells + pad rule), engine passes attached line widths to element models; wizard stub/interdigital designs use the same via model | Via table converged (refine 2 → 3 ≤ 2 %); V6 notch circuit vs EM within 0.5 % (was 1.2 %); V17 interdigital within 1.5 % (was 3.1 %) |
 | M12 | Multi-conductor coupled lines (MCLINn); hairpin rebuilt on one coupled block with curved U-turns; interdigital filter; coupled-resonator design (in-place extraction + final tuning, D20 amended) | MTL validated against HJ/KJ/MCLIN and the M11 hairpin's EM bandwidth; GEM model of hairpin / interdigital on the prototype (edges 0.5 %, in-band S11 < −11 dB); EM reference cases V14 (new) and V17 |
 | M11 | Filter wizard: prototypes, distributed implementations with closed-form corrections, lumped / ideal / GEM-model response, schematic and layout preview, export to a GEM schematic; GUI window and `gem filter` | Generated schematics load and simulate unchanged; GEM circuit model within a few % of the ideal design; EM reference cases V14–V16 — implemented; EM: V16 pass, V15 +5.8 % (MTEE ratio 18, §13 Q10), V14 bandwidth 35 % narrow in EM (§13 Q9) |
@@ -1112,3 +1114,76 @@ via model (M13) +1.7 / +0.8 % in edges, EM passband 1.857–2.059 GHz. Not yet
 checked in EM: stepped impedance (V13 is a hand design with the same
 MSTEP issue, §13 Q8), radial-stub LPF, stub HP/BP, bandstop and end-coupled.
 
+### 14.8 Limit-mask mode (M14, D24)
+`gem.synth.mask`; GUI: *Mode: Limit mask* in the wizard window; CLI:
+`gem filter --mask "S21 >= -8 dB 1.9GHz..2.1GHz; S21 <= -30 dB 0..1.6GHz; …"`
+(or `--mask-file`, one limit per line, `#` comments), `--margin`, `--impl`,
+`--approx`, `--pick K`.
+
+**Mask.** Limits `S21|S11  >=|<=  level dB  f1..f2` (bare numbers MHz, D11).
+Passband limits are S21 ≥ … and S11 ≤ …, stopband limits S21 ≤ …. The type
+follows from where the stopbands lie relative to the passband span (below
+and above → bandpass, above → lowpass, below → highpass, between two
+passbands → bandstop); the passband edges are the span's ends facing the
+stopbands. Allowed passband attenuation A_p at the edges = the tightest
+passband limit minus the margin (S11 ≤ L → −10·log(1 − 10^((L−m)/10))); the
+largest Chebyshev ripple is A_p. A margin larger than a passband limit
+leaves no room and is reported (e.g. S21 ≥ −1 dB with 1 dB).
+
+**Design edges.** For approximation, ripple and order the prototype
+frequency Ω_p where the attenuation reaches A_p is found numerically, and the
+design is mapped so that Ω_p falls on the mask edge (LP/HP: fc; BP/BS:
+geometric centre kept, fractional bandwidth scaled). **Centring:** the edge is
+then moved outwards (factor 1…2 in Ω) to the middle of the range where the
+lumped prototype's worst slack — over all limits and for frequency shifts of
+0 and ±1 % — is within 0.1 dB of its best. On the edge itself a small shift
+of the realisation breaks the return-loss limit; without the ±1 % shifts the
+optimum is flat once the ripple binds and picked arbitrary wide bands.
+**Edge correction:** the distributed (ideal) model's −3 dB edges differ from
+the prototype's by a few % (§14.5); the design edges are scaled by the ratio
+(two iterations). Implementations may set options from the mask
+(`Implementation.mask_options`; the stub highpass puts its upper edge
+2F0 − fc 15 % above the highest passband frequency).
+
+**Search.** For each implementation (or the chosen one), approximation and
+Chebyshev ripple (0.8, 0.5, 0.25, 0.1 × the largest allowed: the distributed
+models' ripple is not exactly equal): the lowest order whose centred
+prototype meets the mask (with margin) starts the search; orders from it − 2
+to + 4 are synthesised in quick mode (electrical design only — physical stub
+solves skipped, resonator arrays use their ideal model directly) and the
+first whose ideal model meets every limit with the margin is taken; the
+search stops when two orders bring no improvement. The design with two more
+resonators is added to the pool.
+
+**Verification and ranking.** Per implementation up to 3 pool designs (fewest
+resonators first) are synthesised fully and simulated with the GEM circuit
+model (lossy, sweep to 1.02 × the mask's highest frequency); the first that
+meets the mask is kept. If none does and a stopband limit is missed, one more
+resonator is tried. A stopband missed by more than 6 dB where the ideal
+model passed is a spurious response the ideal model lacks (e.g. the hairpin's
+band near 1.7·f0): that topology is not verified further. Ranking: meets the
+mask in GEM → fewest resonators → lowest passband loss (worst |S21| over the
+S21 ≥ limits, GEM model) → smallest board area (placer bounding box).
+Every verified design and the reason each unusable combination failed are
+reported.
+
+**Results (1.6 mm FR4 `MSUBW`, tests and checks 2026-12-03).**
+
+| Mask | Chosen | GEM vs mask | Run time |
+|---|---|---|---|
+| LP: S21 ≥ −3 dB, S11 ≤ −15 dB to 1.5 GHz; S21 ≤ −30 dB 2.2–4 GHz | open stubs, Chebyshev 0.028 dB, N=7 (stepped impedance N=9 second) | +1.0 dB, IL 1.0 dB | 13 s |
+| BP: S21 ≥ −8 dB, S11 ≤ −12 dB 1.9–2.1 GHz; S21 ≤ −30 dB below 1.6 and 2.45–3.5 GHz | interdigital, Chebyshev 0.18 dB, N=4 (edge-coupled N=4 second; hairpin rejected: spurious band at 3.4 GHz) | +1.5 dB, IL 3.7 dB | 45 s |
+| BS: pass ≤1.5 and ≥2.5 GHz (S21 ≥ −3, S11 ≤ −10 dB); S21 ≤ −20 dB 1.9–2.1 GHz | open stubs, Butterworth, N=3 | +0.8 dB | 4 s |
+| HP: S21 ≤ −20 dB below 0.7 GHz; S21 ≥ −3 dB, S11 ≤ −10 dB 1–3 GHz | stub HP Chebyshev N=11 meets the stopband but misses the passband by 0.9 dB (FR4 loss 2.9 dB at 3 GHz) | −0.9 dB | 16 s |
+
+The ideal model decides the order; the GEM model decides whether the design
+is usable. Mask results are not EM-validated (the wizard's EM accuracy per
+topology: §14.7).
+
+GUI: the mask text is parsed on every edit (errors shown, type derived, plot
+of the limits); *Find filter* (or *Synthesize*) runs the search in the worker
+thread with progress and cancel; the candidate list switches between the
+ranked designs (response, elements, schematic and layout follow); the
+response plot shows the limits (forbidden side of S21 limits shaded, margin
+dotted) with the lumped, ideal and GEM curves. Export writes the mask into
+the schematic's header text.

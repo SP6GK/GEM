@@ -217,6 +217,10 @@ class ResonatorArray(Implementation):
         """Ideal TEM equivalent of the resonator array (wizard's 'ideal' curve)."""
         raise NotImplementedError
 
+    def ideal_only(self, spec, g, sub, opt) -> list:
+        """The ideal model without the physical synthesis (mask search; Zr = option or Z0)."""
+        return self.ideal_blocks(g, spec.fbw, opt["Zr"] or spec.z0, spec.z0, spec.f0)
+
     ZR_AUTO = (1.0, 1.1, 1.2, 1.3, 1.4, 1.5, 1.6)     # x Z0, tried in turn when Zr is not given
 
     def synthesize(self, spec, g, sub, opt, b: Builder):

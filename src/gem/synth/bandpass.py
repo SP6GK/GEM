@@ -180,7 +180,7 @@ def stub_filter(b: Builder, spec, g, sub, opt, f0: float, fbw: float, kind: str)
         if kind == "short":
             dl_via = math.atan(w_om * ms.via_inductance(sub, d_via, ws[i]) / zs[i]) / bst
             l0 = HALF_PI / bst - arms[i][2] - dl_via
-            length = ms.solve_stub(ms.shorted_stub_y(ws[i], d_via, sub, f0), left, right, ws[i], sub, f0, 0.0,
+            length = b.solve_stub(ms.shorted_stub_y(ws[i], d_via, sub, f0), left, right, ws[i], sub, f0, 0.0,
                                    l0, f"stub {i}: ") if l0 > 0 else l0
             stub = [Part("MLIN", {"W": ws[i], "L": b.phys_length(length, f"stub {i}")}),
                     Part("MVIA", {"D": d_via, "Pad": pad}, pin_out=None)]
@@ -188,7 +188,7 @@ def stub_filter(b: Builder, spec, g, sub, opt, f0: float, fbw: float, kind: str)
             el = f"Z={zs[i]:.2f} Ω, 90° shorted"
         else:
             l0 = math.pi / bst - arms[i][2] - ms.open_end_dl(ws[i], sub, f0)
-            length = ms.solve_stub(ms.open_stub_y(ws[i], sub, f0), left, right, ws[i], sub, f0, 0.0, l0,
+            length = b.solve_stub(ms.open_stub_y(ws[i], sub, f0), left, right, ws[i], sub, f0, 0.0, l0,
                                    f"stub {i}: ", 0.7 * l0, 1.3 * l0) if l0 > 0 else l0
             stub = [Part("MLIN", {"W": ws[i], "L": b.phys_length(length, f"stub {i}")}),
                     Part("MOPEN", {"W": ws[i]}, pin_out=None)]

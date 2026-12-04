@@ -1,6 +1,10 @@
 """Filter wizard window (spec §14.6): specification, implementation options and substrate on the
 left; response (lumped / ideal / GEM circuit model), element table, KiCad schematic preview and
-layout on the right. Export writes a GEM schematic and can open it in the main window."""
+layout on the right. Export writes a GEM schematic and can open it in the main window.
+
+Limit-mask mode (§14.8): the user enters limits; *Find filter* searches topology (unless one is
+chosen), approximation and order; the response plot shows the mask with the chosen candidate's
+lumped, ideal and GEM curves, and the candidate list lets the user switch between the ranked designs."""
 from __future__ import annotations
 
 import queue
@@ -18,6 +22,7 @@ import numpy as np
 
 from ..units import Kind, UnitError, to_si
 from ..synth import filter as F
+from ..synth import mask as M
 from ..synth import report as R
 
 
@@ -25,6 +30,14 @@ class _Cancelled(Exception):
     """A newer edit superseded this synthesis."""
 
 TYPES = {"Lowpass": "lowpass", "Highpass": "highpass", "Bandpass": "bandpass", "Bandstop": "bandstop"}
+AUTO_IMPL = "Automatic (all topologies)"
+AUTO_APPROX = "Automatic (Chebyshev / Butterworth)"
+MASK_EXAMPLE = """# one limit per line: S21|S11  >=|<=  level dB  f1..f2   (bare numbers: MHz)
+S21 >= -8 dB 1.9GHz..2.1GHz
+S11 <= -12 dB 1.9GHz..2.1GHz
+S21 <= -30 dB 0..1.6GHz
+S21 <= -30 dB 2.45GHz..3.5GHz
+"""
 SUB_FIELDS = ("Er", "H", "T", "TanD", "Fref")
 SUB_DEFAULT = {"Er": "4.4", "H": "1.6mm", "T": "35um", "TanD": "0.02", "Fref": "1GHz"}
 
@@ -87,6 +100,10 @@ class FilterWizard:
         self.tmp = Path(tempfile.mkdtemp(prefix="gem_wizard_"))
         self._after = None
         self.opt_vars: dict[str, tk.StringVar] = {}
+        self.mode = tk.StringVar(value="spec")
+        self.mask: M.Mask | None = None
+        self.mask_result: M.Result | None = None
+        self.mask_cands: list[M.Candidate] = []
 
         from .app import scrollable
         pw = ttk.PanedWindow(self.top, orient="horizontal")
@@ -107,6 +124,7 @@ class FilterWizard:
         self._build_right(right)
         self.nb = right
         self.out_var.set(out_dir)
+        self.fr_mask.grid_remove()
         self.type_changed()
         if get_substrate:
             self.sub_from_gem(quiet=True)
@@ -130,8 +148,15 @@ class FilterWizard:
 
     def _build_left(self, p):
         p.columnconfigure(0, weight=1)
+        md = ttk.Frame(p)
+        md.grid(row=0, column=0, sticky="we", padx=6, pady=(4, 0))
+        ttk.Label(md, text="Mode:").pack(side="left")
+        for val, txt in (("spec", "Specification"), ("mask", "Limit mask (automatic design)")):
+            ttk.Radiobutton(md, text=txt, value=val, variable=self.mode,
+                            command=self.mode_changed).pack(side="left", padx=4)
         s = ttk.LabelFrame(p, text="Filter")
-        s.grid(row=0, column=0, sticky="we", padx=6, pady=4)
+        s.grid(row=1, column=0, sticky="we", padx=6, pady=4)
+        self.fr_filter = s
         self.v = {"type": self._var("Lowpass"), "impl": self._var(),
                   "approx": self._var(F.APPROXIMATIONS["chebyshev"]),
                   "order": self._var("5"), "ripple": self._var("0.1"), "fc": self._var("1.5GHz"),
@@ -140,12 +165,15 @@ class FilterWizard:
         cb = ttk.Combobox(s, textvariable=self.v["type"], values=list(TYPES), state="readonly", width=22)
         cb.bind("<<ComboboxSelected>>", lambda e: self.type_changed())
         self._row(s, 0, "Type", cb)
+        self.cb_type = cb
         self.cb_impl = ttk.Combobox(s, textvariable=self.v["impl"], state="readonly", width=26)
         self.cb_impl.bind("<<ComboboxSelected>>", lambda e: self.impl_changed())
         self._row(s, 1, "Implementation", self.cb_impl)
-        self._row(s, 2, "Approximation", ttk.Combobox(s, textvariable=self.v["approx"], state="readonly",
-                                                     values=list(F.APPROXIMATIONS.values()), width=30))
-        self._row(s, 3, "Order N", ttk.Spinbox(s, from_=1, to=15, textvariable=self.v["order"], width=8))
+        self.cb_approx = ttk.Combobox(s, textvariable=self.v["approx"], state="readonly",
+                                      values=list(F.APPROXIMATIONS.values()), width=30)
+        self._row(s, 2, "Approximation", self.cb_approx)
+        self.sp_order = ttk.Spinbox(s, from_=1, to=15, textvariable=self.v["order"], width=8)
+        self._row(s, 3, "Order N", self.sp_order)
         self.e_ripple = ttk.Entry(s, textvariable=self.v["ripple"], width=12)
         self._row(s, 4, "Ripple [dB]", self.e_ripple, "Chebyshev")
         self.e_fc = ttk.Entry(s, textvariable=self.v["fc"], width=12)
@@ -158,11 +186,38 @@ class FilterWizard:
         self.lbl_band = ttk.Label(s, text="", foreground="gray30", wraplength=380)
         self.lbl_band.grid(row=9, column=0, columnspan=3, sticky="w", padx=4)
 
+        k = ttk.LabelFrame(p, text="Limit mask")
+        k.grid(row=2, column=0, sticky="we", padx=6, pady=4)
+        k.columnconfigure(0, weight=1)
+        self.fr_mask = k
+        self.txt_mask = tk.Text(k, height=7, width=50, wrap="none", font="TkFixedFont", undo=True)
+        self.txt_mask.grid(row=0, column=0, columnspan=4, sticky="we", padx=4, pady=2)
+        self.txt_mask.insert("1.0", MASK_EXAMPLE)
+        self.txt_mask.edit_modified(False)
+        self.txt_mask.bind("<<Modified>>", self._mask_edited)
+        mr = ttk.Frame(k)
+        mr.grid(row=1, column=0, columnspan=4, sticky="we")
+        ttk.Label(mr, text="Margin [dB]").pack(side="left", padx=4)
+        self.v_margin = tk.StringVar(value=f"{M.DEFAULT_MARGIN:g}")
+        self.v_margin.trace_add("write", lambda *_: self._mask_edited())
+        ttk.Entry(mr, textvariable=self.v_margin, width=6).pack(side="left")
+        ttk.Button(mr, text="Find filter", style="Accent.TButton",
+                   command=self.find_filter).pack(side="left", padx=6)
+        ttk.Button(mr, text="Load…", command=self.load_mask).pack(side="left", padx=2)
+        ttk.Button(mr, text="Save…", command=self.save_mask).pack(side="left", padx=2)
+        ttk.Label(k, text="Candidate").grid(row=2, column=0, sticky="w", padx=4)
+        self.v_cand = tk.StringVar()
+        self.cb_cand = ttk.Combobox(k, textvariable=self.v_cand, state="readonly", width=60)
+        self.cb_cand.grid(row=3, column=0, columnspan=4, sticky="we", padx=4, pady=2)
+        self.cb_cand.bind("<<ComboboxSelected>>", lambda e: self.select_candidate(self.cb_cand.current()))
+        self.lbl_mask = ttk.Label(k, text="", foreground="gray30", wraplength=420, justify="left")
+        self.lbl_mask.grid(row=4, column=0, columnspan=4, sticky="w", padx=4)
+
         self.fr_opt = ttk.LabelFrame(p, text="Implementation options (blank = auto/default)")
-        self.fr_opt.grid(row=1, column=0, sticky="we", padx=6, pady=4)
+        self.fr_opt.grid(row=3, column=0, sticky="we", padx=6, pady=4)
 
         b = ttk.LabelFrame(p, text="Substrate")
-        b.grid(row=2, column=0, sticky="we", padx=6, pady=4)
+        b.grid(row=4, column=0, sticky="we", padx=6, pady=4)
         self.sub_kind = self._var("MSUB")
         self._row(b, 0, "Type", ttk.Combobox(b, textvariable=self.sub_kind, values=("MSUB", "MSUBW"),
                                              state="readonly", width=10))
@@ -177,13 +232,13 @@ class FilterWizard:
         ttk.Button(bb, text="From schematic…", command=self.sub_from_file).pack(side="left", padx=2, pady=2)
 
         m = ttk.LabelFrame(p, text="Layout")
-        m.grid(row=3, column=0, sticky="we", padx=6, pady=4)
+        m.grid(row=5, column=0, sticky="we", padx=6, pady=4)
         self._row(m, 0, "Feed length", ttk.Entry(m, textvariable=self.v["feed"], width=12), "Z0 line at each port")
         self._row(m, 1, "Min. width", ttk.Entry(m, textvariable=self.v["wmin"], width=12), "warning below")
         self._row(m, 2, "Min. gap", ttk.Entry(m, textvariable=self.v["smin"], width=12), "warning below")
 
         pl = ttk.LabelFrame(p, text="Plot")
-        pl.grid(row=4, column=0, sticky="we", padx=6, pady=4)
+        pl.grid(row=6, column=0, sticky="we", padx=6, pady=4)
         self.v_stop = self._var("")
         self._row(pl, 0, "Stop frequency", ttk.Entry(pl, textvariable=self.v_stop, width=12), "blank = auto")
         cf = ttk.Frame(pl)
@@ -196,7 +251,7 @@ class FilterWizard:
         ttk.Checkbutton(cf, text="group delay", variable=self.v_delay, command=self.redraw).pack(side="left")
 
         o = ttk.LabelFrame(p, text="Export")
-        o.grid(row=5, column=0, sticky="we", padx=6, pady=4)
+        o.grid(row=7, column=0, sticky="we", padx=6, pady=4)
         o.columnconfigure(1, weight=1)
         self.out_var = tk.StringVar()
         self.name_var = tk.StringVar()
@@ -208,7 +263,7 @@ class FilterWizard:
         ttk.Label(o, text="blank = auto", foreground="gray40").grid(row=1, column=2, sticky="w")
         ab = ttk.Frame(o)
         ab.grid(row=2, column=0, columnspan=3, sticky="w", pady=2)
-        ttk.Button(ab, text="Synthesize", command=lambda: self.schedule(0)).pack(side="left", padx=2)
+        ttk.Button(ab, text="Synthesize", command=self.synth_button).pack(side="left", padx=2)
         ttk.Button(ab, text="Export schematic", command=lambda: self.export(False)).pack(side="left", padx=2)
         if self.on_open:
             ttk.Button(ab, text="Export & open in GEM", style="Accent.TButton",
@@ -241,19 +296,24 @@ class FilterWizard:
     def type_changed(self):
         resp = TYPES[self.v["type"].get()]
         impls = F.implementations(resp)
-        self.cb_impl.configure(values=[i.title for i in impls])
-        if self.v["impl"].get() not in [i.title for i in impls]:
-            self.v["impl"].set(impls[0].title)
+        titles = [i.title for i in impls]
+        if self.mode.get() == "mask":
+            titles = [AUTO_IMPL] + titles
+        self.cb_impl.configure(values=titles)
+        if self.v["impl"].get() not in titles:
+            self.v["impl"].set(titles[0])
         lp = resp in ("lowpass", "highpass")
+        mask = self.mode.get() == "mask"
         for e in (self.e_fc,):
-            e.configure(state="normal" if lp else "disabled")
+            e.configure(state="normal" if lp and not mask else "disabled")
         for e in (self.e_f0, self.e_bw):
-            e.configure(state="disabled" if lp else "normal")
+            e.configure(state="disabled" if lp or mask else "normal")
         self.impl_changed()
 
-    def impl(self) -> F.Implementation:
+    def impl(self) -> F.Implementation | None:
+        """Selected implementation (None: automatic, mask mode)."""
         resp = TYPES[self.v["type"].get()]
-        return next(i for i in F.implementations(resp) if i.title == self.v["impl"].get())
+        return next((i for i in F.implementations(resp) if i.title == self.v["impl"].get()), None)
 
     def impl_changed(self):
         for w in self.fr_opt.winfo_children():
@@ -261,6 +321,13 @@ class FilterWizard:
         impl = self.impl()
         old = {k: v.get() for k, v in self.opt_vars.items()}
         self.opt_vars = {}
+        if impl is None:
+            ttk.Label(self.fr_opt, text="Automatic topology: every implementation with its default options. "
+                                        "Choose one to set its options (only the order is then searched).",
+                      wraplength=400, foreground="gray30", justify="left").grid(row=0, column=0, sticky="w",
+                                                                                 padx=4, pady=2)
+            self.schedule()
+            return
         from .model import show
         for r, o in enumerate(impl.options):
             dflt = "" if o.default is None else (o.default if o.kind is Kind.STRING else show(o.default, o.kind))
@@ -275,8 +342,188 @@ class FilterWizard:
             self.opt_vars[o.name] = var
         ttk.Label(self.fr_opt, text=impl.doc, wraplength=400, foreground="gray30", justify="left").grid(
             row=len(impl.options), column=0, columnspan=3, sticky="w", padx=4, pady=2)
-        self.e_ripple.configure(state="normal")
+        self.e_ripple.configure(state="disabled" if self.mode.get() == "mask" else "normal")
         self.schedule()
+
+    # ------------------------------------------------------------------ limit-mask mode
+    def mode_changed(self):
+        mask = self.mode.get() == "mask"
+        if mask:
+            self.fr_mask.grid()
+            self.cb_approx.configure(values=[AUTO_APPROX] + list(F.APPROXIMATIONS.values()))
+            self.v["approx"].set(AUTO_APPROX)
+            self._mask_edited()
+        else:
+            self.fr_mask.grid_remove()
+            self.cb_approx.configure(values=list(F.APPROXIMATIONS.values()))
+            if self.v["approx"].get() == AUTO_APPROX:
+                self.v["approx"].set(F.APPROXIMATIONS["chebyshev"])
+            self.mask_result, self.mask_cands = None, []
+        self.cb_type.configure(state="disabled" if mask else "readonly")
+        self.sp_order.configure(state="disabled" if mask else "normal")
+        self.type_changed()
+
+    def read_mask(self) -> M.Mask:
+        try:
+            margin = float(self.v_margin.get())
+        except ValueError:
+            raise M.MaskError(f"margin: '{self.v_margin.get()}' is not a number") from None
+        return M.parse_mask(self.txt_mask.get("1.0", "end"), margin)
+
+    def _mask_edited(self, *_):
+        if hasattr(self, "txt_mask"):
+            self.txt_mask.edit_modified(False)
+        if self.mode.get() != "mask":
+            return
+        self.mask_result, self.mask_cands = None, []
+        self.cb_cand.configure(values=[])
+        self.v_cand.set("")
+        self.design = None
+        try:
+            self.mask = self.read_mask()
+            plan = M.analyse(self.mask)
+        except M.MaskError as e:
+            self.mask = None
+            self.lbl_mask.configure(text=str(e), foreground="#b00020")
+            self.redraw()
+            return
+        self.lbl_mask.configure(text=plan.text() + " - press Find filter", foreground="gray30")
+        title = next(t for t, r in TYPES.items() if r == plan.response)
+        if self.v["type"].get() != title:
+            self.v["type"].set(title)
+            self.type_changed()
+        self.redraw()
+
+    def load_mask(self):
+        path = filedialog.askopenfilename(parent=self.top, initialdir=self.start_dir,
+                                          filetypes=[("Limit mask", "*.mask *.txt"), ("All", "*")])
+        if path:
+            self.txt_mask.delete("1.0", "end")
+            self.txt_mask.insert("1.0", Path(path).read_text())
+
+    def save_mask(self):
+        path = filedialog.asksaveasfilename(parent=self.top, initialdir=self.start_dir, defaultextension=".mask",
+                                            filetypes=[("Limit mask", "*.mask")])
+        if path:
+            Path(path).write_text(self.txt_mask.get("1.0", "end"))
+
+    def synth_button(self):
+        if self.mode.get() == "mask":
+            self.find_filter()
+        else:
+            self.schedule(0)
+
+    def find_filter(self):
+        """Run the mask search in the worker thread (spec §14.8)."""
+        if self._after is not None:
+            self.top.after_cancel(self._after)
+            self._after = None
+        self.gen += 1
+        gen = self.gen
+        try:
+            mask = self.read_mask()
+            M.analyse(mask)
+            _, sub, _ = self.read(spec=False)
+            base = self.base_spec()
+        except (ValueError, F.FilterError) as e:
+            self.show_msgs([("error", str(e))])
+            return
+        impl = self.impl()
+        approx = self.v["approx"].get()
+        approx = None if approx == AUTO_APPROX else next(k for k, t in F.APPROXIMATIONS.items() if t == approx)
+        self.mask = mask
+        self.show_msgs([("info", "searching topologies, approximations and orders …")])
+
+        def progress(text):
+            if gen != self.gen:
+                raise _Cancelled
+            if text:
+                self.q.put(("progress", gen, text))
+
+        def work():
+            with warnings.catch_warnings():
+                warnings.simplefilter("ignore")
+                try:
+                    res = M.search(mask, sub, base, impl=impl.key if impl else None, approx=approx,
+                                   progress=progress)
+                except _Cancelled:
+                    return
+                except (ValueError, F.FilterError) as e:
+                    self.q.put(("err", gen, str(e)))
+                    return
+                self.q.put(("mask", gen, res))
+        threading.Thread(target=work, daemon=True).start()
+
+    def base_spec(self) -> F.FilterSpec:
+        """Port impedance, feed, limits and (for a chosen topology) its options, for the mask search."""
+        v = {k: x.get() for k, x in self.v.items()}
+
+        def q(key, kind, what):
+            try:
+                return to_si(v[key], kind)
+            except (UnitError, ValueError) as e:
+                raise ValueError(f"{what}: {e}") from None
+        impl = self.impl()
+        opts = {k: x.get() for k, x in self.opt_vars.items() if x.get().strip()} if impl else {}
+        given = F.parse_options(impl, opts) if impl else {}
+        return F.FilterSpec(z0=q("z0", Kind.RES, "Z0"), feed=q("feed", Kind.LENGTH, "feed"),
+                            w_min=q("wmin", Kind.LENGTH, "min W"), s_min=q("smin", Kind.LENGTH, "min S"),
+                            options={k: given[k] for k in opts})
+
+    def _on_mask(self, res: M.Result):
+        self.mask_result = res
+        self.mask_cands = [c for c in res.candidates if c.design is not None and c.design.ok]
+        self.cb_cand.configure(values=[f"{i}. {c.label()}" for i, c in enumerate(self.mask_cands, 1)])
+        lines = M.candidate_table(res).splitlines()
+        self.show_msgs([("ok" if self.mask_cands and self.mask_cands[0].gem_ok else "warning", lines[0])]
+                       + [("info", t) for t in lines[1:] if t.strip()])
+        if not self.mask_cands:
+            self.design = None
+            self.add_msgs([("error", "no filter could be designed for this mask (see above)")])
+            self.redraw()
+            return
+        self.select_candidate(0)
+
+    def select_candidate(self, i: int):
+        if not 0 <= i < len(self.mask_cands):
+            return
+        c = self.mask_cands[i]
+        self.cb_cand.current(i)
+        d = c.design
+        sp = d.spec
+        self.gen += 1
+        gen = self.gen
+        # show the chosen design in the (disabled) specification fields
+        for key, val in (("order", str(sp.order)), ("ripple", f"{sp.ripple_db:.4g}"),
+                         ("fc", f"{sp.fc / 1e9:.5g}GHz"), ("f0", f"{sp.f0 / 1e9:.5g}GHz"),
+                         ("bw", f"{sp.bw / 1e6:.5g}MHz")):
+            self.v[key].set(val)              # mask mode: edits only redraw (no synthesis)
+        self.lbl_band.configure(text=F.band_text(sp))
+        stop = max(d.plot_stop, self.mask.f_max * 1.05)
+        start, stop_, step = F.sweep_for(d, None, stop, None)
+        f = np.linspace(max(start, stop_ / 4000), stop_, 2001)
+        curves = {"lumped": (f, *d.lumped(f)), "ideal": (f, *d.ideal_response(f))}
+        if c.gem is not None:
+            curves["GEM"] = c.gem
+        self.design, self.curves, self.sweep = d, curves, (start, stop_, step)
+        self.txt_table.delete("1.0", "end")
+        self.txt_table.insert("1.0", R.table_text(d))
+        self.lbl_mask.configure(text=f"{c.label()}", foreground="#106010" if c.gem_ok else "#a05a00")
+        self.redraw()
+        threading.Thread(target=lambda: self._previews(d, gen, (start, stop_, step)), daemon=True).start()
+
+    def _previews(self, d, gen, sweep):
+        """Layout and schematic previews (worker thread)."""
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")
+            try:
+                from ..layout.placer import place
+                design, _ = d.gem_design("filter", *sweep)
+                lay, ld = place(design)
+                self.q.put(("layout", gen, lay, ld))
+            except Exception as e:     # noqa: BLE001 - preview only
+                self.q.put(("layout", gen, None, [str(e)]))
+            self.q.put(("sch", gen, self.render_schematic(d, gen, sweep)))
 
     def sub_from_gem(self, quiet=False):
         got = self.get_substrate() if self.get_substrate else None
@@ -322,9 +569,9 @@ class FilterWizard:
                 pass
         self._after = self.top.after(delay, self.synthesize)
 
-    def read(self):
+    def read(self, spec: bool = True):
         v = {k: x.get() for k, x in self.v.items()}
-        spec = parse_spec(v, {k: x.get() for k, x in self.opt_vars.items()})
+        spec = parse_spec(v, {k: x.get() for k, x in self.opt_vars.items()}) if spec else None
         sub = R.substrate_from_text(substrate_text(self.sub_kind.get(), {k: x.get() for k, x in self.sub_vars.items()}),
                                     self.sub_kind.get())
         stop = to_si(self.v_stop.get(), Kind.FREQ) if self.v_stop.get().strip() else None
@@ -332,6 +579,10 @@ class FilterWizard:
 
     def synthesize(self):
         self._after = None
+        if self.mode.get() == "mask":          # the search is heavy: it runs on Find filter only
+            if self.mask_result is None:
+                self.redraw()
+            return
         self.gen += 1
         gen = self.gen
         try:
@@ -369,14 +620,7 @@ class FilterWizard:
                 if want_gem:
                     gf, g11, g21, gd = R.gem_response(d, start, stop_, step)
                     self.q.put(("gem", gen, (gf, g11, g21), gd))
-                try:
-                    from ..layout.placer import place
-                    design, _ = d.gem_design("filter", start, stop_, step)
-                    lay, ld = place(design)
-                    self.q.put(("layout", gen, lay, ld))
-                except Exception as e:     # noqa: BLE001 - preview only
-                    self.q.put(("layout", gen, None, [str(e)]))
-                self.q.put(("sch", gen, self.render_schematic(d, gen, (start, stop_, step))))
+            self._previews(d, gen, (start, stop_, step))
         threading.Thread(target=work, daemon=True).start()
 
     def render_schematic(self, d: F.FilterDesign, gen: int, sweep) -> Path | None:
@@ -454,12 +698,15 @@ class FilterWizard:
 
     def redraw(self):
         d = self.design
+        mask = self.mask if self.mode.get() == "mask" else None
         if d is None or not d.ok:
             self.fig.clear()
+            if mask is not None:
+                R.draw(self.fig, None, {}, mask=mask)
             self.canvas.draw_idle()
             return
         cur = {k: c for k, c in self.curves.items() if self.show.get(k, tk.BooleanVar(value=True)).get()}
-        R.draw(self.fig, d, cur, show_s11=self.show["S11"].get(), delay=self.v_delay.get())
+        R.draw(self.fig, d, cur, show_s11=self.show["S11"].get(), delay=self.v_delay.get(), mask=mask)
         self.canvas.draw_idle()
 
     def show_msgs(self, msgs):
@@ -490,8 +737,11 @@ class FilterWizard:
         if target.exists() and not messagebox.askyesno(
                 "Filter wizard", f"{target} exists. Overwrite?", parent=self.top):
             return
+        note = ""
+        if self.mode.get() == "mask" and self.mask is not None:
+            note = f"Limit mask (margin {self.mask.margin:g} dB): " + "; ".join(x.text() for x in self.mask.limits)
         try:
-            path = d.write(Path(folder) / name, name, *self.sweep)
+            path = d.write(Path(folder) / name, name, *self.sweep, note=note)
         except OSError as e:
             messagebox.showerror("Filter wizard", str(e), parent=self.top)
             return

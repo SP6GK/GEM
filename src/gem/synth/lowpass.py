@@ -176,7 +176,7 @@ class OpenStubs(_ShuntLowpass):
         ws = ms.width(zs, sub, fc)
         th = math.atan(bk * zs)
         l0 = th / ms.beta(ws, sub, fc) - arm - ms.open_end_dl(ws, sub, fc)
-        length = ms.solve_stub(ms.open_stub_y(ws, sub, fc), left, right, ws, sub, fc, bk, max(l0, 0.2 * ws),
+        length = b.solve_stub(ms.open_stub_y(ws, sub, fc), left, right, ws, sub, fc, bk, max(l0, 0.2 * ws),
                                f"stub {idx + 1}: ") if l0 > 0 else l0
         p = Part("MLIN", {"W": ws, "L": b.phys_length(length, f"stub {idx + 1}")})
         if th > math.pi / 4:
@@ -205,7 +205,7 @@ class RadialStubs(_ShuntLowpass):
         wi = self.branch_width(spec, sub, opt)
         angle = opt["Angle"]
         l0 = ms.radial_length(bk, wi, angle, arm, sub, fc, f"stub {idx + 1}: ")
-        length = ms.solve_stub(lambda L: complex(ms.radial_y(wi, L, angle, sub, fc)[0]), left, right, wi, sub,
+        length = b.solve_stub(lambda L: complex(ms.radial_y(wi, L, angle, sub, fc)[0]), left, right, wi, sub,
                                fc, bk, l0, f"stub {idx + 1}: ", 0.6 * l0, 1.4 * l0)
         zw, _ = ms.line(wi, sub, fc)
         bw = ms.beta(wi, sub, fc)
