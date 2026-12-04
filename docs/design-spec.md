@@ -50,6 +50,7 @@ substrate (§11).
 | D20 | Filter wizard (M11) | Distributed microstrip filters only (LP/HP/BP/BS, several topologies each); prototypes Butterworth, Chebyshev, Bessel, Gaussian, linear phase 0.5°/0.05°; **closed-form corrections only** (no optimisation on the circuit model); **Chebyshev ladders odd order only** (user decisions 2026-11-28). Output = a normal GEM schematic (§14). **Amended M12 (user 2026-11-29):** the coupled-resonator arrays (hairpin, interdigital) end with a bounded tuning step on the full GEM circuit model (lengths ±4 %, gaps ±25 %, taps), because per-resonator extraction leaves 1–3 % detuning and cannot see couplings between non-adjacent resonators (§14.5) |
 | D21 | Multi-conductor coupled lines (M12) | `MCLIN3` … `MCLIN24`: N parallel strips, per-line widths and gaps; quasi-static method of moments (exact image Green's function) + modal multi-conductor line solution, Kirschning–Jansen dispersion per mode (§9.2). The hairpin and interdigital filters use one such block over all lines |
 | D24 | Filter wizard limit-mask mode (M14) | Optional mode: user limits on \|S21\| / \|S11\| → type, edges and ripple from the mask; search with the **ideal (lossless, distributed) model**, **verify** the shortlist with the GEM lossy circuit model; rank: meets the mask in GEM, then **fewest resonators, then lowest passband loss**, then smallest area; **margin 1 dB** default (user-settable) on every limit; approximations tried **Chebyshev + Butterworth** unless the user fixes one; topology automatic unless the user picks one (then only the order is searched) (user decisions 2026-12-03; §14.8) |
+| D25 | Coupler wizard (M15) | Wilkinson (1–4 sections Cohn/Chebyshev, unequal split for one section), branch-line and rat-race (any split, single section), coupled-line coupler (1/3/5 sections, maximally flat). **1-to-N: both** a corporate tree of 2-way blocks (Wilkinson, branch-line, rat-race; weighted splits) and a single-stage N-way Wilkinson with star resistors (ideal circuit only, not planar). **Lumped compensation** capacitors at the ends of a single coupled section for directivity. **Chip resistors**, 0603 default, package selectable, nearest E24 value reported (user decisions 2026-12-04). Closed-form corrections for tees and corners; loops closed against the placer; the compensated coupler (C, odd-mode impedance) and tree output phases are set on the GEM circuit model (§15) |
 | D23 | Via model (M13) | EM-characterised: Goldfarb–Pucel × k(W/H, D/H) of the line attached to the via, from an openEMS table (§9.1); EM mesher refines the drill and pad (ViaCells, §8.3) (user 2026-11-29) |
 | D22 | Hairpin U-turns (M12) | Curved (one 180° `MCURVE`, EM-characterised) instead of two square `MBEND`s: the Gupta square-corner model has no length and decides a hairpin's centre frequency (V14 +4.1 % vs EM; centreline model −8.7 %). An EM-characterised MBEND table is planned together with the MSTEP table (user 2026-11-29; §13 Q8, Q11) |
 | D18 | Run options (M8) | Any SP/EMSETUP/substrate/element parameter can be overridden without editing the schematic (`--set 'TARGET: Key=value'`, shortcut flags); same parser and validation as the schematic; the API (`gem.options`) is shared with the planned GUI |
@@ -300,7 +301,7 @@ local x-axis (swaps left/right) — the only handedness control.
 | `MCURVE` | 1,2 | **W**, **Angle**, **Radius** (centreline) | arc | EM-characterised equivalent line (hammerstad, §9.1); MLIN of length R·\|θ\| (ideal) |
 | `MTAPER` | 1,2 | **W1**, **W2**, **L** | trapezoid (linear taper, centre-aligned) | cascade of ≥20 MLIN sections, each ≤ λg/50 at f_stop |
 | `MRSTUB` | 1 | **Wi** (feed width), **L** (input edge → outer arc, on axis), Angle=60 (sector, 0<A<180) | sector, input = straight edge of width Wi | March radial line (Bessel J/Y) with effective radii (qucsator msrstub) |
-| `MSTEP` | 1,2 | **W1**, **W2** | none (lines abut, centre-aligned) | Gupta (Gupta–Garg–Bahl) step: L1–C–L2 |
+| `MSTEP` | 1,2 | **W1**, **W2**; Offset (lateral offset of line 2's centre, + = left; layout only, \|Offset\| < (W1+W2)/2) | none (lines abut; centre-aligned unless Offset) | Gupta (Gupta–Garg–Bahl) step: L1–C–L2 (offset not modelled, info note) |
 | `MOPEN` | 1 | **W** | none | Kirschning–Jansen–Koster open-end ΔL → shunt C |
 | `MGAP` | 1,2 | **W**, **S** | none (pins S apart) | Kirschning–Jansen–Koster gap π-network |
 | `MTEE` | 1,2,3 | **W1**, **W2**, **W3**, Flip=0 | junction rectangle | Hammerstad T-junction (transformers, shunt B, arm lines) |
@@ -891,6 +892,7 @@ EM run times (4–4.5 GHz, 2 excitations): V14 20 min (0.33 Mcells), V15 41 min
 | M7 | Lumped R/L/C in layout and EM (pads + openEMS lumped element), mixed lumped/microstrip example (Wilkinson); EM port reference fix; EM-characterised MCURVE correction | Circuit vs EM for the mixed examples; MCURVE S11 within 2 dB of converged EM — **done**: V12 isolation +2.3 %, S21 within 0.12 dB; V11 S11 within 1.4 dB in the fit band (2.1 dB at 3 GHz); gap table redone after the port fix |
 | M8 | Wideband dielectric (`MSUBW`, causal Debye fit, circuit + openEMS Debye material); run-option overrides and plot options (CLI + API for the GUI); simple examples and V13 to 6 GHz | Circuit vs EM to 6 GHz on wideband FR4; EM loss tracks the circuit over the band (was flat with the single-frequency conductivity) — **done** except V13: resonances/notches within 1.2 % to 6 GHz, line loss within 0.02 dB to 3 GHz (+16 % at 6 GHz, explained); V13 cutoff +3.6 % with the MSTEP fits clamped at their range ends (−9.4 % unclamped; §13 Q8) |
 | M9 | KiCad footprint export of the generated layout | Generated footprint imports into pcbnew; copper matches the simulated layout — **done**: footprint + symbol + parts list; all examples load in pcbnew, 0 DRC violations with distinct nets per pad, copper area equal to the layout |
+| M15 | Coupler wizard: Wilkinson (multi-section, unequal), branch-line, rat-race, coupled-line coupler (multi-section, compensation capacitors); 1-to-N trees and star; general element graphs (`Chains`) with net labels, ground and multi-port boards; loop closure against the placer; GUI window and `gem coupler` | Designs close in layout, load through kicad-cli unchanged, meet the split in the GEM model; EM reference cases V18–V22 (§15.7) — implemented; EM: branch-line, rat-race pass (≤ 2.5 %); compensated coupler directivity pass, band centre 24 % low (§13 Q14); Wilkinson 7 % low (§13 Q13) |
 | M14 | Filter wizard limit-mask mode: mask parser (text, CLI `--mask`), type/edge analysis, design centring, ideal-model search over topology / approximation / ripple / order, GEM-model verification and ranking; mask plot with the candidate's curves; candidate list in the GUI | LP / HP / BP / BS masks give designs that meet the mask in the GEM lossy model where physically possible; reasons reported for the rest (tests, §14.8) |
 | M13 | EM-characterised via model (table over W/H × D/H), via mesh refinement in EM (ViaCells + pad rule), engine passes attached line widths to element models; wizard stub/interdigital designs use the same via model | Via table converged (refine 2 → 3 ≤ 2 %); V6 notch circuit vs EM within 0.5 % (was 1.2 %); V17 interdigital within 1.5 % (was 3.1 %) |
 | M12 | Multi-conductor coupled lines (MCLINn); hairpin rebuilt on one coupled block with curved U-turns; interdigital filter; coupled-resonator design (in-place extraction + final tuning, D20 amended) | MTL validated against HJ/KJ/MCLIN and the M11 hairpin's EM bandwidth; GEM model of hairpin / interdigital on the prototype (edges 0.5 %, in-band S11 < −11 dB); EM reference cases V14 (new) and V17 |
@@ -977,6 +979,21 @@ Open (defaults in place, revisit when relevant):
    are a minor part. Candidate fix: an EM-characterised via model
    (inductance vs D, pad, H, Er, mesh-converged) like the gap table — to be
    decided by the user.
+
+13. **Wilkinson arm length in EM (M15):** the arms are 7 % long in EM (V18, V22). Options: (a)
+   EM-characterise the MCURVE phase again for W/H ≈ 1 (the table interpolates
+   between W/H 0.5 and 1.9; the M15 test shows half the model's shortening) and
+   an MTEE junction table for a narrow line meeting a pad-width branch / a wide
+   input branch; (b) lay the arms out with mitred bends and straight lines only;
+   (c) accept and correct the Wilkinson arm length empirically from V18.
+
+14. **Compensated coupler band centre (M15):** the compensated coupler (V21) has the right directivity and
+   coupling at f0 in EM, but its coupling peak is at 1.61 GHz (circuit 2.13
+   GHz): in EM the region between the capacitor tees and the section (line B's
+   bend next to line A, the capacitor) couples as well, so the shortening of
+   the section that centres the circuit model does not centre the EM response.
+   Options: model the end region as coupled lines (MCLIN up to the capacitor
+   tee), or place the capacitors on the section ends with a different layout.
 
 ## 14. Component wizards (M11)
 
@@ -1187,3 +1204,143 @@ ranked designs (response, elements, schematic and layout follow); the
 response plot shows the limits (forbidden side of S21 limits shaded, margin
 dotted) with the lumped, ideal and GEM curves. Export writes the mask into
 the schematic's header text.
+
+## 15. Coupler wizard (M15, D25)
+
+### 15.1 Overview
+`gem.synth.coupler`; GUI *Tools > Coupler wizard* (`gem/gui/coupler_wizard.py`);
+CLI `gem coupler --type wilkinson|branchline|ratrace|coupled --f0 2GHz
+[--coupling dB | -n N --weights 1,2,1] [--sections k] [--opt 'Key=value'] …`.
+Same window structure as the filter wizard (no limit-mask mode): type, split
+and options on the left; response (ideal and GEM circuit model; magnitudes and
+the output phase differences), element table, schematic and layout previews
+on the right; export writes a normal GEM schematic.
+
+Split: with 2 outputs, *coupling* is the power at output 2 (the coupled port)
+below the input (default 3.01 dB; 10 dB for coupled lines); with N outputs,
+power *weights* (default equal). Ports: P1 input; outputs P2…; the isolated /
+Δ port of a hybrid is P4 (or a chip-R load, option `isolated=load`; always a
+load inside trees). Options: `style` tree|star, `isolated` port|load, `pkg` /
+`cpkg` chip package (0603 default), `comp` 1|0, `rk` corner radius / W
+(default 1.5), `via_d`, `gap` (minimum output line gap, default
+max(3H, 2W0)), `equalize` 1|0.
+
+### 15.2 Types and closed-form values
+- **Wilkinson**, one section: Pozar's unequal-split formulas
+  (K² = P3/P2: Z03 = Z0 √((1+K²)/K³), Z02 = K² Z03, R = Z0 (K + 1/K),
+  λ/4 output transformers to Z0√K and Z0/√K). 2–4 sections (equal split):
+  arms of an equiripple quarter-wave transformer 2Z0 → Z0 over the band
+  `bw` (binomial start, minimax by least squares), resistors by matching the
+  odd mode (input junction = virtual ground) over the same band (Cohn). The
+  resistor nearest the input is the smallest. Values: R exact, nearest E24
+  reported.
+- **Branch-line**: series arms Z0 √(1−c²), shunt arms Z0 √(1−c²)/c
+  (c² = coupled power); ports through (−90°), coupled (−180°), isolated.
+- **Rat-race**: ring Σ → O1 (λ/4, Za), O1 → Δ (3λ/4, Zb), Δ → O2 (λ/4, Za),
+  O2 → Σ (λ/4, Zb); outputs in phase from Σ. Equal split Za = Zb = √2 Z0;
+  unequal: Za, Zb solved on the ideal ring for a matched Σ and the power ratio.
+- **Coupled lines** (backward coupler; P1 in, P2 through, P3 coupled next to
+  the input, P4 isolated): one section Z0e/Z0o from the voltage coupling;
+  3 or 5 sections maximally flat (Pozar §7.6: mid-band coupling, the even
+  derivatives vanish), centred on a common gap axis and joined by `MSTEP`
+  with `Offset` (lines that would not overlap are reported). W, S from the
+  Kirschning–Jansen model at f0.
+
+### 15.3 Lumped compensation (coupled lines, one section)
+The odd mode is faster than the even mode in microstrip, which ruins
+directivity. Capacitors C between the lines at both ends load only the odd
+mode (2C to the virtual ground): shunt B = 2ωC, line (Zo, θo), shunt B is a
+line with cos θeq = cos θo − B Zo sin θo, Zeq = Zo sin θo / sin θeq. Setting
+θeq = θe and Zeq = Z0o gives the line's odd impedance Z0o sin θe / sin θo and
+C = (cos θo − cos θe) / (2ω Zo sin θo). Layout: a tee on line A one width
+plus a clearance (max(S, 0.2 mm)) before the section, line B jogs down with
+square bends to a tee under it, the chip capacitor (package `cpkg`) and a
+pad-width line join the tee branches. The section is shortened by the
+electrical length from the capacitor tee to the section (both ends), so the
+whole structure is 90° in the even mode. The tees and the jog are not at the
+line ends, so C (directivity at f0) and the odd-impedance target (coupling at
+f0) are then tuned on the GEM circuit model (secant on the coupling, 1-D
+minimisation of |S41| per step). 1.6 mm FR4, 2 GHz: directivity at f0
+21–25 dB and ≥ 18.5 dB over ±20 % for 10 / 15 / 20 dB (uncompensated 13 / 7 /
+4 dB at f0); coupling peak within 2 % of f0 (10 dB: +6 %).
+
+### 15.4 Layout construction
+Blocks are `Chains` (§15.5) closed by net labels. Corrections as in the filter
+wizard: tee arms from the Hammerstad MTEE reference planes, corners as
+EM-characterised `MCURVE` (R = rk·W) or, where curves do not fit the arm
+(wide, low-impedance arms), mitred `MBEND` (Miter 0.5) — reported as info.
+Loops (Wilkinson arm pairs with the resistor, the rat-race ring, the
+compensation capacitors) are closed by **solving free straight lengths
+against the layout placer**: the placer reports closure offsets instead of
+errors (`place(design, closures=[])`), positions are linear in straight
+lengths, so Newton with a finite-difference Jacobian converges in two steps.
+Each arm keeps its electrical length (a rise moves to the fall). Lengths that
+close loops are written with 0.1 µm resolution (`_fine`; all others 1 µm) so
+the schematic closes within the placer's 1 µm tolerance.
+- Wilkinson: input tee with the main line vertical; each arm goes out from
+  the axis, along +x, back and into the main line of a junction tee (travel
+  +x); the tee branches face each other and carry the vertical chip resistor;
+  extra unknown: the junction tees symmetric about the axis. Outputs leave on
+  the main line (a wide output on the tee branch detuned the match by 8 %);
+  unequal outputs' λ/4 transformers jog apart first (no coupled run). The
+  two-way divider's outputs jog to a gap of `gap`.
+- Branch-line: rectangle, exact by symmetry. Rat-race: rectangle with Σ on
+  the left, O1 on top, Δ and O2 on the bottom; two straights of the 3λ/4 arm
+  close the ring.
+- Trees: each 2-way block is placed alone to get its output positions and
+  extent; children start right of the block, outputs jog apart so subtrees
+  clear by `gap`; all leaves run to a common x (EM ports must be outermost).
+  Output phases are equalised at f0 on the GEM model with delay bumps
+  (mitred-bend U-bumps, ≤ 4 W0 high, room reserved in the tree) in the
+  output lines that lead (0–360° of delay), refined twice on the GEM model;
+  branch-line trees are equalised too (quadrature per stage). Port feeds
+  that do not reach the layout edge are lengthened, all outputs by the same
+  amount (phases kept).
+- Star N-way Wilkinson: ideal TLIN arms, resistors without footprint, ideal
+  90° Z0 feeds (a PORT needs a single pin): circuit only, warning.
+
+### 15.5 Element graphs (`Chains`)
+`chain.Chains` holds rows (start port or label → parts with hung branches →
+end port, label or terminating part). Rows join by net labels (`label(name)`
+ends a hung chain); the label `GND` makes the ground net (ideal loads).
+`Board.ports` gives any number of ports with their impedances. The schematic
+draws each row, measures it and redraws it lower when it reaches into the
+rows above (rows that start at a tee branch run vertically). Rows joined by
+a label used only twice are merged. Chip parts carry `Pkg` as a symbol field.
+
+### 15.6 GEM-model results (1.6 mm FR4, tanδ 0.02, 2 GHz)
+Ideal models meet the split exactly. GEM model at f0: Wilkinson S11 −30 dB,
+isolation 29 dB, match null +4 % (resistor pads and junctions); branch-line
+and rat-race centred within 1 %, S11 −28 / −30 dB, isolation 38 / 34 dB;
+6 dB unequal splits within 0.4 dB of the target; Wilkinson 1:4 tree S11
+−24 dB, phases equal; 10 dB compensated coupler: coupling −10.0 dB,
+directivity 21 dB at f0.
+
+### 15.7 EM validation
+V18 Wilkinson, V19 branch-line, V20 rat-race, V21 compensated 10 dB coupler,
+V22 Wilkinson 1:4 tree (`tools/gen_examples.py --couplers`; 1.6 mm FR4
+MSUBW, 2 GHz design; EM default mesh, port 1 excited, V18 also port 2).
+`tools/coupler_em_report.py [--plots]` prints the table below and writes
+`<name>.gem/circuit_vs_em.png`.
+
+| ID | Quantity | GEM circuit | EM | Verdict |
+|---|---|---|---|---|
+| V19 branch-line | S11 / S41 null; S21, S31 @f0; ∠S31−∠S21 | 2.02 / 2.01 GHz; −3.26, −3.57 dB; −90.0° | 1.99 / 1.99 GHz; −3.10, −3.76 dB; −89.9° | **pass** (−1.5 / −1.0 %; 0.2 dB) |
+| V20 rat-race | Δ (S41) null; S21, S31 @f0; phase; S11 @f0 | 2.00 GHz; −3.34, −3.25 dB; 0.0°; −29.6 dB | 1.95 GHz; −3.34, −3.23 dB; 1.5°; −37.2 dB | **pass** (−2.5 %; 0.02 dB) |
+| V18 Wilkinson | S11 / S32 null; S21, S31 @f0; S32 @f0 | 2.08 / 2.08 GHz; −3.33 dB; −28.8 dB | 1.86 / 1.88 GHz; −3.51 dB; −27.8 dB | **fail**: nulls −10.6 / −9.6 %, the design sits 7 % low in EM; split exact |
+| V22 Wilkinson 1:4 | S11 null; S_k1 @f0; phase spread | 2.06 GHz; −6.64 dB; 0° | 1.85 GHz; −6.66…−6.89 dB; 2.0° | split / phase pass; match null −10 % (as V18) |
+| V21 coupler 10 dB, C comp. | S31 @f0; S31 peak; S41 @f0; directivity @f0 / min 1.6–2.4 GHz | −10.02 dB; 2.13 GHz; −31.0 dB; 21.0 / 18.7 dB | −10.41 dB; 1.61 GHz; −30.7 dB; 20.3 / 19.1 dB | directivity **pass**; coupling at f0 0.4 dB low; coupling peak 24 % low in EM (§13 Q14) |
+
+Run times: V19 26 s, V20 2 min, V18 18.5 min (2 excitations), V21 28 min,
+V22 36 min (3.7 Mcells).
+
+V18 analysis: the arms' physical centreline is 99.5° at 2 GHz; EM sees ≈ 97°
+(the null at 1.86 GHz), the circuit model 90°. The circuit subtracts 5.3°
+for the three curves and ≈ 4° for the two tee junctions (MTEE reference-plane
+extents shorter than the physical half widths). A separate EM test (70 Ω,
+W = 1.57 mm, four 90° curves at R = 1.5 W against a straight line of the same
+centreline length) gives 0.92° shortening per curve in EM against 1.75° in
+the MCURVE model, i.e. the curve correction explains ≈ 2.5° per arm; the
+rest is the junctions. Branch-line (tees only, wide branches) and rat-race
+(tees on the main line, 4 curves over 1.5 λ) are not sensitive to this.
+See §13 Q13.

@@ -45,6 +45,42 @@ class Board:
     z1: float = 50.0
     z2: float = 50.0
     lines: list[str] = field(default_factory=list)
+    ports: dict[int, float] | None = None   # multi-port boards (Chains): port number -> Z
+
+    def port_z(self, n: int) -> float:
+        if self.ports is not None:
+            return self.ports[n]
+        return self.z1 if n == 1 else self.z2
+
+    def port_numbers(self) -> list[int]:
+        return sorted(self.ports) if self.ports is not None else [1, 2]
+
+
+LUMPED = ("R", "L", "C")
+
+
+GND = "GND"
+
+
+def label(name: str) -> Part:
+    """Pseudo-part ending a sequence in a net label (Chains)."""
+    return Part("LABEL", {"name": name}, pin_out=None)
+
+
+@dataclass
+class Row:
+    """One drawn chain of a Chains graph: from a port or label, through parts, to a port, a label
+    or a terminating part (end=None)."""
+    start: tuple[str, Any]                  # ("port", n) | ("label", name)
+    parts: list[Part]
+    end: tuple[str, Any] | None = None
+
+
+@dataclass
+class Chains:
+    """General graph (couplers, dividers): rows of chains joined by net labels; any number of
+    ports. Tee branches may hang chains that end in labels (`label(name)`)."""
+    rows: list[Row]
 
 
 @dataclass
@@ -119,12 +155,17 @@ def fmt_value(v: Any, kind: Kind) -> str:
 
 
 def value_string(p: Part) -> str:
+    if p.etype in LUMPED:                     # Device-style value text; Pkg as a field
+        return str(p.params["_value"])
     cls = REGISTRY[p.etype]
     out = []
     for prm in cls.params:
         v = p.params.get(prm.name)
         if v is None or (not prm.required and prm.default is not None and v == prm.default):
             continue                      # defaults are left out (shorter schematic texts)
+        if prm.kind is Kind.LENGTH and p.params.get("_fine"):
+            out.append(f"{prm.name}={round(v * 1e3, 4):g}mm")    # loop-closing straight: 0.1 um
+            continue
         out.append(f"{prm.name}={fmt_value(v, prm.kind)}")
     return ", ".join(out)
 
@@ -133,8 +174,13 @@ def walk(parts):
     if isinstance(parts, Array):
         yield from parts.items()
         return
+    if isinstance(parts, Chains):
+        for r in parts.rows:
+            yield from walk(r.parts)
+        return
     for p in parts:
-        yield p
+        if p.etype != "LABEL":
+            yield p
         for seq in p.hang.values():
             yield from walk(seq)
 
@@ -151,6 +197,9 @@ def number(parts: list[Part]) -> None:
 def _chain(nets: list, start, seq: list[Part]):
     cur = start
     for p in seq:
+        if p.etype == "LABEL":
+            nets.append([cur, ("#L", p.params["name"])])
+            return None
         nets.append([cur, (p.ref, p.pin_in)])
         for pin, sub in p.hang.items():
             _chain(nets, (p.ref, pin), sub)
@@ -162,6 +211,8 @@ def _chain(nets: list, start, seq: list[Part]):
 
 def _nets(parts) -> list[list[tuple[str, str]]]:
     nets: list[list[tuple[str, str]]] = []
+    if isinstance(parts, Chains):
+        return _chains_nets(parts)
     if isinstance(parts, Array):
         _array_nets(parts, nets)
     else:
@@ -175,6 +226,46 @@ def _nets(parts) -> list[list[tuple[str, str]]]:
             if node in seen:
                 raise ValueError(f"pin {node[0]}.{node[1]} is connected twice")
             seen.add(node)
+    return nets
+
+
+def _node(end) -> tuple[str, str]:
+    kind, v = end
+    return (f"P{v}", "1") if kind == "port" else ("#L", v)
+
+
+def _chains_nets(c: Chains) -> list[list[tuple[str, str]]]:
+    raw: list = []
+    for r in c.rows:
+        end = _chain(raw, _node(r.start), r.parts)
+        if r.end is not None:
+            if end is None:
+                raise ValueError(f"row from {r.start} terminates before its end {r.end}")
+            raw.append([end, _node(r.end)])
+    parent: dict = {}
+
+    def find(x):
+        parent.setdefault(x, x)
+        while parent[x] != x:
+            parent[x] = parent[parent[x]]
+            x = parent[x]
+        return x
+    for a, b in raw:
+        parent[find(a)] = find(b)
+    groups: dict = {}
+    for a, b in raw:
+        for x in (a, b):
+            groups.setdefault(find(x), set()).add(x)
+    nets = []
+    for g in groups.values():
+        real = sorted(x for x in g if x[0] != "#L")
+        if real:
+            if ("#L", GND) in g:
+                real.append(("#GND", ""))       # ground net (named GND in the netlist)
+            nets.append(real)
+    lone = [g for g in groups.values() if all(x[0] == "#L" for x in g)]
+    if lone:
+        raise ValueError(f"label(s) {sorted(x[1] for g in lone for x in g)} connect no pin")
     return nets
 
 
@@ -198,19 +289,28 @@ def _array_nets(a: Array, nets: list) -> None:
 def netlist(parts: list[Part], board: Board) -> str:
     """KiCad XML netlist (as kicad-cli exports it) of the chain with substrate, sweep and ports."""
     number(parts)
-    comps = [("SUB1", board.sub_type, board.sub_value), ("SIM1", "SP", board.sweep_value),
-             ("P1", "PORT", f"Num=1, Z={board.z1:g}Ohm"), ("P2", "PORT", f"Num=2, Z={board.z2:g}Ohm")]
-    comps += [(p.ref, p.etype, value_string(p)) for p in walk(parts)]
+    comps = [("SUB1", board.sub_type, board.sub_value, {}), ("SIM1", "SP", board.sweep_value, {})]
+    comps += [(f"P{n}", "PORT", f"Num={n}, Z={board.port_z(n):g}Ohm", {}) for n in board.port_numbers()]
+    comps += [(p.ref, p.etype, value_string(p), part_fields(p)) for p in walk(parts)]
     out = ["<export version=\"E\"><components>"]
-    for ref, part, value in comps:
-        out.append(f"<comp ref=\"{ref}\"><value>{escape(value)}</value><fields/>"
+    for ref, part, value, flds in comps:
+        fx = "".join(f"<field name=\"{k}\">{escape(v)}</field>" for k, v in flds.items())
+        out.append(f"<comp ref=\"{ref}\"><value>{escape(value)}</value><fields>{fx}</fields>"
                    f"<libsource lib=\"gem_rf\" part=\"{part}\" description=\"\"/></comp>")
     out.append("</components><nets>")
     for i, nodes in enumerate(_nets(parts), 1):
-        nx = "".join(f"<node ref=\"{r}\" pin=\"{p}\"/>" for r, p in nodes)
-        out.append(f"<net code=\"{i}\" name=\"N{i}\">{nx}</net>")
+        name = GND if ("#GND", "") in nodes else f"N{i}"
+        nx = "".join(f"<node ref=\"{r}\" pin=\"{p}\"/>" for r, p in nodes if r != "#GND")
+        out.append(f"<net code=\"{i}\" name=\"{name}\">{nx}</net>")
     out.append("</nets></export>")
     return "".join(out)
+
+
+def part_fields(p: Part) -> dict[str, str]:
+    """Extra symbol fields (chip parts: package)."""
+    if p.etype in LUMPED and p.params.get("Pkg"):
+        return {"Pkg": str(p.params["Pkg"])}
+    return {}
 
 
 def to_design(parts: list[Part], board: Board):
@@ -256,10 +356,16 @@ def _orient(sch, p: Part, travel: tuple[float, float]) -> tuple[int, str | None]
 def _place_chain(sch, start, travel, seq: list[Part]):
     cur, d = start, travel
     for p in seq:
+        if p.etype == "LABEL":                # stub + net label
+            q_ = (round(cur[0] + d[0] * 5.08, 3), round(cur[1] + d[1] * 5.08, 3))
+            sch.wire(cur, q_)
+            ang = {(1, 0): 0, (-1, 0): 180, (0, -1): 90, (0, 1): 270}.get(tuple(d), 0)
+            sch.label(p.params["name"], q_, ang)
+            return None, None
         rot, mir = _orient(sch, p, d)
         gap = 2.54 if p.etype in ("MOPEN", "MVIA") else None
         pins = sch.attach(cur, p.etype, p.ref, value_string(p) if p.etype != "PORT" else p.params["value"],
-                          pin=p.pin_in, d=d, rot=rot, mirror=mir, gap=gap)
+                          pin=p.pin_in, d=d, rot=rot, mirror=mir, gap=gap, fields=part_fields(p))
         dirs = _pin_dirs(p.etype)
         for pin, sub in p.hang.items():
             hd = tuple(round(v) for v in sch._xform(dirs[pin], rot, mir))
@@ -276,8 +382,41 @@ def _place_chain(sch, start, travel, seq: list[Part]):
 
 
 def _port(board: Board, n: int) -> Part:
-    return Part("PORT", {"value": f"Num={n}, Z={board.z1 if n == 1 else board.z2:g}Ohm"}, ref=f"P{n}",
-                pin_out=None)
+    return Part("PORT", {"value": f"Num={n}, Z={board.port_z(n):g}Ohm"}, ref=f"P{n}", pin_out=None)
+
+
+def _place_chains(s, c: Chains, board: Board, x0: float, y0: float) -> None:
+    """Rows top to bottom: start (port or label), the chain with its hung branches, end (port or
+    label). A row may run in any direction (tee branches turn it), so each row is drawn, measured
+    and, if it reaches into the rows above, drawn again lower (whole row shifted)."""
+    from ..kicad_sch import snap_up
+
+    def draw(r, y):
+        if r.start[0] == "port":
+            n = r.start[1]
+            pins = s.place("PORT", f"P{n}", f"Num={n}, Z={board.port_z(n):g}Ohm", pin="1", to=(x0, y))
+            cur = pins["1"]
+        else:
+            cur = (x0, y)
+            s.label(r.start[1], cur, 180)
+        cur, d = _place_chain(s, cur, (1, 0), r.parts)
+        if r.end is not None and cur is not None:
+            _place_chain(s, cur, d, [_port(board, r.end[1]) if r.end[0] == "port" else label(r.end[1])])
+
+    floor = y0
+    for r in c.rows:
+        state = (len(s.items), len(s.boxes), dict(s.owner), set(s.used), len(s.texts))
+        y = floor
+        for _ in range(4):
+            draw(r, y)
+            new = [b[1] for b in s.boxes[state[1]:]] + [pt[1] for pt in s.owner if pt not in state[2]]
+            top = min(new, default=y)
+            if top >= floor - 2.54 - 1e-6:
+                break
+            s.items[state[0]:], s.boxes[state[1]:], s.texts[state[4]:] = [], [], []
+            s.owner, s.used = dict(state[2]), set(state[3])
+            y = snap_up(y + (floor - top) + 2.54)
+        floor = snap_up(max(pt[1] for pt in s.owner) + 15.24)
 
 
 ROW = 5.08          # array schematic: line pitch (= MCLIN / MCLINn symbol pitch)
@@ -360,6 +499,9 @@ def schematic(parts, board: Board):
         s.header(board.lines, (board.sub_type, board.sub_value), board.sweep_value)
         if isinstance(parts, Array):
             _place_array(s, parts, board, x0 + 20.32, y0 + 15.24)
+            return s
+        if isinstance(parts, Chains):
+            _place_chains(s, parts, board, x0, y0)
             return s
         p1 = s.place("PORT", "P1", f"Num=1, Z={board.z1:g}Ohm", pin="1", to=(x0, y0))
         cur, d = _place_chain(s, p1["1"], (1, 0), parts)

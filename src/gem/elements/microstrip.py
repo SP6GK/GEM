@@ -175,21 +175,31 @@ class MCURVE(_Physical):
 class MSTEP(_Physical):
     name = "MSTEP"
     pins = ("1", "2")
-    params = (W("W1"), W("W2"), SUBST)
+    params = (W("W1"), W("W2"),
+              Param("Offset", Kind.LENGTH, default=0.0,
+                    doc="lateral offset of line 2's centre (+ = left of travel); layout only"), SUBST)
     ref_prefix = "ST"
     description = "Microstrip width step"
     example_value = "W1=3.05mm, W2=1mm"
+
+    @classmethod
+    def validate(cls, p: dict[str, Any]) -> None:
+        if abs(p.get("Offset", 0.0)) > (p["W1"] + p["W2"]) / 2 - 1e-9:
+            raise ParamError("Offset must leave the two lines overlapping (|Offset| < (W1+W2)/2)")
 
     @classmethod
     def pin_width(cls, p, pin):
         return p["W1"] if pin == "1" else p["W2"]
 
     @classmethod
-    def geometry(cls, p):   # zero length: the two lines abut, centre-aligned
-        return LocalGeometry([], {"1": PinFrame(0, 0, PI, p["W1"]), "2": PinFrame(0, 0, 0.0, p["W2"])})
+    def geometry(cls, p):   # zero length: the two lines abut (centre-aligned unless Offset)
+        return LocalGeometry([], {"1": PinFrame(0, 0, PI, p["W1"]),
+                                  "2": PinFrame(0, p.get("Offset", 0.0), 0.0, p["W2"])})
 
     @classmethod
     def circuit(cls, p, subst, freq, ctx):
+        if p.get("Offset"):
+            ctx.note("step offset is not modelled (centre-aligned Gupta step)")
         if ctx.hammerstad:
             r = max(p["W1"], p["W2"]) / min(p["W1"], p["W2"])
             if r > hm.STEP_R_MAX_C:

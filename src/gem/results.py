@@ -13,6 +13,13 @@ STYLES = ["-", "--", ":", "-."]
 def write_touchstone(net: rf.Network, path_stem: Path) -> Path:
     """Write <stem>.sNp; returns the file path."""
     path_stem.parent.mkdir(parents=True, exist_ok=True)
+    z0 = np.asarray(net.z0)
+    if not np.allclose(z0, z0.flat[0]):
+        # incomplete EM matrix (subset of ports excited): it stays referenced to the measured port-line
+        # impedances (cannot be renormalised with unknown entries); Touchstone v1 takes one reference,
+        # the mean is written (the per-port values differ by < 1 % for lines matched to the PORT Z)
+        net = net.copy()
+        net.z0 = np.full(z0.shape, float(np.mean(np.real(z0))))
     net.write_touchstone(filename=path_stem.name, dir=str(path_stem.parent), skrf_comment=False)
     return path_stem.with_suffix(f".s{net.nports}p")
 

@@ -248,9 +248,10 @@ def shorted_stub_y(w: float, via_d: float, sub: Substrate, f: float):
 
 
 @_quiet
-def bend_phase(w: float, sub: Substrate, f: float) -> float:
-    """Electrical length [rad] of a square 90° MBEND (Gupta L-C-L) on a line of width w."""
-    l, c = hm.bend90_lc(w, sub.at(f), 0.0)
+def bend_phase(w: float, sub: Substrate, f: float, miter: float = 0.0) -> float:
+    """Electrical length [rad] of a 90° MBEND (Gupta L-C-L; mitred: the circuit model's fit) on a
+    line of width w."""
+    l, c = hm.bend90_lc(w, sub.at(f), miter)
     z, _ = line(w, sub, f)
     om = 2 * math.pi * f
     return (om * 2 * l / z + om * c * z) / 2

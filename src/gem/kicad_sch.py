@@ -54,8 +54,9 @@ class Sch:
             x = -x
         return (x, y)
 
-    def place(self, sym, ref, value, *, at=None, pin=None, to=None, rot=0, mirror=None):
-        """Place a symbol by origin (at) or so that `pin` lands on point `to`."""
+    def place(self, sym, ref, value, *, at=None, pin=None, to=None, rot=0, mirror=None, fields=None):
+        """Place a symbol by origin (at) or so that `pin` lands on point `to`; fields: extra hidden
+        properties (e.g. Pkg of a chip part)."""
         offs = {k: self._xform(v, rot, mirror) for k, v in pin_offsets(sym).items()}
         if at is None:
             ox, oy = offs[pin]
@@ -85,7 +86,8 @@ class Sch:
             f"    (property \"Value\" {q(value)} {vf})\n"
             f"    (property \"Footprint\" {q(fp)} (at {X} {Y} 0) {F_HIDE})\n"
             f"    (property \"Datasheet\" \"\" (at {X} {Y} 0) {F_HIDE})\n"
-            f"    {pins}\n"
+            + "".join(f"    (property {q(k)} {q(v)} (at {X} {Y} 0) {F_HIDE})\n" for k, v in (fields or {}).items())
+            + f"    {pins}\n"
             f"    (instances (project {q(self.name)} (path {q('/' + self.root_uuid)} (reference {q(ref)}) (unit 1))))\n"
             f"  )\n")
         pts = {k: (round(X + v[0], 3), round(Y + v[1], 3)) for k, v in offs.items()}
@@ -126,7 +128,7 @@ class Sch:
                               f"(stroke (width 0) (type default)) (uuid {q(self._uuid(key))}))\n")
 
     def attach(self, frm, sym, ref, value, *, pin="1", d=(1, 0), gap=None, rot=0, mirror=None, dy=0.0,
-               extra=0.0):
+               extra=0.0, fields=None):
         """Place `sym` so its `pin` sits `gap` away from point `frm` in direction d; wire them.
 
         For horizontal attachment without an explicit gap, the gap is chosen so
@@ -149,7 +151,7 @@ class Sch:
                     break
                 gap += GRID
         to = (round(frm[0] + d[0] * gap, 3), round(frm[1] + d[1] * gap + dy, 3))
-        pins = self.place(sym, ref, value, pin=pin, to=to, rot=rot, mirror=mirror)
+        pins = self.place(sym, ref, value, pin=pin, to=to, rot=rot, mirror=mirror, fields=fields)
         self.wire(frm, to)
         return pins
 

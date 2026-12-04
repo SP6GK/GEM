@@ -187,6 +187,7 @@ class App:
         menu = tk.Menu(root)
         tools = tk.Menu(menu, tearoff=0)
         tools.add_command(label="Filter wizard…", command=self.open_filter_wizard)
+        tools.add_command(label="Coupler wizard…", command=self.open_coupler_wizard)
         menu.add_cascade(label="Tools", menu=tools)
         root.config(menu=menu)
         root.protocol("WM_DELETE_WINDOW", self.on_close)
@@ -225,6 +226,8 @@ class App:
             row=3, column=2, columnspan=2, sticky="w")
         ttk.Button(f, text="Filter wizard…", command=self.open_filter_wizard).grid(
             row=4, column=1, sticky="w", padx=2, pady=2)
+        ttk.Button(f, text="Coupler wizard…", command=self.open_coupler_wizard).grid(
+            row=4, column=2, sticky="w", padx=2, pady=2)
 
         # sweep
         s = ttk.LabelFrame(p, text="Frequency sweep (from SP; edit to override)")
@@ -942,7 +945,15 @@ class App:
     # ---------------------------------------------------------------- wizards
     def open_filter_wizard(self):
         from .filter_wizard import FilterWizard
+        self.wizard = FilterWizard(self.root, *self._wizard_hooks(),
+                                   start_dir=str(self.sch.parent.parent) if self.sch else "")
 
+    def open_coupler_wizard(self):
+        from .coupler_wizard import CouplerWizard
+        self.coupler_wizard = CouplerWizard(self.root, *self._wizard_hooks(),
+                                            start_dir=str(self.sch.parent.parent) if self.sch else "")
+
+    def _wizard_hooks(self):
         def get_sub():
             if self.snap is None:
                 return None
@@ -954,7 +965,7 @@ class App:
             self.var_out.set("")
             self.load()
             self.root.lift()
-        self.wizard = FilterWizard(self.root, get_sub, on_open, start_dir=str(self.sch.parent.parent) if self.sch else "")
+        return get_sub, on_open
 
     # ---------------------------------------------------------------- config
     def _load_cfg(self) -> dict:

@@ -64,7 +64,10 @@ class Layout:
         return min(xs), min(ys), max(xs), max(ys)
 
 
-def place(design: Design) -> tuple[Layout | None, list[Diagnostic]]:
+def place(design: Design, closures: list | None = None) -> tuple[Layout | None, list[Diagnostic]]:
+    """Place the design. With a `closures` list, loop mismatches are appended to it as
+    (ref, pin, nref, npin, dx, dy, angle_error) instead of being errors (synthesis tools solve
+    their free lengths against them)."""
     diags: list[Diagnostic] = []
     els = {e.ref: e for e in design.elements}
     others = [e for e in design.elements if not REGISTRY[e.type].has_layout(e.params)]
@@ -131,6 +134,11 @@ def place(design: Design) -> tuple[Layout | None, list[Diagnostic]]:
                 dx, dy = got.x - pf.x, got.y - pf.y
                 ang_bad = (want_h is not None and got.heading is not None
                            and angle_diff(want_h, got.heading) > ANG_TOL)
+                if closures is not None:
+                    closures.append((ref, pin, nref, npin, dx, dy,
+                                     0.0 if want_h is None or got.heading is None
+                                     else angle_diff(want_h, got.heading)))
+                    continue
                 if math.hypot(dx, dy) > POS_TOL or ang_bad:
                     msg = (f"loop does not close between {ref}.{pin} and {nref}.{npin}: "
                            f"offset ({dx * 1e3:+.4f}, {dy * 1e3:+.4f}) mm")

@@ -436,6 +436,70 @@ def cmd_filter(args) -> int:
     return 0
 
 
+def cmd_coupler(args) -> int:
+    """Coupler / divider wizard on the command line (spec §15)."""
+    from .synth import coupler as C
+    from .synth import report as R
+    from .units import Kind, parse_value_string, to_si
+    if args.gui:
+        from .gui.coupler_wizard import run
+        return run()
+    if args.list:
+        for k, title in C.KINDS.items():
+            print(f"{k}: {title}")
+        print("options (--opt): " + "; ".join(f"{k}: {v}" for k, v in C.OPTIONS.items()))
+        return 0
+    try:
+        if args.sub_from:
+            sub = R.substrate_from_schematic(Path(args.sub_from))
+        else:
+            sub = R.substrate_from_text(args.sub or R.DEFAULT_SUB, args.sub_type)
+        opts: dict[str, str] = {}
+        for o in args.opt or []:
+            opts.update(parse_value_string(o))
+        weights = [float(x) for x in args.weights.replace(";", ",").split(",")] if args.weights else None
+        n = args.n or (len(weights) if weights else 2)
+        kind = C.canonical_kind(args.type)
+        coupling = args.coupling if args.coupling is not None else (10.0 if kind == "coupled" else 10 * math.log10(2))
+        spec = C.CouplerSpec(kind=kind, f0=_freq_arg(args.f0, "f0") or 2e9, z0=args.z0, n=n,
+                             coupling_db=coupling, weights=weights, sections=args.sections,
+                             bw=float(args.bw.strip().rstrip("%")) / 100 if args.bw else 0.4,
+                             feed=to_si(args.feed, Kind.LENGTH) if args.feed else 5e-3,
+                             options=C.parse_options(opts))
+        d = C.synthesize(spec, sub)
+    except (C.CouplerError, ValueError, OSError) as e:
+        print(f"gem coupler: {e}", file=sys.stderr)
+        return 2
+    print(d.title)
+    print(", ".join(f"P{k} {r}" for k, r in sorted(d.ports.items())))
+    for x in d.diags:
+        print(x)
+    if not d.ok:
+        return 1
+    print()
+    print(C.table_text(d))
+    start, stop, step = d.sweep(None, _freq_arg(args.stop, "stop"), None)
+    f = np.arange(start, stop + step / 2, step)
+    print()
+    si = d.ideal_response(f)
+    print(C.summary(d, f, si, "ideal model "))
+    sg = d.gem_response(f)
+    print(C.summary(d, f, sg, "GEM circuit "))
+    if args.no_write:
+        return 0
+    name = args.name or C.default_name(d)
+    folder = Path(args.out or ".") / name
+    path = d.write(folder, name, start, stop, step)
+    print(f"wrote {path}")
+    if args.plot:
+        from matplotlib.figure import Figure
+        fig = Figure(figsize=(9, 6.5))
+        C.draw(fig, d, {"ideal": (f, si), "GEM": (f, sg)})
+        fig.savefig(folder / "wizard_response.png", dpi=120)
+        print(f"wrote {folder / 'wizard_response.png'}")
+    return 0
+
+
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(prog="gem", description="KiCad RF schematic → circuit / openEMS simulation")
     sub = ap.add_subparsers(dest="cmd", required=True)
@@ -533,6 +597,29 @@ def main(argv: list[str] | None = None) -> int:
     mg.add_argument("--margin", help="dB every limit must be cleared by (default 1)")
     mg.add_argument("--pick", type=int, help="use candidate K of the ranked list (default 1)")
     fl.set_defaults(func=cmd_filter)
+    cp = sub.add_parser("coupler", help="coupler / divider wizard: Wilkinson, branch-line, rat-race, coupled lines")
+    cp.add_argument("--list", action="store_true", help="list coupler types and options")
+    cp.add_argument("--gui", action="store_true", help="open the wizard window (same as Tools > Coupler wizard)")
+    cp.add_argument("--type", default="wilkinson", help="wilkinson|branchline|ratrace|coupled")
+    cp.add_argument("--f0", help="centre frequency, e.g. 2GHz")
+    cp.add_argument("-n", type=int, help="number of outputs (1-to-N; default 2, or the number of --weights)")
+    cp.add_argument("--coupling", type=float, help="2 outputs: power at output 2 (coupled port) below the input "
+                                                   "[dB]; default 3.01 (10 for coupled lines)")
+    cp.add_argument("--weights", help="output power weights, e.g. '1,2,1' (N-way; overrides --coupling)")
+    cp.add_argument("--sections", type=int, default=1, help="Wilkinson 1..4 (equal split), coupled lines 1/3/5")
+    cp.add_argument("--bw", help="multi-section Wilkinson fractional bandwidth in %%, default 40")
+    cp.add_argument("--z0", type=float, default=50.0, help="port impedance [Ohm]")
+    cp.add_argument("--opt", action="append", metavar="'Key=value, ...'", help="options (see --list)")
+    cp.add_argument("--sub", help="substrate parameters (default 'Er=4.4, H=1.6mm, T=35um, TanD=0.02')")
+    cp.add_argument("--sub-type", default="MSUB", choices=("MSUB", "MSUBW"))
+    cp.add_argument("--sub-from", metavar="SCH", help="take the substrate from a GEM schematic")
+    cp.add_argument("--feed", help="port feed line length (default 5mm)")
+    cp.add_argument("--stop", help="sweep stop of the generated SP block (default 2 f0)")
+    cp.add_argument("--name", help="schematic name (default from type and split)")
+    cp.add_argument("-o", "--out", help="parent directory (schematic goes to <out>/<name>/)")
+    cp.add_argument("--no-write", action="store_true", help="only print the design")
+    cp.add_argument("--plot", action="store_true", help="also write wizard_response.png")
+    cp.set_defaults(func=cmd_coupler)
     ls = sub.add_parser("list", help="element types and their parameters")
     ls.add_argument("types", nargs="*", help="only these types (e.g. MSUBW SP)")
     ls.set_defaults(func=cmd_list)
