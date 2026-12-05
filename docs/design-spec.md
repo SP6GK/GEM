@@ -51,6 +51,7 @@ substrate (§11).
 | D21 | Multi-conductor coupled lines (M12) | `MCLIN3` … `MCLIN24`: N parallel strips, per-line widths and gaps; quasi-static method of moments (exact image Green's function) + modal multi-conductor line solution, Kirschning–Jansen dispersion per mode (§9.2). The hairpin and interdigital filters use one such block over all lines |
 | D24 | Filter wizard limit-mask mode (M14) | Optional mode: user limits on \|S21\| / \|S11\| → type, edges and ripple from the mask; search with the **ideal (lossless, distributed) model**, **verify** the shortlist with the GEM lossy circuit model; rank: meets the mask in GEM, then **fewest resonators, then lowest passband loss**, then smallest area; **margin 1 dB** default (user-settable) on every limit; approximations tried **Chebyshev + Butterworth** unless the user fixes one; topology automatic unless the user picks one (then only the order is searched) (user decisions 2026-12-03; §14.8) |
 | D25 | Coupler wizard (M15) | Wilkinson (1–4 sections Cohn/Chebyshev, unequal split for one section), branch-line and rat-race (any split, single section), coupled-line coupler (1/3/5 sections, maximally flat). **1-to-N: both** a corporate tree of 2-way blocks (Wilkinson, branch-line, rat-race; weighted splits) and a single-stage N-way Wilkinson with star resistors (ideal circuit only, not planar). **Lumped compensation** capacitors at the ends of a single coupled section for directivity. **Chip resistors**, 0603 default, package selectable, nearest E24 value reported (user decisions 2026-12-04). Closed-form corrections for tees and corners; loops closed against the placer; the compensated coupler (C, odd-mode impedance) and tree output phases are set on the GEM circuit model (§15) |
+| D26 | Wilkinson centring (M16) | After the closed form, the single-section Wilkinson quarter-wave phase (arms and output transformers) is scaled by one factor tuned on the GEM circuit model so input match and isolation are centred at f0 (minimax of \|S11\|²+\|S23\|² over f0 ± 5 %), as D20 does for coupled-resonator filters (user decision 2026-12-05). Multi-section Wilkinsons stay closed form (§15.4) |
 | D23 | Via model (M13) | EM-characterised: Goldfarb–Pucel × k(W/H, D/H) of the line attached to the via, from an openEMS table (§9.1); EM mesher refines the drill and pad (ViaCells, §8.3) (user 2026-11-29) |
 | D22 | Hairpin U-turns (M12) | Curved (one 180° `MCURVE`, EM-characterised) instead of two square `MBEND`s: the Gupta square-corner model has no length and decides a hairpin's centre frequency (V14 +4.1 % vs EM; centreline model −8.7 %). An EM-characterised MBEND table is planned together with the MSTEP table (user 2026-11-29; §13 Q8, Q11) |
 | D18 | Run options (M8) | Any SP/EMSETUP/substrate/element parameter can be overridden without editing the schematic (`--set 'TARGET: Key=value'`, shortcut flags); same parser and validation as the schematic; the API (`gem.options`) is shared with the planned GUI |
@@ -899,9 +900,28 @@ EM run times (4–4.5 GHz, 2 excitations): V14 20 min (0.33 Mcells), V15 41 min
 | M12 | Multi-conductor coupled lines (MCLINn); hairpin rebuilt on one coupled block with curved U-turns; interdigital filter; coupled-resonator design (in-place extraction + final tuning, D20 amended) | MTL validated against HJ/KJ/MCLIN and the M11 hairpin's EM bandwidth; GEM model of hairpin / interdigital on the prototype (edges 0.5 %, in-band S11 < −11 dB); EM reference cases V14 (new) and V17 |
 | M11 | Filter wizard: prototypes, distributed implementations with closed-form corrections, lumped / ideal / GEM-model response, schematic and layout preview, export to a GEM schematic; GUI window and `gem filter` | Generated schematics load and simulate unchanged; GEM circuit model within a few % of the ideal design; EM reference cases V14–V16 — implemented; EM: V16 pass, V15 +5.8 % (MTEE ratio 18, §13 Q10), V14 bandwidth 35 % narrow in EM (§13 Q9) |
 | M10 | tkinter GUI: schematic path, simulation options (model set, EM settings, overrides), plotting options, run/progress, results view | All CLI functions reachable; uses `gem.options` — **first version done** (§4.5): child-process runner with log, progress and Stop; plots with 4 markers + delta; layout/mesh/schematic tabs; message boxes |
-| later | CPW/CPWG (+via fence), EM–circuit co-sim with lumped parts, multilayer, sweeps/optimisation, nonlinear (Xyce/qucsator) | — |
+| future PA1 | Nonlinear power transistors (§12.1): own harmonic-balance engine (linear network from GEM circuit / EM Touchstone at each harmonic, Newton on the device-port harmonics), device templates per technology (LDMOS VDMOS/MET-like + Rth; GaN Angelov + Rth, optional trap term; GaAs Angelov/Curtice), power sweeps, Pout / gain / DE / PAE / harmonics / AM-PM, ideal source/load-pull per harmonic with contours | HB matches ngspice long-transient steady state for the same model (community RD16HHF1 VDMOS model) |
+| future PA2 | Datasheet-calibrated models: staged fit (DC → C(V) → bias S-parameters → HB of the datasheet test fixture modelled in GEM, so its harmonic terminations are included); residuals, unconstrained parameters and prediction spread reported; synthetic-truth test (fit from a "datasheet" generated by a known model, compare load-pull away from the fitted points) | Synthetic-truth error quantified; RD16HHF1 bench amplifier (Pout, Id, η, harmonics) vs prediction |
+| future PA3 | Measurement-based extraction with the user's passive load-pull (10:1 VSWR tuner, variable gate/drain supplies): import of tuner/fixture S-parameters at f0/2f0/3f0 for de-embedding, multi-bias S-parameters, low-duty DC IV, load-pull tables; pre-matching fixture design for low-voltage parts (RD16HHF1 needs ≈ 14:1); fit with measured harmonic loads | Model from load-pull data predicts a held-back supply voltage / frequency |
+| later | CPW/CPWG (+via fence), EM–circuit co-sim with lumped parts, multilayer, sweeps/optimisation | — |
 
 M3 and M4 can run in parallel after M2.
+
+### 12.1 Nonlinear power transistors (future, assessed 2026-12-05)
+- Vendor large-signal models (NXP, Ampleon, MACOM/Wolfspeed, Qorvo/Modelithics) are encrypted
+  ADS / Microwave Office libraries behind access agreements; the Ampleon ART500PE kit
+  (`examples/V23_LDMOS_ADS`) is an ADS *Encoded Library* (Berkeley-DB `.library` with encrypted
+  entries, compiled `.vax` Verilog-A) and can only be evaluated by Keysight's simulator. The user has
+  neither ADS nor AWR, so these models are out of reach; decoding them is not an option (licence).
+- Open sources: community LTspice VDMOS models (IN3OTD: Mitsubishi RD06HHF1, RD16HHF1, RD100HHF1),
+  datasheet S-parameters at bias and load-pull impedances, ST AN2657 behavioural LDMOS model.
+- Plan: GEM's own HB engine (PA1), datasheet-calibrated templates (PA2), measurement-based extraction
+  with the user's passive load-pull (PA3). Expected datasheet-fit accuracy near the fitted conditions
+  ≈ 0.5–1 dB Pout, 5–10 points efficiency (judgement, to be measured by the synthetic-truth test and
+  the bench). Passive load-pull needs a VNA for tuner / fixture S-parameters (also at 2f0, 3f0), input
+  coupler + power meters, spectrum analyser, stabilisation of high-gain LDMOS at low frequency.
+- First device: Mitsubishi RD16HHF1 (12.5 V, HF, open model); 50 V parts (BLP15H9S10, MRF101AN) fit a
+  10:1 tuner without pre-matching.
 
 ## 13. Engineering questions
 
@@ -988,13 +1008,16 @@ Open (defaults in place, revisit when relevant):
    input branch; (b) lay the arms out with mitred bends and straight lines only;
    (c) accept and correct the Wilkinson arm length empirically from V18.
    **M16, option (a) done:** MCURVE W/H 1 node and the MTEE EM table (§9) are in the circuit model and
-   in synthesis. V18 circuit 2.08 → 2.03 GHz; EM at mesh 2× 1.88 GHz (1× 1.86). Breakdown of the
+   in synthesis. V18 (M15 design) circuit 2.08 → 2.03 GHz; EM at mesh 2× 1.88 GHz (1× 1.86). Breakdown of the
    remaining gap in §15.7 (V18 M16 analysis): EM curve staircase (vanishes with mesh), EM sheet
    metal vs 35 µm copper (≈ 0.5 %), and ≈ 3° of junction error, mostly the output tee + chip-R pads
    in even mode (mesh-stable). Open: the wizard sets each arm to 90° between tee reference planes and
    ignores the tee susceptance / turn ratios and the pads' even-mode loading, so its own circuit puts
-   the nulls 3.5 % above f0 (V18 re-synthesised: 2.07 GHz) — to be decided by the user (tune the
-   arms on the circuit model as for D20, or keep closed form).
+   the nulls 3.5 % above f0 (V18 re-synthesised: 2.07 GHz). **Decided (D26):** single-section arms
+   are tuned on the circuit model. Regenerated V18: circuit 1.99 GHz, EM 1.83 (1×) / 1.84 GHz (2×),
+   i.e. −7.5 % at 2×; V22 circuit 1.97, EM 1.81 GHz. Still open: an empirical correction (option c)
+   or better junction / pad models for the ≈ 3 % that is real model error (the rest is EM staircase
+   and sheet metal).
 
 14. **Compensated coupler band centre (M15):** the compensated coupler (V21) has the right directivity and
    coupling at f0 in EM, but its coupling peak is at 1.61 GHz (circuit 2.13
@@ -1293,6 +1316,15 @@ the schematic closes within the placer's 1 µm tolerance.
   the main line (a wide output on the tee branch detuned the match by 8 %);
   unequal outputs' λ/4 transformers jog apart first (no coupled run). The
   two-way divider's outputs jog to a gap of `gap`.
+- Wilkinson centring (M16, D26): the closed form sets each arm to 90° between
+  the tee reference planes; the junction susceptances, turn ratios and the
+  resistor pads' even-mode loading then put the GEM-model nulls ≈ 3.5 % above
+  f0. The single-section block alone (ports on its labels) is rebuilt with
+  the quarter-wave phase × kq, kq found by secant on the frequency scale that
+  minimises max(\|S11\|²+\|S23\|²) over f0 ± 5 % (≈ 0.5 s; V18 kq ≈ 1.05);
+  identical tree nodes reuse kq. Multi-section designs are not tuned: their
+  worst in-band point is the ripple peak at f0, insensitive to kq, and the
+  closed form already centres the −20 dB band within 1 %.
 - Branch-line: rectangle, exact by symmetry. Rat-race: rectangle with Σ on
   the left, O1 on top, Δ and O2 on the bottom; two straights of the 3λ/4 arm
   close the ring.
@@ -1319,7 +1351,9 @@ a label used only twice are merged. Chip parts carry `Pkg` as a symbol field.
 
 ### 15.6 GEM-model results (1.6 mm FR4, tanδ 0.02, 2 GHz)
 Ideal models meet the split exactly. GEM model at f0: Wilkinson S11 −30 dB,
-isolation 29 dB, match null +4 % (resistor pads and junctions); branch-line
+isolation 29 dB, match null +4 % (resistor pads and junctions; M16 with the
+tee table and arm tuning: S11 −39 dB, isolation 31 dB, match / isolation nulls
+−0.5 / −1.5 %, worst S11 over ±5 % −27 dB instead of −24 dB); branch-line
 and rat-race centred within 1 %, S11 −28 / −30 dB, isolation 38 / 34 dB;
 6 dB unequal splits within 0.4 dB of the target; Wilkinson 1:4 tree S11
 −24 dB, phases equal; 10 dB compensated coupler: coupling −10.0 dB,
@@ -1334,11 +1368,17 @@ MSUBW, 2 GHz design; EM default mesh, port 1 excited, V18 also port 2).
 
 | ID | Quantity | GEM circuit | EM | Verdict |
 |---|---|---|---|---|
-| V19 branch-line | S11 / S41 null; S21, S31 @f0; ∠S31−∠S21 | 2.02 / 2.01 GHz; −3.26, −3.57 dB; −90.0° | 1.99 / 1.99 GHz; −3.10, −3.76 dB; −89.9° | **pass** (−1.5 / −1.0 %; 0.2 dB) |
-| V20 rat-race | Δ (S41) null; S21, S31 @f0; phase; S11 @f0 | 2.00 GHz; −3.34, −3.25 dB; 0.0°; −29.6 dB | 1.95 GHz; −3.34, −3.23 dB; 1.5°; −37.2 dB | **pass** (−2.5 %; 0.02 dB) |
-| V18 Wilkinson | S11 / S32 null; S21, S31 @f0; S32 @f0 | 2.08 / 2.08 GHz; −3.33 dB; −28.8 dB | 1.86 / 1.88 GHz; −3.51 dB; −27.8 dB | **fail**: nulls −10.6 / −9.6 %, the design sits 7 % low in EM; split exact |
-| V22 Wilkinson 1:4 | S11 null; S_k1 @f0; phase spread | 2.06 GHz; −6.64 dB; 0° | 1.85 GHz; −6.66…−6.89 dB; 2.0° | split / phase pass; match null −10 % (as V18) |
-| V21 coupler 10 dB, C comp. | S31 @f0; S31 peak; S41 @f0; directivity @f0 / min 1.6–2.4 GHz | −10.02 dB; 2.13 GHz; −31.0 dB; 21.0 / 18.7 dB | −10.41 dB; 1.61 GHz; −30.7 dB; 20.3 / 19.1 dB | directivity **pass**; coupling at f0 0.4 dB low; coupling peak 24 % low in EM (§13 Q14) |
+| V19 branch-line | S11 / S41 null; S21, S31 @f0; ∠S31−∠S21 | 2.02 / 2.01 GHz; −3.26, −3.57 dB; −90.0° | 1.99 / 1.99 GHz; −3.10, −3.76 dB; −90.0° | **pass** (−1.5 / −1.0 %; 0.2 dB) |
+| V20 rat-race | Δ (S41) null; S21, S31 @f0; phase; S11 @f0 | 2.00 GHz; −3.34, −3.26 dB; 0.0°; −29.9 dB | 1.96 GHz; −3.33, −3.24 dB; 1.4°; −35.3 dB | **pass** (−2.0 %; 0.02 dB) |
+| V18 Wilkinson | S11 / S32 null; S21, S31 @f0; S11, S32 @f0 | 1.99 / 1.97 GHz; −3.33 dB; −39.4, −30.9 dB | 1.83 / 1.87 GHz; −3.38 dB; −25.2, −28.6 dB | **fail**: nulls −8.0 / −5.1 % (mesh 1×; see the M16 analysis); split exact |
+| V22 Wilkinson 1:4 | S11 null; S11, S_k1 @f0; phase spread | 1.97 GHz; −27.3 dB; −6.66 dB; 0° | 1.81 GHz; −18.5 dB; −6.67…−6.92 dB; 2.0° | split / phase pass; match null −8 % (as V18) |
+| V21 coupler 10 dB, C comp. | S31 @f0; S31 peak; S41 @f0; directivity @f0 / min 1.6–2.4 GHz | −10.02 dB; 2.16 GHz; −30.6 dB; 20.6 / 18.5 dB | −10.27 dB; 1.61 GHz; −30.0 dB; 19.7 / 18.8 dB | directivity **pass**; coupling at f0 0.25 dB low; coupling peak 25 % low in EM (§13 Q14) |
+
+M16 designs (MTEE table in synthesis, D26 Wilkinson arm tuning); EM default mesh. M15 designs (closed
+form, Hammerstad tees) for comparison: V18 circuit 2.08 / 2.08 GHz, EM 1.86 / 1.88 GHz; V22 circuit
+2.06, EM 1.85 GHz — the closed form's own +3.5 % miss had offset part of the EM gap; centring on the
+circuit model moves the EM nulls down with it. V18 at mesh 2× (5.7 Mcells, 3 h, port 1): S11 null 1.84 GHz,
+S11 @f0 −25.5 dB, S21 −3.36 dB.
 
 Run times: V19 26 s, V20 2 min, V18 18.5 min (2 excitations), V21 28 min,
 V22 36 min (3.7 Mcells).
