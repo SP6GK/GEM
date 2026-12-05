@@ -101,6 +101,8 @@ class EMSetup:
     losses: bool = True
     excite: str = "all"
     f_tand: float | None = None      # None -> sweep centre
+    fields: str | None = None        # field dumps: None/'off' none, 'on' sweep centre, or frequencies '2GHz 2.4GHz'
+    animate: bool = False            # GIF of the instantaneous fields over one RF cycle (needs field dumps)
 
 
 @dataclass

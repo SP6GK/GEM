@@ -30,7 +30,10 @@ EM_FIELDS: list[tuple[str, str, str, tuple[str, ...]]] = [
     ("Boundary", "Boundary", "combo", ("PML8", "MUR")),
     ("Excite", "Excited ports", "editcombo", ("all", "1")),
     ("Losses", "Losses", "check", ()),
+    ("Fields", "Save EM fields (3D results), f:", "fields", ()),
+    ("Animate", "Save field animations (GIF, one RF cycle)", "check", ()),
 ]
+EM_HINTS = {"Animate": "larger files, ~1 MB per GIF"}       # shown next to the control (orange)
 SUBST_FIELDS = ("Er", "H", "T", "TanD", "Fref")
 MODES = {"Circuit": "circuit", "EM": "em", "Circuit + EM": "both"}
 

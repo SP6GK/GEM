@@ -67,6 +67,10 @@ tell the user.
 - Overrides without editing a schematic: `--set 'SP: Stop=6GHz' --set 'SUB: Type=MSUBW' --set 'TL1: L=20mm'`
   (API `gem.options.apply_overrides`, shared with the GUI); `gem list [TYPE]` shows parameters.
 - EM (headless): `.venv/bin/gem sim --em --yes --no-show [--fast] <file>`; openEMS logs in `<name>.gem/em/port_N.log`.
+- EM fields (3D results, M17): add `--fields on|"2GHz 2.4GHz"` (EMSETUP Fields) → `<name>.gem/em/fields.json` +
+  `port_N/{Jcu,Esub,Eair}.h5`, PNGs in `<name>.gem/fields/`; read with `gem.em.fields.load`; GUI tab "3D results".
+  `--animate` (EMSETUP Animate=1) adds GIFs over one RF cycle (`fields.write_animations`, ~1 MB each), computed
+  from the phasors (Re{F e^jwt}); the GUI tab plays the same without GIFs. View GIF frames with `convert -coalesce`.
 - Never stash or overwrite the user's edits in `examples/`; read committed versions with `git show HEAD:<path>`.
 - Circuit model sets vs EM (needs `em.sNp` from `gem sim --em` in each example):
   `.venv/bin/python tools/validate_models.py [--plots]` → table + `<name>.gem/models/`.

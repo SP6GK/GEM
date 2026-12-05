@@ -165,3 +165,74 @@ def test_gui_smoke_hidden_window(monkeypatch):
         assert shown == []
     finally:
         root.destroy()
+
+
+@pytest.mark.skipif(not os.environ.get("DISPLAY") or sys.platform != "linux", reason="needs a display")
+def test_fields_tab_instantaneous_view_and_play(monkeypatch):
+    """3D results tab on a synthetic travelling wave: peak view, instantaneous view follows the phase
+    slider, Play advances the phase and Stop ends the timer."""
+    import tkinter as tk
+    import numpy as np
+    from gem.em import fields as F
+    from gem.gui.fields_tab import FieldsTab
+
+    class Fake(F.FieldSet):
+        def available(self, j):
+            return list(F.QUANTITIES)
+
+        def plane(self, quantity, port, f):
+            x, y = np.linspace(0, 50, 60), np.linspace(-5, 5, 20)
+            w = np.exp(-1j * 2 * np.pi * x / 30)[:, None] * (abs(y) < 1.5)[None, :]
+            return x, y, np.stack([w, 0 * w, 100 * w])
+    meta = {"f": [2e9], "ports": {"1": {"dir": "port_1", "a": [[1, 0]]}}, "copper": [], "p_avail": 1.0}
+    monkeypatch.setattr(F, "load", lambda d: Fake(Path(d), meta))
+    try:
+        root = tk.Tk()
+    except tk.TclError:
+        pytest.skip("no usable display")
+    root.withdraw()
+    try:
+        tab = FieldsTab(root)
+        assert tab.load(Path("x")) and tab.selection() == ("Jcu", 2e9, 1)
+        tab.var_view.set("Instantaneous")
+        tab.var_q.set(F.QUANTITIES["Esub"])
+        tab.redraw()
+        im = tab.fig.axes[0].collections[0]
+        a0 = np.array(im.get_array()).copy()
+        tab.var_phase.set(90.0)
+        tab._phase_moved()
+        assert not np.allclose(np.array(im.get_array()), a0)
+        tab.toggle_play()
+        assert tab._after is not None and tab.btn_play.cget("text") == "Stop"
+        ph = tab.var_phase.get()
+        root.after(300, root.quit)
+        root.mainloop()
+        assert tab.var_phase.get() != ph
+        tab.toggle_play()
+        assert tab._after is None and tab.btn_play.cget("text") == "Play"
+    finally:
+        root.destroy()
+
+
+def test_fields_option_becomes_override():
+    """'Save EM fields' (EMSETUP Fields): off = no override, on = 'Fields=on' or the frequencies,
+    switching off a schematic value resets it."""
+    from gem.gui.model import Fields, Snapshot, overrides
+    snap = Snapshot("x", {"Start": 1e7, "Stop": 3e9, "Points": 300, "Model": "hammerstad"}, {}, {}, [1, 2])
+    assert not [o for o in overrides(snap, Fields(em={"Fields": ""})) if "Fields" in o]
+    assert any("Fields=on" in o for o in overrides(snap, Fields(em={"Fields": "on"})))
+    assert any("Fields=2GHz 2.4GHz" in o for o in overrides(snap, Fields(em={"Fields": "2GHz 2.4GHz"})))
+    snap.em["Fields"] = "2GHz"
+    assert any("Fields=default" in o for o in overrides(snap, Fields(em={"Fields": ""})))
+
+
+def test_animate_option_becomes_override_and_cli_flag():
+    """'Save field animations' (EMSETUP Animate): checkbox text '1' -> override; CLI --animate the same."""
+    from gem.cli import overrides_from_args
+    from gem.gui.model import EM_HINTS, Fields, Snapshot, overrides
+    snap = Snapshot("x", {"Start": 1e8, "Stop": 3e9, "Points": 30, "Model": "hammerstad"}, {"Animate": 0}, {}, [1])
+    assert not [o for o in overrides(snap, Fields(em={"Animate": "0"})) if "Animate" in o]
+    assert any("Animate=1" in o for o in overrides(snap, Fields(em={"Animate": "1"})))
+    assert "MB" in EM_HINTS["Animate"]                 # the GUI warns about the file size
+    import argparse
+    assert overrides_from_args(argparse.Namespace(animate="1")) == ["EM: Animate=1"]

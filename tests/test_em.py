@@ -116,3 +116,74 @@ def test_em_port_reference_non_50_ohm_line(tmp_path):
     assert 85 < z < 105
     gmax = (z ** 2 - 50 ** 2) / (z ** 2 + 50 ** 2)          # peak |S11| of a mismatched lossless line
     assert np.abs(net.s[:, 0, 0]).max() == pytest.approx(gmax, abs=0.05)
+
+
+def test_field_frequency_parsing():
+    from gem.design import Sweep
+    from gem.em.fields import parse_freqs
+    sw = Sweep(10e6, 3e9, 300)
+    assert parse_freqs(None, sw) == [] and parse_freqs("off", sw) == []
+    assert parse_freqs("on", sw) == [pytest.approx(1.505e9)]
+    assert parse_freqs("2.4GHz, 2GHz 2GHz", sw) == [2e9, 2.4e9]
+    assert parse_freqs("900", sw) == [900e6]                 # bare number = MHz
+
+
+@pytest.mark.skipif(shutil.which("kicad-cli") is None, reason="kicad-cli not installed")
+def test_v1_field_dumps_current_and_e_level(tmp_path):
+    """Fast EM run with field dumps (spec §8.6): on the matched 50 ohm line with 1 W available the
+    current across the strip is sqrt(2 P / Z) = 0.2 A and E under the strip about V / H."""
+    import warnings
+    from gem.em.fields import load, write_pngs
+    from gem.em.openems import plan, simulate
+    from gem.kicad import load_schematic
+    from gem.layout.placer import place
+    warnings.simplefilter("ignore")
+    d, _ = load_schematic(EXAMPLES / "V1_mlin50" / "V1_mlin50.kicad_sch")
+    d.em_setup.excite, d.em_setup.fields, d.em_setup.animate = "1", "1GHz 2GHz", True
+    lay, _ = place(d)
+    pl, _ = plan(d, lay, fast=True)
+    assert pl.field_f == [1e9, 2e9] and set(pl.field_z) == {"Jcu", "Esub", "Eair"} and pl.animate
+    net, diags = simulate(d, lay, pl, tmp_path / "em", progress=lambda m: None)
+    fs = load(tmp_path / "em")
+    assert fs.ports == [1] and fs.available(1) == ["Jcu", "Esub", "Eair"]
+    x, y, J = fs.plane("Jcu", 1, 1e9)
+    k = np.argmin(abs(x - 25.0))
+    assert abs(np.trapezoid(J[0, k, :], y * 1e-3)) == pytest.approx(0.2, rel=0.06)
+    x, y, E = fs.plane("Esub", 1, 1e9)
+    assert abs(E[2, np.argmin(abs(x - 25.0)), np.argmin(abs(y))]) == pytest.approx(10 / 1.6e-3, rel=0.1)
+    pngs = write_pngs(tmp_path / "em", tmp_path / "fields")
+    assert len(pngs) == 6 and all(p.stat().st_size > 10_000 for p in pngs)
+    # instantaneous field = travelling wave: the phase of Ez along the strip (forward + backward wave
+    # fit) gives the same eps_eff as the S21 phase of the same run (fast mesh: 2 GHz, 1 %)
+    from scipy.optimize import minimize_scalar
+    from gem.em.fields import instant, instant_source, write_animations
+    x, y, ez = instant_source(fs, "Esub", 1, 2e9)
+    sel = (x > 0) & (x < 50)
+    xs, v = x[sel] * 1e-3, ez[sel, np.argmin(abs(y))]
+
+    def resid(b):
+        m = np.stack([np.exp(-1j * b * xs), np.exp(1j * b * xs)], 1)
+        return np.linalg.norm(m @ np.linalg.lstsq(m, v, rcond=None)[0] - v)
+    k0 = 2 * np.pi * 2e9 / 299792458
+    beta = minimize_scalar(resid, bounds=(1.5 * k0, 2.2 * k0), method="bounded").x
+    ke = np.argmin(abs(net.f - 2e9))
+    ee_s21 = (-np.unwrap(np.angle(net.s[:, 1, 0]))[ke] / (k0 * 0.05)) ** 2
+    assert (beta / k0) ** 2 == pytest.approx(ee_s21, rel=0.01)
+    assert np.allclose(instant(ez, 0.0), ez.real) and np.allclose(instant(ez, np.pi / 2), -ez.imag)
+    gifs = write_animations(tmp_path / "em", tmp_path / "fields", frames=4)
+    from PIL import Image
+    assert len(gifs) == 6 and all(Image.open(g).n_frames == 4 for g in gifs)
+
+
+def test_animate_implies_field_dumps_at_centre():
+    """EMSETUP Animate without Fields saves the fields at the sweep centre (info, no error)."""
+    from gem.em.openems import plan
+    from gem.kicad import load_schematic
+    from gem.layout.placer import place
+    d, _ = load_schematic(EXAMPLES / "V1_mlin50" / "V1_mlin50.kicad_sch")
+    d.em_setup.animate = True
+    lay, _ = place(d)
+    pl, diags = plan(d, lay, fast=True)
+    sw = d.sweep
+    assert pl.animate and pl.field_f == [0.5 * (sw.start + sw.stop)]
+    assert any("Animate needs field dumps" in str(x) for x in diags)

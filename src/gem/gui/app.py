@@ -23,7 +23,8 @@ import numpy as np
 
 from ..units import Kind, UnitError, to_si
 from . import markers as mk
-from .model import EM_FIELDS, MODES, SUBST_FIELDS, Fields, Job, Snapshot, default_out, fields_from, find_schematic, overrides
+from .fields_tab import FieldsTab, FieldsVar
+from .model import EM_FIELDS, EM_HINTS, MODES, SUBST_FIELDS, Fields, Job, Snapshot, default_out, fields_from, find_schematic, overrides
 from .progress import Progress, diagnostics
 from .runner import Runner
 
@@ -287,6 +288,14 @@ class App:
             if kind == "check":
                 v = tk.BooleanVar(value=True)
                 ttk.Checkbutton(em, text=label, variable=v).grid(row=r, column=0, columnspan=2, sticky="w", padx=4)
+                if name in EM_HINTS:                # e.g. Animate: warn about the file size
+                    ttk.Label(em, text=EM_HINTS[name], foreground="#b05000").grid(
+                        row=r, column=2, sticky="w", padx=4)
+            elif kind == "fields":                  # EMSETUP Fields: checkbox + frequencies (extra run time)
+                v = FieldsVar()
+                ttk.Checkbutton(em, text=label, variable=v.on).grid(row=r, column=0, sticky="w", padx=4)
+                ttk.Entry(em, textvariable=v.freqs, width=12).grid(row=r, column=1, sticky="we", pady=1)
+                ttk.Label(em, text="blank: centre", foreground="gray40").grid(row=r, column=2, sticky="w", padx=4)
             else:
                 v = tk.StringVar()
                 if kind == "entry":
@@ -352,7 +361,9 @@ class App:
         self.img_layout = ImageView(self.nb, "no layout yet (Layout / Mesh preview / EM)")
         self.img_mesh = ImageView(self.nb, "no mesh yet (Mesh preview or EM run)")
         self.img_sch = ImageView(self.nb, "schematic image appears after loading")
-        for v, n in ((self.img_layout, "Layout"), (self.img_mesh, "Mesh"), (self.img_sch, "Schematic")):
+        self.tab_fields = FieldsTab(self.nb)
+        for v, n in ((self.img_layout, "Layout"), (self.img_mesh, "Mesh"), (self.tab_fields, "3D results"),
+                     (self.img_sch, "Schematic")):
             self.nb.add(v, text=n)
         lg = ttk.Frame(self.nb)
         self.txt_log = tk.Text(lg, font="TkFixedFont", wrap="none", state="disabled")
@@ -750,6 +761,8 @@ class App:
                     info.append(f"{files[-1].name} ({time.strftime('%d.%m. %H:%M', time.localtime(files[-1].stat().st_mtime))})")
                 except Exception as e:      # noqa: BLE001
                     self.log(f"cannot read {files[-1]}: {e}", "warning")
+        if self.tab_fields.load(out / "em"):
+            info.append("EM fields (3D results)")
         if info:
             self.log("results: " + ", ".join(info), "info")
         self._trace_boxes()

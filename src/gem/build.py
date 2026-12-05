@@ -34,17 +34,20 @@ def sweep_to_params(sw: Sweep) -> dict[str, Any]:
 
 _EM_FIELDS = (("MeshRes", "mesh_res"), ("GapCells", "gap_cells"), ("ViaCells", "via_cells"), ("Margin", "margin"), ("AirTop", "air_top"),
               ("Boundary", "boundary"), ("EndCrit", "end_crit_db"), ("MaxTS", "max_timesteps"),
-              ("Metal", "metal_model"), ("Losses", "losses"), ("Excite", "excite"), ("Ftand", "f_tand"))
+              ("Metal", "metal_model"), ("Losses", "losses"), ("Excite", "excite"), ("Ftand", "f_tand"),
+              ("Fields", "fields"), ("Animate", "animate"))
 
 
 def em_setup_from_params(p: dict[str, Any]) -> EMSetup:
     return EMSetup(mesh_res=p["MeshRes"], gap_cells=p["GapCells"], via_cells=p["ViaCells"], margin=p.get("Margin"),
                    air_top=p.get("AirTop"), boundary=p["Boundary"].upper(), end_crit_db=p["EndCrit"],
                    max_timesteps=int(p["MaxTS"]), metal_model=p["Metal"].lower(), losses=bool(p["Losses"]),
-                   excite=str(p["Excite"]), f_tand=p.get("Ftand"))
+                   excite=str(p["Excite"]), f_tand=p.get("Ftand"), fields=p.get("Fields"),
+                   animate=bool(p.get("Animate", 0)))
 
 
 def em_setup_to_params(em: EMSetup) -> dict[str, Any]:
     out = {name: getattr(em, attr) for name, attr in _EM_FIELDS}
     out["Losses"] = int(bool(out["Losses"]))
+    out["Animate"] = int(bool(out["Animate"]))
     return {k: v for k, v in out.items() if v is not None}

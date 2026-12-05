@@ -42,7 +42,9 @@ def overrides_from_args(args) -> list[str]:
                                   ("GapCells", getattr(args, "gap_cells", None)), ("ViaCells", getattr(args, "via_cells", None)),
                                   ("Losses", getattr(args, "losses", None)),
                                   ("Excite", getattr(args, "excite", None)), ("EndCrit", getattr(args, "end_crit", None)),
-                                  ("Ftand", getattr(args, "ftand", None))) if v is not None]
+                                  ("Ftand", getattr(args, "ftand", None)),
+                                  ("Fields", getattr(args, "fields", None)),
+                                  ("Animate", getattr(args, "animate", None))) if v is not None]
     if em:
         out.append("EM: " + ", ".join(em))
     return out + list(getattr(args, "set", None) or [])
@@ -212,6 +214,15 @@ def _run_em(design, diags, path, out, args):
     if net is not None:
         ts = write_touchstone(net, out / "em")
         print(f"EM: {net.nports}-port -> {ts}")
+    if pl.field_f:
+        from .em.fields import write_pngs
+        pngs = write_pngs(out / "em", out / "fields")
+        print(f"EM fields: {len(pngs)} plot(s) in {out / 'fields'}")
+    if pl.field_f and pl.animate:
+        from .em.fields import write_animations
+        gifs = write_animations(out / "em", out / "fields")
+        mb = sum(p.stat().st_size for p in gifs) / 1e6
+        print(f"EM fields: {len(gifs)} animation(s), {mb:.1f} MB in {out / 'fields'}")
     return net
 
 
@@ -522,6 +533,11 @@ def main(argv: list[str] | None = None) -> int:
     og.add_argument("--excite", help="EM excited ports, 'all' or '1,2' (EMSETUP Excite)")
     og.add_argument("--end-crit", help="EM energy end criterion in dB (EMSETUP EndCrit)")
     og.add_argument("--ftand", help="EM TanD frequency for MSUB (EMSETUP Ftand)")
+    og.add_argument("--fields", help="EM field dumps for 3D results: 'on' (sweep centre), frequencies '2GHz 2.4GHz' "
+                                     "or 'off' (EMSETUP Fields; extra run time and disk)")
+    og.add_argument("--animate", action="store_const", const="1",
+                    help="also save GIF animations of the instantaneous fields over one RF cycle (EMSETUP Animate; "
+                         "larger files, ~0.5-1 MB per plane, driven port and frequency; implies --fields on)")
     og.add_argument("--out", help="output directory (default <name>.gem next to the schematic)")
     c = sub.add_parser("check", help="parse and validate a schematic", parents=[common])
     c.add_argument("input")

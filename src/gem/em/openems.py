@@ -65,6 +65,9 @@ class EMPlan:
     notes: list[str] = field(default_factory=list)
     debye: object = None    # gem.dielectric.Dielectric fitted for the EM band (MSUBW), else None
     epsilon: float = 0.0    # constant substrate Er when debye is None
+    field_f: list[float] = field(default_factory=list)       # field-dump frequencies (Hz), empty = none
+    field_z: dict[str, float] = field(default_factory=dict)  # dump name -> plane z (mm)
+    animate: bool = False                                      # GIFs over one RF cycle (EMSETUP Animate)
 
     @property
     def cells(self) -> int:
@@ -308,7 +311,42 @@ def plan(design: Design, layout: Layout, fast: bool = False,
                ext_cell=ext_cell, f=sw.freqs(), f_max=f_max, kappa=0.0,
                end_criteria=10 ** (end_db / 10), max_timesteps=int(em.max_timesteps), epsilon=s.er)
     _plan_dielectric(p, s, em, sw)
+    if not _plan_fields(p, em, sw, diags):
+        return None, diags
     return p, diags
+
+
+def _plan_fields(p: EMPlan, em, sw, diags: list[Diagnostic]) -> bool:
+    """Field dumps (EMSETUP Fields, spec §8.6): frequency-domain planes - rot(H) in the copper plane
+    (surface current), E at mid-substrate and on the first z line above the copper."""
+    from ..units import UnitError
+    from .fields import parse_freqs
+    try:
+        p.field_f = parse_freqs(em.fields, sw)
+    except UnitError as e:
+        diags.append(error(None, f"EM: Fields: {e}"))
+        return False
+    p.animate = bool(getattr(em, "animate", False))
+    if p.animate and not p.field_f:
+        p.field_f = parse_freqs("on", sw)
+        diags.append(info(None, f"EM: Animate needs field dumps: saving fields at the sweep centre "
+                                f"{p.field_f[0] / 1e9:g} GHz"))
+    if not p.field_f:
+        return True
+    out = [f for f in p.field_f if not 0.1 * p.f_max * (1 - 1e-9) <= f <= p.f_max * (1 + 1e-9)]
+    if out:
+        diags.append(warning(None, "EM: field frequencies outside the excitation band "
+                                   f"{0.1 * p.f_max / 1e9:g}-{p.f_max / 1e9:g} GHz are weakly excited: "
+                                   + ", ".join(f"{f / 1e9:g} GHz" for f in out)))
+    z = p.lines["z"]
+    k = int(np.argmin(np.abs(z - p.h)))
+    p.field_z = {"Jcu": float(z[k]), "Esub": float(z[int(np.argmin(np.abs(z - p.h / 2)))]),
+                 "Eair": float(z[min(k + 1, len(z) - 1)])}
+    p.notes.append("field dumps at " + ", ".join(f"{f / 1e9:g} GHz" for f in p.field_f)
+                   + f": copper current, |E| at z = {p.field_z['Esub']:.3g} / {p.field_z['Eair']:.3g} mm")
+    if p.animate:
+        p.notes.append("field animations (GIF, one RF cycle) will be written after the run - larger files")
+    return True
 
 
 DEBYE_BAND_LO = 0.05        # EM Debye fit band [0.05, 1] * f_max (pulse: 0.1 ... 1 * f_max)
@@ -415,6 +453,10 @@ def build(design: Design, layout: Layout, pl: EMPlan, excite: int):
         for v in layout.vias:
             via.AddCylinder([v.x * MM, v.y * MM, 0], [v.x * MM, v.y * MM, h], v.drill / 2 * MM, priority=20)
 
+    for name, z in pl.field_z.items():           # field dumps (3D results, spec §8.6)
+        dump = csx.AddDump(name, dump_type=13 if name == "Jcu" else 10, file_type=1, frequency=list(pl.field_f))
+        dump.AddBox([lx[0], ly[0], z], [lx[-1], ly[-1], z])
+
     ports = []
     for p in pl.ports:
         k = AXIS[p.axis]
@@ -492,6 +534,7 @@ def simulate(design: Design, layout: Layout, pl: EMPlan, out_dir: Path, progress
     # impedance as reference (a = 0 at passive ports) and renormalised to the PORT Z at the end.
     vi: dict[int, dict[int, tuple]] = {}       # excitation j -> port number -> (v, i) at the reference plane
     zmeas: dict[int, list] = {p.number: [] for p in pl.ports}   # (passive?, Z_line, gamma) per run
+    field_inc: dict[int, np.ndarray] = {}      # excited port -> incident power wave at pl.field_f
     for j in excite:
         sim_dir = out_dir / f"port_{j}"
         sim_dir.mkdir(parents=True, exist_ok=True)
@@ -520,6 +563,16 @@ def simulate(design: Design, layout: Layout, pl: EMPlan, out_dir: Path, progress
                 eeff = (np.real(op.beta[k]) / (2 * np.pi * f[k] / C0)) ** 2
                 diags.append(info(p.ref, f"EM port line at {f[k] / 1e6:.0f} MHz: Z0={np.real(op.Z_ref[k]):.2f} Ω, "
                                          f"eps_eff={eeff:.3f} (W={p.width:g} mm)"))
+        if pl.field_f:                             # incident wave at the field frequencies (normalisation)
+            for p, op in zip(pl.ports, ports):
+                if p.number == j:
+                    op.CalcPort(str(sim_dir), np.array(pl.field_f))
+                    v, i = _vi_ref(op, p.ext * 1e-3)
+                    z = np.real(np.array(op.Z_ref))
+                    field_inc[j] = (v + z * i) / (2 * np.sqrt(z))
+    if pl.field_f:
+        from .fields import write_meta
+        diags.append(info(None, f"EM fields: {write_meta(out_dir, pl, layout, field_inc)}"))
     # line impedance per port: prefer runs where the port was passive (the excited port reads ~1.5 % high)
     zline, lines_out = {}, {}
     for num, runs in zmeas.items():

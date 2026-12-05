@@ -184,7 +184,9 @@ Left panel:
 - **Simulation:** Circuit / EM / Circuit + EM.
 - **EM simulation:** entries MeshRes, GapCells, EndCrit, MaxTS, Margin,
   AirTop, Ftand (blank = default); drop-downs Metal, Boundary, Excite
-  (editable); check boxes Losses, Fast smoke mode.
+  (editable); check boxes Losses, Fast smoke mode; "Save EM fields (3D results)" check box with a
+  frequency entry (blank = sweep centre) → `EM: Fields=…` (§8.7); "Save field animations (GIF, one
+  RF cycle)" check box with an orange file-size warning → `EM: Animate=1` (§8.7).
 - **Layout / KiCad export:** footprint on/off, solder mask open/covered,
   port pad length, footprint name.
 - **Extra overrides:** free `TARGET: Key=value` lines.
@@ -195,7 +197,10 @@ Left panel:
   check / layout / mesh use an indeterminate bar.
 
 Right side tabs: Magnitude (dB), Phase (wrapped/unwrapped), Smith (own
-grid; reflection traces), Group delay, Layout, Mesh, Schematic
+grid; reflection traces), Group delay, Layout, Mesh, 3D results (field maps of an EM run with
+field dumps: surface current |Js|, |E| mid-substrate / above copper; frequency, driven port,
+dB re max with a range or linear A/m, V/m; copper outline; View Peak / Instantaneous with a phase
+slider ωt and Play/Stop over one RF cycle, computed from the phasors; `gui/fields_tab.py`), Schematic
 (`kicad-cli sch export pdf` → `pdftoppm`, fit/zoom/scroll), Log (colour-coded
 errors/warnings, the exact command and overrides of every job). Below: trace
 check boxes S_ij (default S_i1 + S22), circuit/EM visibility, frequency unit,
@@ -599,8 +604,44 @@ layout's (V6: 0.0015 mm² from the via circle's polygon).
 ### 8.6 EMSETUP parameters
 `MeshRes=20, GapCells=4, ViaCells=4, Margin=10·H, AirTop=15·H, Boundary=PML8|MUR, EndCrit=-40dB,
 MaxTS=1e6, Metal=sheet|thick, Losses=1|0, Excite=all|<n,...>,
-Ftand=auto` (MSUB only; MSUBW uses the Debye material, §8.1). Absent symbol →
-all defaults. Every value can be overridden per run (§4.4).
+Ftand=auto` (MSUB only; MSUBW uses the Debye material, §8.1), `Fields=off|on|<f list>`, `Animate=0|1` (§8.7).
+Absent symbol → all defaults. Every value can be overridden per run (§4.4; CLI `--fields`, `--animate`).
+
+### 8.7 Field results ("3D results", M17)
+Optional, off by default: `Fields=on` (sweep centre) or a frequency list (`2GHz 2.4GHz`) adds
+frequency-domain field dumps (openEMS running DFT, HDF5) to every excitation run — three horizontal
+planes over the whole domain: rot(H) in the copper plane z = H, E at mid-substrate (nearest z line
+to H/2) and E on the first z line above the copper. Cost: one complex 3-vector per in-plane cell
+and frequency (≈ 0.3–0.5 MB per plane and frequency for the examples), a few % run time. A
+frequency outside the pulse band (0.1–1·f_stop) is weakly excited (warning).
+- Surface current: across the zero-thickness sheet rot(H) is the jump of tangential H over the
+  dual cell, so Js = rot(H)·Δz_dual [A/m]; the tangential magnitude is plotted.
+- Normalisation: 1 W available at the driven port, peak phasors (P = |a|²/2), with the incident
+  power wave measured on that port's line at the field frequencies in the same run.
+- `<out>/em/fields.json` holds the frequencies, incident waves, plane heights, domain interior
+  (PML cropped) and the copper outline; `gem.em.fields` reads it with openEMS' `HDF5Dump`
+  (mesh in metres). The CLI writes one PNG per plane / driven port / frequency to
+  `<out>/fields/`; the GUI shows them in the "3D results" tab (§4.5).
+- Validation (V1, 50 Ω line, 1 W): ∫Js dy across the strip 0.200 A at 1 GHz, 0.193–0.199 A at
+  2 GHz (expected √(2P/Z) = 0.2 A; the ripple is the line's small mismatch); E under the strip
+  centre 6.20 / 6.35 kV/m vs V/H = 6.25 kV/m. Test `test_v1_field_dumps_current_and_e_level`
+  (fast mode, 6 % / 10 %).
+- Instantaneous fields (M17b): the steady state at a field frequency is exactly Re{F·e^{jωt}} of the
+  saved phasors, so no time-domain dumps are needed. Plotted: |Js(t)| (magnitude of the instantaneous
+  tangential vector, inferno 0…limit) and the signed vertical component Ez(t) of the E planes
+  (diverging, ±limit; shows polarity and moving wave fronts). The colour limit is fixed over the cycle
+  at the 99th percentile of the peak over the cells carrying field (> 5 % of max) so single-cell edge
+  and corner singularities do not wash out the map; the colour bar is marked as clipped.
+- `Animate=1` (GUI check box, CLI `--animate`) writes one looping GIF per plane / driven port /
+  frequency to `<out>/fields/` (24 frames = 15° steps, 12 fps; ≈ 0.4–1.1 MB each for V20, ≈ 2 s
+  each to write). Files scale with planes × driven ports × frequencies (V20 with all 4 ports at 2
+  frequencies: 24 GIFs ≈ 17 MB), hence the GUI warning. Animate without Fields saves the fields at
+  the sweep centre (info). The GUI tab plays the same animation from the phasors without the GIFs.
+- Validation of the instantaneous fields (V1): a forward + backward wave fit
+  A·e^{−jβx} + B·e^{jβx} to Ez along the strip gives ε_eff 3.353–3.366 at 1 GHz and 3.350–3.353 at
+  2 GHz for three windows, vs 3.356 / 3.347 from the S21 phase of the same run (≤ 0.3 %);
+  |B/A| = 1.2–1.7 % (the line's mismatch). The circuit model gives 3.318 (EM vs circuit ≈ 1 %, as in
+  §11 V1). Test (fast mode, 2 GHz): ε_eff from the field within 1 % of the S21 value.
 
 ## 9. Circuit simulation
 
@@ -900,6 +941,8 @@ EM run times (4–4.5 GHz, 2 excitations): V14 20 min (0.33 Mcells), V15 41 min
 | M12 | Multi-conductor coupled lines (MCLINn); hairpin rebuilt on one coupled block with curved U-turns; interdigital filter; coupled-resonator design (in-place extraction + final tuning, D20 amended) | MTL validated against HJ/KJ/MCLIN and the M11 hairpin's EM bandwidth; GEM model of hairpin / interdigital on the prototype (edges 0.5 %, in-band S11 < −11 dB); EM reference cases V14 (new) and V17 |
 | M11 | Filter wizard: prototypes, distributed implementations with closed-form corrections, lumped / ideal / GEM-model response, schematic and layout preview, export to a GEM schematic; GUI window and `gem filter` | Generated schematics load and simulate unchanged; GEM circuit model within a few % of the ideal design; EM reference cases V14–V16 — implemented; EM: V16 pass, V15 +5.8 % (MTEE ratio 18, §13 Q10), V14 bandwidth 35 % narrow in EM (§13 Q9) |
 | M10 | tkinter GUI: schematic path, simulation options (model set, EM settings, overrides), plotting options, run/progress, results view | All CLI functions reachable; uses `gem.options` — **first version done** (§4.5): child-process runner with log, progress and Stop; plots with 4 markers + delta; layout/mesh/schematic tabs; message boxes |
+| M17 | EM field results: optional field dumps (EMSETUP `Fields`, GUI check box, `--fields`), surface current and \|E\| planes normalised to 1 W available, PNGs and the GUI "3D results" tab (§8.7) | V1: current integral and E level vs the 1 W line values; examples render (V20 rat-race) — implemented: 0.2 A within 3.5 %, E within 2 % |
+| M17b | Field animation: instantaneous fields Re{F·e^{jωt}} from the phasors, GUI View Instantaneous with phase slider and Play, optional GIFs (EMSETUP `Animate`, `--animate`, GUI check box with file-size warning) (§8.7) | V1: phase velocity of the field = S21 phase of the same run — implemented: ε_eff within 0.3 % (1 and 2 GHz) |
 | future PA1 | Nonlinear power transistors (§12.1): own harmonic-balance engine (linear network from GEM circuit / EM Touchstone at each harmonic, Newton on the device-port harmonics), device templates per technology (LDMOS VDMOS/MET-like + Rth; GaN Angelov + Rth, optional trap term; GaAs Angelov/Curtice), power sweeps, Pout / gain / DE / PAE / harmonics / AM-PM, ideal source/load-pull per harmonic with contours | HB matches ngspice long-transient steady state for the same model (community RD16HHF1 VDMOS model) |
 | future PA2 | Datasheet-calibrated models: staged fit (DC → C(V) → bias S-parameters → HB of the datasheet test fixture modelled in GEM, so its harmonic terminations are included); residuals, unconstrained parameters and prediction spread reported; synthetic-truth test (fit from a "datasheet" generated by a known model, compare load-pull away from the fitted points) | Synthetic-truth error quantified; RD16HHF1 bench amplifier (Pout, Id, η, harmonics) vs prediction |
 | future PA3 | Measurement-based extraction with the user's passive load-pull (10:1 VSWR tuner, variable gate/drain supplies): import of tuner/fixture S-parameters at f0/2f0/3f0 for de-embedding, multi-bias S-parameters, low-duty DC IV, load-pull tables; pre-matching fixture design for low-voltage parts (RD16HHF1 needs ≈ 14:1); fit with measured harmonic loads | Model from load-pull data predicts a held-back supply voltage / frequency |

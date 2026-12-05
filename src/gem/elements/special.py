@@ -116,7 +116,12 @@ class EMSETUP(ElementType):
               Param("Metal", Kind.STRING, default="sheet", choices=("sheet", "thick")),
               Param("Losses", Kind.INT, default=1, min=0, max=1),
               Param("Excite", Kind.STRING, default="all", doc="'all' or port numbers '1,2'"),
-              Param("Ftand", Kind.FREQ, min=0, exclusive_min=True, doc="default sweep centre"))
+              Param("Ftand", Kind.FREQ, min=0, exclusive_min=True, doc="default sweep centre"),
+              Param("Fields", Kind.STRING, doc="EM field dumps (3D results): 'on' = sweep centre or frequencies "
+                                               "'2GHz 2.4GHz'; blank/off = none (extra run time and disk)"),
+              Param("Animate", Kind.INT, default=0, min=0, max=1,
+                    doc="1 = GIF animation of the instantaneous fields over one RF cycle per plane, driven port "
+                        "and field frequency (larger files, ~0.5-1 MB each; implies Fields=on if blank)"))
     ref_prefix = "EM"
     description = "EM (openEMS) simulation settings"
     example_value = "MeshRes=20, Boundary=PML8"
