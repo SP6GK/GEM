@@ -186,8 +186,9 @@ def tee_arms(wa: float, wb: float, w3: float, sub: Substrate, f: float) -> tuple
     """Arm lengths (la, lb, l2) of the Hammerstad MTEE model at f: the junction's electrical
     extent along the main line (pin 1 / pin 2 side) and into the branch, as the circuit model
     places its reference planes. A wide branch on a narrow line gives la << W3/2."""
-    _, la, lb, l2 = hm.tee_core(_freq(f), wa, wb, w3, sub.at(f))
-    return float(np.ravel(la)[0]), float(np.ravel(lb)[0]), float(np.ravel(l2)[0])
+    c, _ = hm.tee_factors(wa, wb, w3, sub.h)
+    _, la, lb, l2 = hm.tee_core(_freq(f), wa, wb, w3, sub.at(f), c[3])
+    return float(np.ravel(la)[0]) + c[0], float(np.ravel(lb)[0]) + c[1], float(np.ravel(l2)[0]) + c[2]
 
 
 @_quiet
@@ -196,7 +197,9 @@ def tee_shunt_b(wa: float, wb: float, w3: float, y_pin3: complex, sub: Substrate
     la/lb) when its branch pin is loaded by y_pin3: includes the branch arm l2, the junction
     susceptance and the turns ratios of the Hammerstad core (ABCD C element)."""
     from ..circuit.models import Z_REF
-    S, _, _, l2 = hm.tee_core(_freq(f), wa, wb, w3, sub.at(f))
+    c, _ = hm.tee_factors(wa, wb, w3, sub.h)
+    S, _, _, l2 = hm.tee_core(_freq(f), wa, wb, w3, sub.at(f), c[3])
+    l2 = l2 + c[2]
     S = S[0]
     z3, _ = line(w3, sub, f)
     t = math.tan(beta(w3, sub, f) * float(np.ravel(l2)[0]))

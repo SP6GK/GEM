@@ -143,7 +143,7 @@ def test_compensated_coupler():
     direc = lambda x: 20 * np.log10(np.abs(x[:, 2, 0]) / np.abs(x[:, 3, 0]))     # noqa: E731
     assert direc(s).min() > 15 and direc(s).min() > direc(s0).min() + 6
     assert db(s[40, 2, 0]) == pytest.approx(-10, abs=0.15)          # tuned at f0; port feeds add loss
-    assert abs(f[np.argmax(np.abs(s[:, 2, 0]))] / F0 - 1) < 0.08               # coupling peak near f0
+    assert abs(f[np.argmax(np.abs(s[:, 2, 0]))] / F0 - 1) < 0.10               # broad peak near f0 (§13 Q14)
 
 
 def test_errors():
@@ -304,3 +304,18 @@ def test_touchstone_with_unequal_reference(tmp_path):
     net = rf.Network(frequency=rf.Frequency.from_f([1e9, 2e9, 3e9], unit="Hz"), s=s, z0=[[50.2, 49.9]] * 3)
     path = write_touchstone(net, tmp_path / "em")
     assert path.exists() and rf.Network(str(path)).nports == 2
+
+
+def test_tee_table_lookup():
+    """EM MTEE plane shifts: table nodes reproduced, pins 1/2 mirror, clamping noted (M16)."""
+    from gem.circuit import hammerstad as hm
+    from gem.circuit import tee_table as tt
+    h = 1.6e-3
+    c, notes = hm.tee_factors(1.0 * h, 1.9 * h, 0.5 * h, h)
+    i, j, k = tt.U.index(1.0), tt.U.index(1.9), tt.U.index(0.5)
+    assert c[:3] == pytest.approx((tt.DA[i][j][k] * h, tt.DB[i][j][k] * h, tt.D2[i][j][k] * h)) and not notes
+    m, _ = hm.tee_factors(1.9 * h, 1.0 * h, 0.5 * h, h)
+    assert m[:3] == pytest.approx((c[1], c[0], c[2]))
+    assert c[0] > 0.05 * h and c[3] == 1.0                       # arm into a wider output: electrically longer
+    _, notes = hm.tee_factors(0.2 * h, 1.0 * h, 6 * h, h)
+    assert len(notes) == 2 and "clamped" in notes[0]

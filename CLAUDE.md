@@ -92,6 +92,11 @@ tell the user.
 - Regenerate examples: `.venv/bin/python tools/gen_examples.py` (overwrites in place)
 - KiCad symbol placement: rotation is applied first, then mirror (sheet axes);
   `tools/gen_examples.py` `Sch._xform` follows that (fixed in M7).
+- MTEE EM characterisation (M16, ~1.3 h at mesh 1): `.venv/bin/python tools/tee_sweep.py docs/data/tee_em.json`, then
+  `--emit docs/data/tee_em.json src/gem/circuit/tee_table.py`. Fits reference-plane shifts only (a susceptance
+  scale is ill-conditioned). Judge EM vs circuit for curved layouts at mesh refine 2: refine 1 makes curves ~3 % long.
+- Partial EM excitation (`excite` not all ports) leaves S referenced to the measured port-line impedances
+  (`net.z0`): with non-50 Ω port lines compare against the circuit renormalised to `net.z0`, not 50 Ω.
 - MCURVE EM characterisation (~5.5 h): `.venv/bin/python tools/curve_sweep.py docs/data/curve_em_sheet.json`,
   then `tools/curve_sweep.py --emit docs/data/curve_em_sheet.json src/gem/circuit/curve_table.py`.
 - Render a schematic for visual review: `kicad-cli sch export pdf` then

@@ -343,7 +343,10 @@ class MTEE(_Physical):
     def circuit(cls, p, subst, freq, ctx):
         w1, w2, w3 = p["W1"], p["W2"], p["W3"]
         if ctx.hammerstad:
-            return hm.tee(freq, w1, w2, w3, subst, ctx.name)
+            corr, notes = hm.tee_factors(w1, w2, w3, subst.h)
+            for n_ in notes:
+                ctx.note(n_)
+            return hm.tee(freq, w1, w2, w3, subst, ctx.name, corr)
         wm = max(w1, w2)
         return cm.junction(freq, [(w1, w3 / 2), (w2, w3 / 2), (w3, wm / 2)], subst, ctx.name)
 

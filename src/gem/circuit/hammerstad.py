@@ -260,8 +260,9 @@ def bend90(freq: rf.Frequency, w: float, s: Substrate, miter: float, name: str) 
 
 # ---- T-junction (Hammerstad) --------------------------------------------------
 
-def tee_core(freq: rf.Frequency, wa: float, wb: float, w2: float, s: Substrate):
-    """Hammerstad tee: (S core, La, Lb, L2 arrays). Main arm a = pin 1, b = pin 2, branch = pin 3."""
+def tee_core(freq: rf.Frequency, wa: float, wb: float, w2: float, s: Substrate, kb: float = 1.0):
+    """Hammerstad tee: (S core, La, Lb, L2 arrays). Main arm a = pin 1, b = pin 2, branch = pin 3.
+    kb scales the junction susceptance (EM characterisation, tools/tee_sweep.py)."""
     f = freq.f
     zla, era = line_props(freq, wa, s)
     zlb, erb = line_props(freq, wb, s)
@@ -286,7 +287,7 @@ def tee_core(freq: rf.Frequency, wa: float, wb: float, w2: float, s: Substrate):
     tb2 = np.maximum(1 - np.pi * (f / fpb) ** 2 * ((zlb / zl2) ** 2 / 12 + (0.5 - d2 / db_) ** 2), TINY)
     bt = (5.5 * (er + 2) / er * 0.5 * (da * da_ / (ta2 * lda) + db * db_ / (tb2 * ldb)) / (d2_ * zl2)
           * (1 + 0.9 * np.log(r) + 4.5 * r * q - 4.4 * np.exp(-1.3 * r) - 20 * (zl2 / ETA0) ** 2))
-    jb = 1j * bt * Z_REF
+    jb = 1j * kb * bt * Z_REF
     n1 = ta2 * (1 + 1 / tb2 + jb)
     n2 = tb2 * (1 + 1 / ta2 + jb)
     n3 = 1 / ta2 + 1 / tb2 + jb
@@ -300,8 +301,11 @@ def tee_core(freq: rf.Frequency, wa: float, wb: float, w2: float, s: Substrate):
     return S, la, lb, l2
 
 
-def tee(freq: rf.Frequency, wa: float, wb: float, w2: float, s: Substrate, name: str) -> rf.Network:
-    S, la, lb, l2 = tee_core(freq, wa, wb, w2, s)
+def tee(freq: rf.Frequency, wa: float, wb: float, w2: float, s: Substrate, name: str,
+        corr: tuple[float, float, float, float] = (0.0, 0.0, 0.0, 1.0)) -> rf.Network:
+    """corr = (dLa, dLb, dL2 [m], kb): reference-plane shifts and susceptance scale (EM table)."""
+    S, la, lb, l2 = tee_core(freq, wa, wb, w2, s, corr[3])
+    la, lb, l2 = la + corr[0], lb + corr[1], l2 + corr[2]
     core = rf.Network(frequency=freq, s=S, z0=Z_REF, name=f"{name}_core")
     lines = [_var_line(freq, wa, la, s, f"{name}_a"), _var_line(freq, wb, lb, s, f"{name}_b"),
              _var_line(freq, w2, l2, s, f"{name}_2")]
@@ -539,6 +543,37 @@ def curve(freq: rf.Frequency, w: float, radius: float, angle_deg: float, s: Subs
 
 
 # ---- via at a line end (M13) -----------------------------------------------------------
+
+def tee_factors(w1: float, w2: float, w3: float, h: float) -> tuple[tuple[float, float, float, float], list[str]]:
+    """EM-characterised MTEE corrections (dLa, dLb, dL2 [m], kb) for main widths w1 (pin 1), w2 (pin 2)
+    and branch w3 on height h (gem.circuit.tee_table: openEMS, Er 4.4; trilinear in ln(W/H)).
+    Inputs outside the table are clamped (note). No table: no correction."""
+    try:
+        from . import tee_table as tt
+    except ImportError:
+        return (0.0, 0.0, 0.0, 1.0), []
+    notes = []
+    xs = [math.log(v) for v in tt.U]
+    idx = []
+    for w, what in ((w1, "W1/H"), (w2, "W2/H"), (w3, "W3/H")):
+        u = w / h
+        if u < tt.U[0] or u > tt.U[-1]:
+            notes.append(f"MTEE model: {what}={u:.3g} outside the EM table {tt.U[0]:g}..{tt.U[-1]:g}, clamped")
+        lu = math.log(min(max(u, tt.U[0]), tt.U[-1]))
+        i = min(max(int(np.searchsorted(xs, lu)) - 1, 0), len(xs) - 2)
+        idx.append((i, (lu - xs[i]) / (xs[i + 1] - xs[i])))
+
+    def interp(t):
+        v = 0.0
+        for a in (0, 1):
+            for b in (0, 1):
+                for c in (0, 1):
+                    wgt = ((idx[0][1] if a else 1 - idx[0][1]) * (idx[1][1] if b else 1 - idx[1][1])
+                           * (idx[2][1] if c else 1 - idx[2][1]))
+                    v += wgt * t[idx[0][0] + a][idx[1][0] + b][idx[2][0] + c]
+        return v
+    return (interp(tt.DA) * h, interp(tt.DB) * h, interp(tt.D2) * h, 1.0), notes
+
 
 def via_factors(w: float | None, d: float, h: float) -> tuple[float, list[str]]:
     """EM-characterised ratio L_via / L_Goldfarb-Pucel for a via (drill d, pad 2d) at the end of a

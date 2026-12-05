@@ -32,7 +32,7 @@ from gem.layout.placer import place           # noqa: E402
 H = 1.6e-3
 LF = 10 * H
 ERS = (2.2, 4.4, 10.0)
-US = (0.5, 1.9, 3.0)
+US = (0.5, 1.0, 1.9, 3.0)
 RWS = (1.0, 1.5, 2.0, 3.0, 5.0)
 REFINES = (1.0, 2.0)
 
