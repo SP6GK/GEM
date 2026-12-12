@@ -12,6 +12,8 @@ from .placer import Layout
 COPPER = "#c8792a"
 COPPER_EDGE = "#7a4310"
 PORT_COLOR = "#1f5fbf"
+BOTTOM = "#7f9fcf"
+BOTTOM_EDGE = "#2f4f7f"
 MM = 1e3
 
 
@@ -82,6 +84,9 @@ def draw(fig, layout: Layout, diags: list[Diagnostic]) -> None:
     ax = fig.add_subplot(111)
     ax.set_facecolor("#eef3e8")             # substrate
 
+    for poly in _polys(layout.bottom):      # bottom-layer copper (B.Cu), under the top copper
+        ax.add_patch(_patch(poly, facecolor=BOTTOM, edgecolor=BOTTOM_EDGE, lw=0.8, alpha=0.55, hatch="\\\\",
+                            zorder=1))
     for poly in _polys(layout.copper):
         ax.add_patch(_patch(poly, facecolor=COPPER, edgecolor=COPPER_EDGE, lw=0.8, zorder=2))
 
@@ -89,6 +94,8 @@ def draw(fig, layout: Layout, diags: list[Diagnostic]) -> None:
     for pe in layout.elements:
         for poly in pe.geom.polygons:
             ax.add_patch(_patch(poly, facecolor="none", edgecolor="#5a3a1a", lw=0.4, ls=(0, (3, 2)), zorder=3))
+        for poly in pe.geom.bottom:
+            ax.add_patch(_patch(poly, facecolor="none", edgecolor=BOTTOM_EDGE, lw=0.4, ls=(0, (3, 2)), zorder=3))
         for pin in pe.geom.pins.values():
             if pin.heading is None or pin.width is None:
                 continue
@@ -113,6 +120,11 @@ def draw(fig, layout: Layout, diags: list[Diagnostic]) -> None:
     alen = 0.06 * span
     for p in layout.ports:
         f = p.frame
+        if f.kind == "gap":                 # balanced gap feed: + terminal marked
+            ax.plot([f.x * MM], [f.y * MM], marker="D", color=PORT_COLOR, ms=7, zorder=7)
+            ax.annotate(f"P{p.number} (gap)\n{p.z0:g} Ω", (f.x * MM, f.y * MM), xytext=(10, 6),
+                        textcoords="offset points", fontsize=8, color=PORT_COLOR, zorder=7)
+            continue
         hx, hy = math.cos(f.heading), math.sin(f.heading)
         nx, ny = -hy, hx
         h = (f.width or 0) / 2 * MM * 1.4

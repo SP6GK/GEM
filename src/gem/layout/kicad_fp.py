@@ -38,6 +38,7 @@ from shapely.ops import split, unary_union
 from ..design import Design
 from ..elements import REGISTRY, Category
 from .placer import Layout
+from .preview import _polys
 
 MM = 1e3
 FMT_FP = 20260206          # KiCad 10 footprint format (as the 10.0 standard library; needs KiCad >= 10)
@@ -155,10 +156,46 @@ def export_kicad(layout: Layout, design: Design, out_dir: Path, opts: FootprintO
                     items.append(f"\t(fp_poly\n\t\t(pts {pts})\n\t\t(stroke (width 0) (type solid))\n\t\t(fill yes)\n"
                                  f"\t\t(layer \"{layer}\")\n\t\t(uuid {_q(uid())})\n\t)")
 
+    # ---- bottom copper (B.Cu) and, on an open board with ground (antennas, spec §8.8), the ground plane
+    ground = (design.em_setup.ground or "plane").lower()
+    bottom = list(_polys(layout.bottom))
+    board = None
+    if ground in ("board", "none"):
+        from ..em.openboard import board_rect
+        rect_mm, _ = board_rect(design, layout)
+        if rect_mm is not None:
+            board = tuple(v / MM for v in rect_mm)
+            if ground == "board":
+                bx0, by0, bx1, by1 = board
+                bottom.append(Polygon([(bx0, by0), (bx1, by0), (bx1, by1), (bx0, by1)]))
+    for poly in bottom:
+        for q in _no_holes(poly):
+            pts = " ".join(f"(xy {_n(a)} {_n(b)})" for a, b in (_kc(x, y) for x, y in q.exterior.coords[:-1]))
+            items.append(f"\t(fp_poly\n\t\t(pts {pts})\n\t\t(stroke (width 0) (type solid))\n\t\t(fill yes)\n"
+                         f"\t\t(layer \"B.Cu\")\n\t\t(uuid {_q(uid())})\n\t)")
+    if board is not None:              # board (dielectric) extent of the EM model: drawing layer
+        (ax, ay), (bx2, by2) = _kc(board[0], board[3]), _kc(board[2], board[1])
+        items.append(_rect(ax, ay, bx2, by2, "Dwgs.User", 0.1, uid))
+        items.append(_text("board extent (EM model)", ax + 0.5, ay + 1.0, "Dwgs.User", uid, size=0.8))
+
     # ---- port pads
     for p in sorted(layout.ports, key=lambda p: p.number):
         f = p.frame
         w = f.width or 0.0
+        if f.kind == "gap" and w and f.axis is not None:     # balanced feed: a pad on each side of the gap
+            ln = min(opts.port_pad_length, w)
+            ca, sa = math.cos(f.axis), math.sin(f.axis)
+            for sign, num in ((1, str(p.number)), (-1, f"{p.number}N")):
+                d = sign * (f.gap / 2 + ln / 2)
+                x, y = _kc(f.x + ca * d, f.y + sa * d)
+                pads.append(PadInfo(num, "port", x, y, f"{p.ref} {'+' if sign > 0 else '-'} (gap feed, Z={p.z0:g} ohm)"))
+                items.append(f"\t(pad {_q(num)} smd rect\n\t\t(at {_n(x)} {_n(y)} {_n(math.degrees(f.axis) % 360)})\n"
+                             f"\t\t(size {_n(ln * MM)} {_n(w * MM)})\n\t\t(layers \"F.Cu\" \"F.Mask\")\n"
+                             f"\t\t(uuid {_q(uid())})\n\t)")
+                k = _which(islands, f.x + ca * d, f.y + sa * d)
+                if k is not None:
+                    groups[k].add(num)
+            continue
         if not w or f.heading is None:
             notes.append(f"{p.ref}: no line width/heading at the port, pad skipped")
             continue
@@ -255,7 +292,10 @@ def export_kicad(layout: Layout, design: Design, out_dir: Path, opts: FootprintO
              f"TanD={sub.tand:g}. Solder mask {'open over' if opts.mask_open else 'covering'} the RF copper. Pads: ports {', '.join(str(p.number) for p in sorted(layout.ports, key=lambda p: p.number))}"
              + (", GND vias" if layout.vias else "")
              + (f"; parts {', '.join(f'{r} {v}' for r, _, v, *_ in parts)}" if parts else "")
-             + ". Needs a ground plane under the whole footprint.")
+             + (". Antenna on an open board: the B.Cu ground plane is part of the footprint; Dwgs.User shows the "
+                "simulated board extent" if ground == "board" else
+                ". Antenna on an open board without ground plane: keep copper and ground pours away (Dwgs.User: "
+                "simulated board extent)" if ground == "none" else ". Needs a ground plane under the whole footprint."))
     attr = "through_hole" if layout.vias else "smd"
     head = [f"(footprint {_q(name)}",
             f"\t(version {FMT_FP})", "\t(generator \"gem\")", "\t(generator_version \"M9\")", "\t(layer \"F.Cu\")",
@@ -337,6 +377,8 @@ def _symbol(name, lib, layout, opts, parts, descr) -> str:
         return 2.54 * ((n - 1) / 2 - i)
     for i, p in enumerate(left):
         pins.append(_pin(str(p.number), f"P{p.number}", -half_w - 2.54, _snap(ypos(i, len(left))), 0))
+        if p.frame.kind == "gap":           # balanced feed: second terminal below
+            pins.append(_pin(f"{p.number}N", f"P{p.number}-", -half_w - 2.54, _snap(ypos(i, len(left))) - 2.54, 0))
     for i, p in enumerate(right):
         pins.append(_pin(str(p.number), f"P{p.number}", half_w + 2.54, _snap(ypos(i, len(right))), 180))
     gnd = bool(layout.vias)

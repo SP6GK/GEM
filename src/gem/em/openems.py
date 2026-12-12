@@ -42,6 +42,9 @@ class EMPort:
     pos: tuple[float, float]   # reference plane centre (mm)
     width: float            # mm
     ext: float              # length of the numerical port section outside the reference plane (mm)
+    kind: str = "msl"       # 'msl' (de-embedded microstrip port), 'edge' (vertical lumped port to the
+                            # ground below the strip end), 'gap' (planar lumped port across a feed gap)
+    gap: float = 0.0        # gap length (mm), kind 'gap'; axis/sign = direction of the port current
 
     @property
     def boundary(self) -> float:
@@ -68,6 +71,14 @@ class EMPlan:
     field_f: list[float] = field(default_factory=list)       # field-dump frequencies (Hz), empty = none
     field_z: dict[str, float] = field(default_factory=dict)  # dump name -> plane z (mm)
     animate: bool = False                                      # GIFs over one RF cycle (EMSETUP Animate)
+    # open board (EMSETUP Ground=board|none, spec §8.8)
+    open: bool = False
+    ground: str = "plane"
+    board: tuple[float, float, float, float] | None = None    # substrate extent x0, y0, x1, y1 (mm)
+    bottom: list = field(default_factory=list)                 # bottom copper polygons (mm), incl. ground plane
+    ff_f: list[float] = field(default_factory=list)            # far-field frequencies (Hz)
+    ff_pattern: list[float] = field(default_factory=list)      # of which: full patterns reported
+    nf2ff: tuple | None = None                                 # (start, stop) of the recording box (mm)
 
     @property
     def cells(self) -> int:
@@ -155,6 +166,22 @@ def plan(design: Design, layout: Layout, fast: bool = False,
     """
     diags: list[Diagnostic] = []
     s, em, sw = layout.substrate, design.em_setup, design.sweep
+    ground = (em.ground or "plane").lower()
+    from ..elements import REGISTRY
+    for e in design.elements:              # elements that need / forbid a ground plane (spec §6.6)
+        need = getattr(REGISTRY[e.type], "ground", "any")
+        if need == "none" and ground != "none":
+            diags.append(error(e.ref, f"EM: {e.type} is an antenna without ground plane: set EMSETUP Ground=none"))
+        elif need == "required" and ground == "none":
+            diags.append(error(e.ref, f"EM: {e.type} needs a ground plane: set EMSETUP Ground=board or plane"))
+    if diags:
+        return None, diags
+    if ground in ("board", "none"):
+        from .openboard import plan_open
+        return plan_open(design, layout, fast, refine)
+    if any(p.frame.kind == "gap" for p in layout.ports):
+        return None, [error(p.ref, "EM: a gap feed needs an open board (EMSETUP Ground=board or none)")
+                      for p in layout.ports if p.frame.kind == "gap"]
     h = s.h * MM
     f_max = sw.stop
     mesh_res = 10.0 if fast else em.mesh_res
@@ -454,7 +481,8 @@ def build(design: Design, layout: Layout, pl: EMPlan, excite: int):
             via.AddCylinder([v.x * MM, v.y * MM, 0], [v.x * MM, v.y * MM, h], v.drill / 2 * MM, priority=20)
 
     for name, z in pl.field_z.items():           # field dumps (3D results, spec §8.6)
-        dump = csx.AddDump(name, dump_type=13 if name == "Jcu" else 10, file_type=1, frequency=list(pl.field_f))
+        dump = csx.AddDump(name, dump_type=13 if name == "Jcu" else 10, file_type=1, frequency=list(pl.field_f),
+                           over_sampling=4)              # FD dumps default to the bare Nyquist rate
         dump.AddBox([lx[0], ly[0], z], [lx[-1], ly[-1], z])
 
     ports = []
@@ -526,6 +554,9 @@ def simulate(design: Design, layout: Layout, pl: EMPlan, out_dir: Path, progress
         except ValueError:
             return None, [error(None, f"EM: Excite='{design.em_setup.excite}' is not 'all' or port numbers")]
     out_dir = Path(out_dir).resolve()          # openEMS Run() changes the working directory
+    if pl.open:                                # antennas: lumped ports, far field (spec §8.8)
+        from .openboard import simulate_open
+        return simulate_open(design, layout, pl, out_dir, progress, excite)
     f = pl.f
     S = np.full((len(f), n, n), np.nan, dtype=complex)
     order = {p.number: k for k, p in enumerate(sorted(pl.ports, key=lambda p: p.number))}

@@ -169,9 +169,11 @@ class Sch:
     def text(self, s, x, y):
         self.texts.append((s, x, y))
 
-    def header(self, title_lines, sub, sweep):
+    def header(self, title_lines, sub, sweep, em: str = ""):
         self.place(sub[0], "SUB1", sub[1], at=(48.26, 38.1))
         self.place("SP", "SIM1", sweep, at=(137.16, 38.1))
+        if em:
+            self.place("EMSETUP", "EM1", em, at=(226.06, 38.1))
         for i, line in enumerate(title_lines):
             self.text(line, 25.4, 17.78 + 3.81 * i)
 

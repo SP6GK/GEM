@@ -121,7 +121,16 @@ class EMSETUP(ElementType):
                                                "'2GHz 2.4GHz'; blank/off = none (extra run time and disk)"),
               Param("Animate", Kind.INT, default=0, min=0, max=1,
                     doc="1 = GIF animation of the instantaneous fields over one RF cycle per plane, driven port "
-                        "and field frequency (larger files, ~0.5-1 MB each; implies Fields=on if blank)"))
+                        "and field frequency (larger files, ~0.5-1 MB each; implies Fields=on if blank)"),
+              Param("Ground", Kind.STRING, default="plane", choices=("plane", "board", "none"),
+                    doc="plane: infinite ground plane (microstrip circuits); board: finite board with a ground "
+                        "plane; none: finite board without ground (antennas, spec §8.8)"),
+              Param("BoardMargin", Kind.LENGTH, min=0,
+                    doc="board beyond the copper (Ground board/none); default lambda0/4 (board), 2*H (none)"),
+              Param("FarField", Kind.STRING, doc="radiation patterns (Ground board/none): blank/on = sweep centre, "
+                                                 "frequencies '2.4GHz 2.5GHz', off"),
+              Param("FFPoints", Kind.INT, default=11, min=0, max=201,
+                    doc="frequencies for gain/efficiency vs f (Ground board/none)"))
     ref_prefix = "EM"
     description = "EM (openEMS) simulation settings"
     example_value = "MeshRes=20, Boundary=PML8"

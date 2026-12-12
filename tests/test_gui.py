@@ -236,3 +236,90 @@ def test_animate_option_becomes_override_and_cli_flag():
     assert "MB" in EM_HINTS["Animate"]                 # the GUI warns about the file size
     import argparse
     assert overrides_from_args(argparse.Namespace(animate="1")) == ["EM: Animate=1"]
+
+
+def test_antenna_em_options_become_overrides():
+    """EM panel: Ground / BoardMargin / FarField / FFPoints (open-board antennas, spec §8.8)."""
+    from gem.gui.model import EM_FIELDS, Fields, Snapshot, overrides
+    names = [n for n, *_ in EM_FIELDS]
+    assert {"Ground", "BoardMargin", "FarField", "FFPoints"} <= set(names)
+    snap = Snapshot("x", {"Start": 1e9, "Stop": 3e9, "Points": 21, "Model": "hammerstad"},
+                    {"Ground": "plane", "FFPoints": 11}, {}, [1])
+    def em(**kw):
+        return [o for o in overrides(snap, Fields(em=kw)) if o.startswith("EM:")]
+    assert not em(Ground="plane", FFPoints="11")
+    assert em(Ground="board", BoardMargin="30mm", FarField="2.4GHz") == ["EM: Ground=board, BoardMargin=30mm, FarField=2.4GHz"]
+
+
+def _write_farfield(path: Path):
+    """Analytic z-directed short dipole as a far-field file (D = 1.5)."""
+    import numpy as np
+    from gem.em import farfield as FF
+    T, _ = np.meshgrid(np.radians(FF.THETA), np.radians(FF.PHI), indexing="ij")
+    et = (10 * np.sin(T) + 0j)[None]
+    prad = 8 * np.pi / 3 * 100 / (2 * FF.ETA0)
+    np.savez_compressed(path, f=np.array([2e9]), theta=FF.THETA, phi=FF.PHI, r=1.0, Et=et, Ep=0 * et,
+                        prad=np.array([prad]), dmax=np.array([1.5]), pinc=np.array([prad]), pacc=np.array([prad]),
+                        pattern=np.array([2e9]), port=1, ref="P1")
+
+
+@pytest.mark.skipif(not os.environ.get("DISPLAY") or sys.platform != "linux", reason="needs a display")
+def test_radiation_tab_views(tmp_path):
+    import tkinter as tk
+    from gem.gui.radiation_tab import VIEWS, RadiationTab
+    _write_farfield(tmp_path / "farfield_P1.npz")
+    try:
+        root = tk.Tk()
+    except tk.TclError:
+        pytest.skip("no usable display")
+    root.withdraw()
+    try:
+        tab = RadiationTab(root)
+        assert not tab.load(tmp_path / "missing")
+        assert tab.load(tmp_path)
+        assert "Dmax 1.76 dBi" in tab.lbl.cget("text") and "efficiency 100.0 %" in tab.lbl.cget("text")
+        for v in VIEWS:
+            tab.var_view.set(v)
+            tab.redraw()
+            assert tab.fig.axes
+    finally:
+        root.destroy()
+
+
+@pytest.mark.skipif(not os.environ.get("DISPLAY") or sys.platform != "linux", reason="needs a display")
+def test_antenna_wizard_smoke(tmp_path, monkeypatch):
+    """Hidden wizard window: the default patch synthesises, the layout preview draws, export writes a
+    schematic with the open-board EMSETUP; switching to the dipole resynthesises."""
+    import time
+    import tkinter as tk
+    from tkinter import messagebox
+    from gem.gui.antenna_wizard import AntennaWizard
+    monkeypatch.setattr(messagebox, "showinfo", lambda *a, **k: None)
+    try:
+        root = tk.Tk()
+    except tk.TclError:
+        pytest.skip("no usable display")
+    root.withdraw()
+    try:
+        w = AntennaWizard(root, out_dir=str(tmp_path))
+        w.top.withdraw()
+
+        def wait(cond):
+            t0 = time.time()
+            while not cond() and time.time() - t0 < 60:
+                root.update()
+                time.sleep(0.05)
+            return cond()
+        assert wait(lambda: w.design is not None and w.design.spec.kind == "patch" and w.fig_lay.axes)
+        w.name_var.set("p")
+        w.export(False)
+        sch = (tmp_path / "p" / "p.kicad_sch").read_text()
+        assert "Ground=board" in sch and "PATCH" in sch
+        w.v["type"].set(next(t for t, k in __import__("gem.gui.antenna_wizard", fromlist=["TYPES"]).TYPES.items()
+                             if k == "dipole"))
+        w.type_changed()
+        assert wait(lambda: w.design is not None and w.design.spec.kind == "dipole")
+        assert str(w.opt_entries["notch"].cget("state")) == "disabled"
+        w.close()
+    finally:
+        root.destroy()

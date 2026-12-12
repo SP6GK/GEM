@@ -14,21 +14,30 @@ class PinFrame:
 
     heading=None means any heading is accepted (via pad); width=None means
     any width.
+
+    kind="gap" (antenna feeds, spec §6.6): a balanced feed across a gap of length `gap` centred
+    on (x, y); `axis` is the direction of the port current (from the - to the + terminal),
+    `width` the strip width across it. Only a PORT connects to it (EM: planar lumped port).
     """
     x: float
     y: float
     heading: float | None
     width: float | None
+    kind: str = "line"
+    gap: float = 0.0
+    axis: float | None = None
 
     def transformed(self, tx: float, ty: float, phi: float) -> "PinFrame":
         c, s = math.cos(phi), math.sin(phi)
         h = None if self.heading is None else wrap(self.heading + phi)
-        return replace(self, x=tx + c * self.x - s * self.y, y=ty + s * self.x + c * self.y, heading=h)
+        a = None if self.axis is None else wrap(self.axis + phi)
+        return replace(self, x=tx + c * self.x - s * self.y, y=ty + s * self.x + c * self.y, heading=h, axis=a)
 
     def mirrored(self) -> "PinFrame":
         """Mirror about the local x-axis (Flip / right turns)."""
         h = None if self.heading is None else wrap(-self.heading)
-        return replace(self, y=-self.y, heading=h)
+        a = None if self.axis is None else wrap(-self.axis)
+        return replace(self, y=-self.y, heading=h, axis=a)
 
 
 @dataclass(frozen=True)
@@ -75,6 +84,7 @@ class LocalGeometry:
     # needed for elements with separate conductors, e.g. coupled lines
     polygon_pins: list[set[str]] | None = None
     lumped: list[LumpedPart] = field(default_factory=list)  # lumped bodies (EM lumped elements)
+    bottom: list[Polygon] = field(default_factory=list)     # bottom-layer copper (B.Cu, z = 0; spec §6.6)
 
     def pins_of(self, k: int) -> set[str]:
         return set(self.pins) if self.polygon_pins is None else self.polygon_pins[k]
@@ -84,7 +94,8 @@ class LocalGeometry:
             polygons=[affinity.scale(p, 1, -1, origin=(0, 0)) for p in self.polygons],
             pins={k: v.mirrored() for k, v in self.pins.items()},
             vias=[replace(v, y=-v.y) for v in self.vias], polygon_pins=self.polygon_pins,
-            lumped=[lp.mirrored() for lp in self.lumped])
+            lumped=[lp.mirrored() for lp in self.lumped],
+            bottom=[affinity.scale(p, 1, -1, origin=(0, 0)) for p in self.bottom])
 
     def transformed(self, tx: float, ty: float, phi: float) -> "LocalGeometry":
         return LocalGeometry(
@@ -92,7 +103,9 @@ class LocalGeometry:
                       for p in self.polygons],
             pins={k: v.transformed(tx, ty, phi) for k, v in self.pins.items()},
             vias=[v.transformed(tx, ty, phi) for v in self.vias], polygon_pins=self.polygon_pins,
-            lumped=[lp.transformed(tx, ty, phi) for lp in self.lumped])
+            lumped=[lp.transformed(tx, ty, phi) for lp in self.lumped],
+            bottom=[affinity.translate(affinity.rotate(p, phi, origin=(0, 0), use_radians=True), tx, ty)
+                    for p in self.bottom])
 
 
 def wrap(a: float) -> float:

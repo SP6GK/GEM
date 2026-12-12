@@ -128,8 +128,12 @@ def cmd_layout(args) -> int:
     print(f"layout {design.name}: {len(layout.elements)} elements, {len(layout.ports)} ports, "
           f"bbox {(x1 - x0) * 1e3:.3f} x {(y1 - y0) * 1e3:.3f} mm")
     for p in layout.ports:
-        print(f"  P{p.number}: ({p.frame.x * 1e3:.3f}, {p.frame.y * 1e3:.3f}) mm, "
-              f"facing {math.degrees(p.frame.heading):.1f} deg")
+        if p.frame.kind == "gap":
+            print(f"  P{p.number}: ({p.frame.x * 1e3:.3f}, {p.frame.y * 1e3:.3f}) mm, balanced gap feed "
+                  f"{p.frame.gap * 1e3:g} mm along {math.degrees(p.frame.axis):.1f} deg")
+        else:
+            print(f"  P{p.number}: ({p.frame.x * 1e3:.3f}, {p.frame.y * 1e3:.3f}) mm, "
+                  f"facing {math.degrees(p.frame.heading):.1f} deg")
     out = output_dir(path, design, getattr(args, "out", None))
     from .layout.export import write_gds
     gds = write_gds(layout, out / "layout.gds")
@@ -218,6 +222,12 @@ def _run_em(design, diags, path, out, args):
         from .em.fields import write_pngs
         pngs = write_pngs(out / "em", out / "fields")
         print(f"EM fields: {len(pngs)} plot(s) in {out / 'fields'}")
+    if pl.ff_f:                                   # antennas: far field (spec §8.8)
+        from .em import farfield as FF
+        for ff in FF.load(out / "em").values():
+            print(FF.summary_text(ff))
+        pngs = FF.write_pngs(out / "em", out / "antenna")
+        print(f"EM far field: {len(pngs)} plot(s) in {out / 'antenna'}")
     if pl.field_f and pl.animate:
         from .em.fields import write_animations
         gifs = write_animations(out / "em", out / "fields")
@@ -511,6 +521,74 @@ def cmd_coupler(args) -> int:
     return 0
 
 
+def cmd_antenna(args) -> int:
+    """Antenna wizard on the command line (spec §16)."""
+    import shutil
+    import warnings
+    from .synth import antenna as A
+    from .synth import report as R
+    from .units import parse_value_string
+    if args.gui:
+        from .gui.antenna_wizard import run
+        return run()
+    if args.list:
+        for k, title in A.KINDS.items():
+            print(f"{k}: {title}")
+            for o, doc in A.OPTIONS[k].items():
+                print(f"    --opt {o}=...  {doc}")
+        print("planned (M19): bow-tie, Yagi, log-periodic")
+        return 0
+    try:
+        kind = A.canonical_kind(args.type)
+        if args.sub_from:
+            sub = R.substrate_from_schematic(Path(args.sub_from))
+        else:
+            sub = R.substrate_from_text(args.sub or R.DEFAULT_SUB, args.sub_type)
+        opts: dict[str, str] = {}
+        for o in args.opt or []:
+            opts.update(parse_value_string(o))
+        spec = A.AntennaSpec(kind, _freq_arg(args.f0, "f0") or 2.4e9, args.z0, A.parse_options(kind, opts))
+        d = A.synthesize(spec, sub)
+    except (A.AntennaError, ValueError, OSError) as e:
+        print(f"gem antenna: {e}", file=sys.stderr)
+        return 2
+    print(d.title)
+    print(A.table_text(d))
+    start, stop, step = d.sweep(None, _freq_arg(args.stop, "stop"), None)
+    f = np.arange(start, stop + step / 2, step)
+    s11 = d.circuit_response(f)
+    k0, km = int(np.argmin(abs(f - spec.f0))), int(np.argmin(abs(s11)))
+    print(f"closed-form circuit model: |S11| {20 * np.log10(abs(s11[k0])):.1f} dB at f0, minimum "
+          f"{20 * np.log10(abs(s11[km])):.1f} dB at {f[km] / 1e9:.4f} GHz")
+    if args.no_write:
+        return 0
+    name = args.name or A.default_name(d)
+    folder = Path(args.out or ".") / name
+    out = folder / f"{name}.gem"
+    run_dir = None
+    if args.tune_em:
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")
+            d, net, run_dir = A.em_tune(d, out / "tune", runs=args.runs, fast=args.fast,
+                                        progress=lambda m: print(m, flush=True))
+        print(A.tuning_text(d))
+    path = d.write(folder, name, start, stop, step)
+    print(f"wrote {path}")
+    if run_dir is not None:                         # the last tuning run is the EM result of this design
+        from .em import farfield as FF
+        from .results import write_touchstone
+        em = out / "em"
+        if em.exists():
+            shutil.rmtree(em)
+        shutil.copytree(run_dir, em)
+        print(f"EM result of the last tuning run: {write_touchstone(net, em)}")
+        for ff in FF.load(em).values():
+            print(FF.summary_text(ff))
+        pngs = FF.write_pngs(em, out / "antenna")
+        print(f"EM far field: {len(pngs)} plot(s) in {out / 'antenna'}")
+    return 0
+
+
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(prog="gem", description="KiCad RF schematic → circuit / openEMS simulation")
     sub = ap.add_subparsers(dest="cmd", required=True)
@@ -636,6 +714,25 @@ def main(argv: list[str] | None = None) -> int:
     cp.add_argument("--no-write", action="store_true", help="only print the design")
     cp.add_argument("--plot", action="store_true", help="also write wizard_response.png")
     cp.set_defaults(func=cmd_coupler)
+    an = sub.add_parser("antenna", help="antenna wizard: patch, dipole (open-board EM, far field)")
+    an.add_argument("--list", action="store_true", help="list antenna types and options")
+    an.add_argument("--gui", action="store_true", help="open the wizard window (same as Tools > Antenna wizard)")
+    an.add_argument("--type", default="patch", help="patch|dipole (bow-tie, Yagi, log-periodic: M19)")
+    an.add_argument("--f0", help="design frequency, e.g. 2.4GHz")
+    an.add_argument("--z0", type=float, default=50.0, help="port impedance [Ohm]")
+    an.add_argument("--opt", action="append", metavar="'Key=value, ...'", help="options (see --list)")
+    an.add_argument("--sub", help="substrate parameters (default 'Er=4.4, H=1.6mm, T=35um, TanD=0.02')")
+    an.add_argument("--sub-type", default="MSUB", choices=("MSUB", "MSUBW"))
+    an.add_argument("--sub-from", metavar="SCH", help="take the substrate from a GEM schematic")
+    an.add_argument("--stop", help="sweep stop of the generated SP block (default 1.5 f0)")
+    an.add_argument("--tune-em", action="store_true",
+                    help="tune the resonant length (patch: and inset) on openEMS runs (minutes each)")
+    an.add_argument("--runs", type=int, default=4, help="maximum EM tuning runs (default 4)")
+    an.add_argument("--fast", action="store_true", help="tune on the coarse smoke-mode mesh (less accurate)")
+    an.add_argument("--name", help="schematic name (default <type>_<f0>)")
+    an.add_argument("-o", "--out", help="parent directory (schematic goes to <out>/<name>/)")
+    an.add_argument("--no-write", action="store_true", help="only print the design")
+    an.set_defaults(func=cmd_antenna)
     ls = sub.add_parser("list", help="element types and their parameters")
     ls.add_argument("types", nargs="*", help="only these types (e.g. MSUBW SP)")
     ls.set_defaults(func=cmd_list)

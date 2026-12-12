@@ -55,6 +55,14 @@ tell the user.
   Designs are `chain.Chains` (rows joined by net labels, `GND` label = ground, multi-port `Board.ports`). Loops are
   closed with `Phys.solve` against `place(design, closures=[])`; loop-closing straights use `mlin(..., fine=True)`
   (0.1 um in the netlist, others 1 um) or the schematic will not close. Examples: `tools/gen_examples.py --couplers`.
+- Antennas (M18, spec §6.6, §8.8, §16): EMSETUP `Ground=board|none` switches EM to an open board
+  (`gem.em.openboard`: finite substrate, bottom copper z=0, PML on 6 faces, lumped ports — edge port on a
+  line pin at the board edge, gap port on a gap pin; NF2FF box). Far field `gem.em.farfield`
+  (`em/farfield_P<n>.npz`, PNGs in `<name>.gem/antenna/`, GUI tab "Radiation"). Elements `PATCH`, `DIPOLE`
+  in `gem/elements/antenna.py` (`gap_pins`, `ground` class attributes; `LocalGeometry.bottom` = B.Cu).
+  Wizard `gem.synth.antenna`, CLI `.venv/bin/gem antenna --type patch|dipole --f0 2.4GHz [--tune-em]`,
+  GUI `gem/gui/antenna_wizard.py`. Examples V23–V25: `tools/gen_examples.py --antennas`.
+  Patch EM run ~5 min (0.8 Mcells), dipole ~20 s. FD dumps need `over_sampling=4` (bare Nyquist is wrong near f_max).
 - `report.lossless()` keeps Er(f) of an MSUBW only for direct circuit calls; through a netlist the
   MSUBW is rebuilt from its text (TanD=0 -> no dispersion). Check wizard designs on an MSUB with Er(f0).
 - Filter wizard (M11, spec §14): `gem.synth` (prototype, mstrip, chain, filter, lowpass/highpass/bandpass/bandstop,

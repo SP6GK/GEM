@@ -103,6 +103,11 @@ class EMSetup:
     f_tand: float | None = None      # None -> sweep centre
     fields: str | None = None        # field dumps: None/'off' none, 'on' sweep centre, or frequencies '2GHz 2.4GHz'
     animate: bool = False            # GIF of the instantaneous fields over one RF cycle (needs field dumps)
+    ground: str = "plane"            # 'plane' infinite PEC ground; 'board' finite board with ground plane;
+                                     # 'none' finite board, no ground plane (antennas, spec §8.8)
+    board_margin: float | None = None   # board beyond the copper (open modes); None -> lambda0/4 (board), 2*H (none)
+    far_field: str | None = None     # radiation patterns (open modes): None/'on' sweep centre, f list, 'off'
+    ff_points: int = 11              # frequencies for gain / efficiency vs f (open modes; 0 = none)
 
 
 @dataclass

@@ -32,6 +32,10 @@ EM_FIELDS: list[tuple[str, str, str, tuple[str, ...]]] = [
     ("Losses", "Losses", "check", ()),
     ("Fields", "Save EM fields (3D results), f:", "fields", ()),
     ("Animate", "Save field animations (GIF, one RF cycle)", "check", ()),
+    ("Ground", "Ground (plane: circuits; board/none: antennas)", "combo", ("plane", "board", "none")),
+    ("BoardMargin", "Board beyond copper (blank: auto)", "entry", ()),
+    ("FarField", "Far-field patterns at (blank: centre)", "entry", ()),
+    ("FFPoints", "Gain vs f points", "entry", ()),
 ]
 EM_HINTS = {"Animate": "larger files, ~1 MB per GIF"}       # shown next to the control (orange)
 SUBST_FIELDS = ("Er", "H", "T", "TanD", "Fref")

@@ -52,6 +52,10 @@ substrate (§11).
 | D24 | Filter wizard limit-mask mode (M14) | Optional mode: user limits on \|S21\| / \|S11\| → type, edges and ripple from the mask; search with the **ideal (lossless, distributed) model**, **verify** the shortlist with the GEM lossy circuit model; rank: meets the mask in GEM, then **fewest resonators, then lowest passband loss**, then smallest area; **margin 1 dB** default (user-settable) on every limit; approximations tried **Chebyshev + Butterworth** unless the user fixes one; topology automatic unless the user picks one (then only the order is searched) (user decisions 2026-12-03; §14.8) |
 | D25 | Coupler wizard (M15) | Wilkinson (1–4 sections Cohn/Chebyshev, unequal split for one section), branch-line and rat-race (any split, single section), coupled-line coupler (1/3/5 sections, maximally flat). **1-to-N: both** a corporate tree of 2-way blocks (Wilkinson, branch-line, rat-race; weighted splits) and a single-stage N-way Wilkinson with star resistors (ideal circuit only, not planar). **Lumped compensation** capacitors at the ends of a single coupled section for directivity. **Chip resistors**, 0603 default, package selectable, nearest E24 value reported (user decisions 2026-12-04). Closed-form corrections for tees and corners; loops closed against the placer; the compensated coupler (C, odd-mode impedance) and tree output phases are set on the GEM circuit model (§15) |
 | D26 | Wilkinson centring (M16) | After the closed form, the single-section Wilkinson quarter-wave phase (arms and output transformers) is scaled by one factor tuned on the GEM circuit model so input match and isolation are centred at f0 (minimax of \|S11\|²+\|S23\|² over f0 ± 5 %), as D20 does for coupled-resonator filters (user decision 2026-12-05). Multi-section Wilkinsons stay closed form (§15.4) |
+| D27 | Antenna feeds (M18) | Balanced antennas (dipole, bow-tie, Yagi driver, log-periodic) are fed by an ideal **gap port** (planar lumped port across the feed gap, reference = PORT Z); printed baluns / connectors later. A microstrip feed on a finite board (patch) ends in a vertical **edge lumped port** at the board edge (edge-launch connector), not the de-embedded microstrip port (user decisions 2026-12-05; §8.8) |
+| D28 | Antenna accuracy (M18) | **Closed form + optional EM tuning**: the wizard's closed forms give the start; `Tune with EM` / `--tune-em` rescales the resonant length (patch: and the inset) on openEMS runs until the resonance is within 0.5 % of f0 (user decision 2026-12-05). The patch is first centred on its own lossy transmission-line model (as D26): FR4 losses lower the edge resistance 2.7× and the lossless inset formula misses the match (−7 dB) (§16) |
+| D29 | Patch ground plane (M18) | Default ground plane / board **λ0/4 beyond the patch** on every side (feed side: the feed line runs to the board edge), editable (user decision 2026-12-05) |
+| D30 | Antenna scope (M18/M19) | M18: open-board infrastructure (two copper layers, finite / no ground, gap and edge ports, far field, Radiation tab, wizard) validated on an inset-fed patch and a printed dipole; M19: bow-tie, Yagi, log-periodic (two-layer). Patch feeds: inset microstrip only (user decisions 2026-12-05) |
 | D23 | Via model (M13) | EM-characterised: Goldfarb–Pucel × k(W/H, D/H) of the line attached to the via, from an openEMS table (§9.1); EM mesher refines the drill and pad (ViaCells, §8.3) (user 2026-11-29) |
 | D22 | Hairpin U-turns (M12) | Curved (one 180° `MCURVE`, EM-characterised) instead of two square `MBEND`s: the Gupta square-corner model has no length and decides a hairpin's centre frequency (V14 +4.1 % vs EM; centreline model −8.7 %). An EM-characterised MBEND table is planned together with the MSTEP table (user 2026-11-29; §13 Q8, Q11) |
 | D18 | Run options (M8) | Any SP/EMSETUP/substrate/element parameter can be overridden without editing the schematic (`--set 'TARGET: Key=value'`, shortcut flags); same parser and validation as the schematic; the API (`gem.options`) is shared with the planned GUI |
@@ -186,7 +190,9 @@ Left panel:
   AirTop, Ftand (blank = default); drop-downs Metal, Boundary, Excite
   (editable); check boxes Losses, Fast smoke mode; "Save EM fields (3D results)" check box with a
   frequency entry (blank = sweep centre) → `EM: Fields=…` (§8.7); "Save field animations (GIF, one
-  RF cycle)" check box with an orange file-size warning → `EM: Animate=1` (§8.7).
+  RF cycle)" check box with an orange file-size warning → `EM: Animate=1` (§8.7); antennas (§8.8):
+  Ground (plane / board / none), board margin, far-field pattern frequencies, gain-vs-f points.
+- **Wizards:** Filter (§14), Coupler (§15), Antenna (§16) — buttons and Tools menu.
 - **Layout / KiCad export:** footprint on/off, solder mask open/covered,
   port pad length, footprint name.
 - **Extra overrides:** free `TARGET: Key=value` lines.
@@ -198,9 +204,11 @@ Left panel:
 
 Right side tabs: Magnitude (dB), Phase (wrapped/unwrapped), Smith (own
 grid; reflection traces), Group delay, Layout, Mesh, 3D results (field maps of an EM run with
-field dumps: surface current |Js|, |E| mid-substrate / above copper; frequency, driven port,
+field dumps: surface current |Js| (top and, with bottom copper, bottom), |E| mid-substrate / above copper; frequency, driven port,
 dB re max with a range or linear A/m, V/m; copper outline; View Peak / Instantaneous with a phase
-slider ωt and Play/Stop over one RF cycle, computed from the phasors; `gui/fields_tab.py`), Schematic
+slider ωt and Play/Stop over one RF cycle, computed from the phasors; `gui/fields_tab.py`), Radiation
+(far field of an open-board run, §8.8: polar cuts xz / yz / board plane with total, E_θ, E_φ; 3D gain
+surface; directivity / gain / realized gain / efficiency vs f; summary line; `gui/radiation_tab.py`), Schematic
 (`kicad-cli sch export pdf` → `pdftoppm`, fit/zoom/scroll), Log (colour-coded
 errors/warnings, the exact command and overrides of every job). Below: trace
 check boxes S_ij (default S_i1 + S22), circuit/EM visibility, frequency unit,
@@ -317,6 +325,8 @@ local x-axis (swaps left/right) — the only handedness control.
 | `MVIA` | 1 | **D** (drill), Pad=2·D | pad + PEC cylinder to ground | Goldfarb–Pucel L × EM factor k(W/H, D/H) of the attached line (hammerstad, M13, §9.1); Goldfarb–Pucel L (ideal) |
 | `TLIN` | 1,2 | **Z**, **E** (deg), **F** | **not allowed in layout/EM** | ideal line |
 | `R`/`L`/`C` | 1,2 | KiCad value; fields Pkg=0603 (0402/0603/0805/1206/none, or from the KiCad Footprint field), W (pad width), Ls (ESL), Subst | two pads + body across the gap (§6.5); Pkg=none: circuit-only | pad MLIN – [component ∥ pad-gap π] – pad MLIN; EM: openEMS lumped element (§6.5) |
+| `PATCH` | 1 | **W**, **L**, **Wf**, Inset=0, Gap=Wf/2 (notch) | patch with inset notch and feed strip; pin 1 at the patch edge | transmission-line model (§6.6); needs a ground plane |
+| `DIPOLE` | 1 (gap) | **L** (tip to tip), **W**, Gap=W | two strips along local y, gap port at the centre | induced EMF, printed-strip εeff (§6.6); Ground=none |
 | `SNP` (S1P…S4P) | 1..N (ground implicit) | **File** | **not allowed in EM (v1)** | Touchstone, interpolated |
 
 Model formulas follow the Qucs Technical Documentation and the cited papers;
@@ -393,6 +403,26 @@ carry an SMD footprint so they can be placed and simulated in EM (D16).
   50 Ω lines): series 100 Ω / 1 pF / 5 nH, \|S21\| circuit vs EM within
   0.3 dB from 0.1 to 3 GHz.
 
+### 6.6 Antenna elements (M18)
+An antenna is one element with one feed pin, driven directly by a `PORT`; its circuit model is a
+closed-form 1-port estimate, the EM run on an open board (§8.8) is the reference.
+- **Feed pins.** A line pin (patch) is an ordinary microstrip pin. A **gap pin** (`gap_pins`,
+  `PinFrame.kind = "gap"`, gap length `gap`, port-current direction `axis`) is a balanced feed across
+  a gap: only a PORT may connect to it (placer error otherwise); EM makes it a planar lumped port.
+- **Bottom copper.** `LocalGeometry.bottom` holds B.Cu polygons (z = 0); `Layout.bottom` is their
+  union. Elements declare what they need below: `ground = "required"` (patch: Ground plane or board),
+  `"none"` (dipole: Ground=none), `"any"`; `plan` checks it.
+- **PATCH** (Balanis ch. 14): two radiating slots of conductance G1 + G12 (numerical integrals
+  14-8a, 14-18a) at both ends of the lossy patch-width microstrip line, each end extended by the
+  Hammerstad ΔL (14-2); feed point at the inset depth; the feed strip inside the notch in series.
+  The notch itself is not modelled. Balanis ex. 14.1/14.3 (εr 2.2, h 1.588 mm, 10 GHz): W 1.186 cm,
+  ΔL 0.081 cm, G1 0.00157 S, edge R 228 Ω reproduced; L 0.4 % shorter (Hammerstad–Jensen εeff).
+- **DIPOLE**: induced-EMF self impedance of a thin centre-fed dipole (Balanis 8-60, 8-61), radius
+  W/4, wavenumber k0·√εeff with εeff of a printed thin conductor (logarithmic filling factor
+  q = ½·ln(1 + H/a) / ln(λ0/(2πa)), εeff = 1 + (εr − 1)·q, fitted to openEMS, §16.3), free-space
+  wave impedance (the radiation is into air). Half-wave dipole: 73.1 + j42.5 Ω.
+- KiCad symbols: PATCH (patch over ground), DIPOLE (twin feed, two arms).
+
 ## 7. Layout generation (placer)
 
 1. Build the graph: elements are nodes; a net joins pins.
@@ -468,6 +498,10 @@ Footprint content (origin = PORT 1 reference plane; KiCad axes, y down):
   without pads (e.g. coupled resonators) are plain copper.
 - F.CrtYd: copper bbox + 0.25 mm; F.Fab: bbox, port labels; attribute
   `smd` / `through_hole` (with vias) + `exclude_from_pos_files`.
+- Open boards (antennas, §8.8): bottom copper and, with Ground=board, the ground plane (the EM board
+  rectangle, `openboard.board_rect`) are B.Cu polygons of the footprint; the simulated board extent is
+  drawn on Dwgs.User; a gap port becomes two pads `n` (+) and `nN` (−) on both sides of the gap and the
+  symbol gets the pin `nN`. KiCad DRC of the patch and dipole footprints: 0 violations.
 - The microstrip needs the ground plane under the whole footprint (stated in
   the description); top-layer pours must keep clearance from the RF copper.
 
@@ -604,7 +638,8 @@ layout's (V6: 0.0015 mm² from the via circle's polygon).
 ### 8.6 EMSETUP parameters
 `MeshRes=20, GapCells=4, ViaCells=4, Margin=10·H, AirTop=15·H, Boundary=PML8|MUR, EndCrit=-40dB,
 MaxTS=1e6, Metal=sheet|thick, Losses=1|0, Excite=all|<n,...>,
-Ftand=auto` (MSUB only; MSUBW uses the Debye material, §8.1), `Fields=off|on|<f list>`, `Animate=0|1` (§8.7).
+Ftand=auto` (MSUB only; MSUBW uses the Debye material, §8.1), `Fields=off|on|<f list>`, `Animate=0|1` (§8.7),
+`Ground=plane|board|none`, `BoardMargin=auto`, `FarField=on|off|<f list>`, `FFPoints=11` (§8.8).
 Absent symbol → all defaults. Every value can be overridden per run (§4.4; CLI `--fields`, `--animate`).
 
 ### 8.7 Field results ("3D results", M17)
@@ -642,6 +677,50 @@ frequency outside the pulse band (0.1–1·f_stop) is weakly excited (warning).
   2 GHz for three windows, vs 3.356 / 3.347 from the S21 phase of the same run (≤ 0.3 %);
   |B/A| = 1.2–1.7 % (the line's mismatch). The circuit model gives 3.318 (EM vs circuit ≈ 1 %, as in
   §11 V1). Test (fast mode, 2 GHz): ε_eff from the field within 1 % of the S21 value.
+
+- Frequency-domain dumps (field planes, near-field box) are accumulated at **4× the Nyquist rate**
+  (`over_sampling=4`); openEMS' default for FD dumps is the bare Nyquist rate of the excitation, which
+  made the far field of a dipole 20 % wrong at 0.9·f_max (M18).
+
+### 8.8 Open board: antennas (M18, D27–D30, `gem.em.openboard`, `gem.em.farfield`)
+`Ground=board` (finite board with a ground plane) or `Ground=none` (no ground plane) switches the
+EM model from the infinite-ground microstrip set-up to a board in open space:
+- **Board**: copper extent (top, bottom, vias) + `BoardMargin` (default λ0/4 at the sweep centre with
+  a ground plane, 2·H without); the side of an edge port ends at its reference plane. The substrate
+  box covers the board only; bottom copper is a sheet at z = 0; Ground=board adds a ground plane over
+  the whole board. Air `Margin` / `AirTop` default λ0/4 at the sweep centre on all sides (above and
+  below), then 8 PML cells; **PML on all six faces**.
+- **Ports** (lumped, openEMS `AddLumpedPort`, R = PORT Z; S from the port's incident/reflected
+  voltages referenced to Z): **edge** port on a line pin — a sheet from the bottom copper (z = 0) to
+  the strip end (z = H) across the strip width at the reference plane (copper below required, the
+  pin must be on the copper extent); **gap** port on a gap pin — a planar sheet across the gap at
+  z = H, + terminal towards the pin's axis. Mesh: exact lines at the gap ends with GapCells uniform
+  cells across, at the edge-port plane and at the port's transverse edges (instead of the thirds rule).
+- **Mesh**: thirds rule on the edges of both copper layers (gaps found per layer); substrate cells over
+  the board, graded (×1.4) to the air cell (λ/MeshRes at f_max in air) outside it; z graded to the
+  finest lateral cell on both copper planes.
+- **Far field**: an NF2FF box 3 cells inside the PML records E/H at the far-field frequencies
+  (`FarField`: blank/on = sweep centre, a list, or off; plus `FFPoints` frequencies across the sweep
+  for gain vs f). After each excitation `gem.em.farfield.compute` runs the transform over θ 0–180°
+  (2.5°) × φ 0–355° (5°) about the board centre and stores `em/farfield_P<n>.npz` (E_θ, E_φ at
+  r = 1 m, P_rad, and the port's P_inc, P_acc). Derived: D = 4πU/P_rad, G = D·P_rad/P_acc,
+  realized gain D·P_rad/P_inc, efficiency P_rad/P_acc — **reported only when the port accepts ≥ 10 %
+  of the incident power** (otherwise P_acc is a small difference of large numbers: 27 % read for a
+  lossless dipole at 0.33 f_res); principal cuts xz (φ 0/180°), yz (φ 90/270°), board plane (θ 90°);
+  HPBW on the closed cut around the maximum (nan for an omnidirectional plane); F/B = D(max)/D(opposite).
+  CLI: summary table, `<out>/antenna/pattern_P<n>_<f>.png` (cuts), `pattern3d_…png`, `gain_vs_f_P<n>.png`.
+- **Fields** (§8.7) work on open boards too; with bottom copper a `Jbot` plane (z = 0) is added.
+- **Validation (M18)**:
+  - *Edge ports*, 50 Ω line 40 mm on a finite FR4 board with ground (`BoardMargin` 10 mm), two edge
+    ports, normal mesh: \|S11\| −27 … −30 dB to 3 GHz (−22.5 dB at 4 GHz); S21 phase ≈ 3° per port
+    beyond the circuit at 2 GHz (the vertical port's ≈ 0.2 nH over 1.6 mm, in the reference); lossless:
+    \|S11\|² + \|S21\|² = 0.986–1.000 (the rest radiates from the open board). Lossy: 0.92–0.94, the MSUB
+    loss conductivity being exact at the sweep centre only (§8.1).
+  - *Free-space dipole* (V25: Er = 1, H = 0.5 mm, PEC, W = 1 mm, L = 47 mm, gap port, 1–5 GHz): resonance
+    2.964 GHz (L = 0.465 λ), R 72.3 Ω (refine 2: 2.963 GHz, 71.8 Ω); at 3 GHz Dmax **2.14 dBi**
+    (half-wave dipole 2.15), efficiency **99.9 %**, HPBW (E-plane) **78.2°** (78°); omnidirectional
+    plane flat; efficiency 98–101 % from 2 to 5 GHz after the FD oversampling fix.
+  - *Patch / printed dipole*: §16.6.
 
 ## 9. Circuit simulation
 
@@ -827,6 +906,9 @@ V4/V5 dimensions are starting points to be tuned in M5).
 | V15 | Open-stub LPF from the wizard (Chebyshev 0.1 dB, N=5, fc 1.5 GHz, Zh 120 Ω, Zs 30 Ω), FR4 `MSUBW`, to 4.5 GHz | −3 dB cutoff circuit vs EM within 2 % |
 | V16 | Edge-coupled BPF from the wizard (Chebyshev 0.1 dB, N=3, 1.9–2.1 GHz), FR4 `MSUBW`, to 4 GHz | Centre within 2 %, −3 dB bandwidth within 10 % |
 | V17 | Interdigital BPF from the wizard (M12, redesigned M13 with the via model; Chebyshev 0.1 dB, N=5, 1.9–2.1 GHz, tapped, Zr=50 Ω, vias D=0.6 mm / pad 3.04 mm), FR4 `MSUBW`, to 4 GHz | Passband edges circuit vs EM within 2 % |
+| V23 | Inset-fed patch from the antenna wizard, 2.4 GHz, FR4 `MSUB` 1.6 mm, ground λ0/4 beyond the patch, edge port (M18) | Closed form: EM resonance within 2 % of f0; after EM tuning within 0.5 % and \|S11(f0)\| < −15 dB; far field reported (§16.6) |
+| V24 | Printed dipole from the antenna wizard, 2.4 GHz, FR4 `MSUB` 1.6 mm, W 2 mm, gap 1 mm, gap port (M18) | Closed form: EM resonance within 2 %; after tuning within 0.5 % |
+| V25 | Strip dipole in free space (Er = 1, H = 0.5 mm, PEC, W = 1 mm), 3 GHz, gap port 73 Ω (M18) | Textbook half-wave dipole: resonance 0.46–0.48 λ, Dmax 2.15 ± 0.2 dBi, HPBW 78 ± 3°, efficiency 100 ± 3 % |
 
 Circuit models are additionally unit-tested against published values /
 qucsator where available.
@@ -943,6 +1025,8 @@ EM run times (4–4.5 GHz, 2 excitations): V14 20 min (0.33 Mcells), V15 41 min
 | M10 | tkinter GUI: schematic path, simulation options (model set, EM settings, overrides), plotting options, run/progress, results view | All CLI functions reachable; uses `gem.options` — **first version done** (§4.5): child-process runner with log, progress and Stop; plots with 4 markers + delta; layout/mesh/schematic tabs; message boxes |
 | M17 | EM field results: optional field dumps (EMSETUP `Fields`, GUI check box, `--fields`), surface current and \|E\| planes normalised to 1 W available, PNGs and the GUI "3D results" tab (§8.7) | V1: current integral and E level vs the 1 W line values; examples render (V20 rat-race) — implemented: 0.2 A within 3.5 %, E within 2 % |
 | M17b | Field animation: instantaneous fields Re{F·e^{jωt}} from the phasors, GUI View Instantaneous with phase slider and Play, optional GIFs (EMSETUP `Animate`, `--animate`, GUI check box with file-size warning) (§8.7) | V1: phase velocity of the field = S21 phase of the same run — implemented: ε_eff within 0.3 % (1 and 2 GHz) |
+| M18 | Antennas, part 1: open-board EM (Ground board/none, bottom copper, edge and gap lumped ports, NF2FF far field with gain / efficiency / patterns, FD oversampling), `PATCH` and `DIPOLE` elements with closed-form models, Radiation tab, antenna wizard (closed form + EM tuning, GUI and `gem antenna`), B.Cu / gap pads in the footprint (§6.6, §8.8, §16) | V25 free-space dipole vs textbook; V23 patch and V24 printed dipole: closed form within 2 %, EM-tuned within 0.5 % — implemented, results §16.6 |
+| M19 | Antennas, part 2: bow-tie, Yagi (printed, gap-fed driver), log-periodic dipole array on two layers (interleaved elements top/bottom, boom feed, apex gap port between the layers) | each against a published design / EM convergence |
 | future PA1 | Nonlinear power transistors (§12.1): own harmonic-balance engine (linear network from GEM circuit / EM Touchstone at each harmonic, Newton on the device-port harmonics), device templates per technology (LDMOS VDMOS/MET-like + Rth; GaN Angelov + Rth, optional trap term; GaAs Angelov/Curtice), power sweeps, Pout / gain / DE / PAE / harmonics / AM-PM, ideal source/load-pull per harmonic with contours | HB matches ngspice long-transient steady state for the same model (community RD16HHF1 VDMOS model) |
 | future PA2 | Datasheet-calibrated models: staged fit (DC → C(V) → bias S-parameters → HB of the datasheet test fixture modelled in GEM, so its harmonic terminations are included); residuals, unconstrained parameters and prediction spread reported; synthetic-truth test (fit from a "datasheet" generated by a known model, compare load-pull away from the fitted points) | Synthetic-truth error quantified; RD16HHF1 bench amplifier (Pout, Id, η, harmonics) vs prediction |
 | future PA3 | Measurement-based extraction with the user's passive load-pull (10:1 VSWR tuner, variable gate/drain supplies): import of tuner/fixture S-parameters at f0/2f0/3f0 for de-embedding, multi-bias S-parameters, low-duty DC IV, load-pull tables; pre-matching fixture design for low-voltage parts (RD16HHF1 needs ≈ 14:1); fit with measured harmonic loads | Model from load-pull data predicts a held-back supply voltage / frequency |
@@ -1454,3 +1538,57 @@ V18's −7.1° at 2×: ≈ 2.4° curve staircase in EM (converges away), ≈ 1.2
 the circuit. Note: in partially excited EM runs the S-matrix stays referenced to the measured
 port-line impedances (§8); tests with 70 Ω port lines must compare against a circuit renormalised to
 those impedances (a 50 Ω comparison is wrong by up to 2°).
+
+## 16. Antenna wizard (M18, D27–D30)
+
+### 16.1 Overview
+`gem.synth.antenna` (CLI `gem antenna`, GUI `gui/antenna_wizard.py`, Tools > Antenna wizard). Types in
+M18: inset-fed rectangular patch, printed strip dipole; bow-tie, Yagi and log-periodic follow in M19
+(`--type yagi` names the milestone). A design is a GEM schematic: PORT 1 → (feed MLIN) → antenna
+element, with an EMSETUP for the open board (patch `Ground=board, BoardMargin=λ0/4`; dipole
+`Ground=none, BoardMargin=5mm`) and `FarField=on`; SP sweep 0.5–1.5 f0 (the EM pulse band, §8.5).
+
+### 16.2 Patch (inset microstrip feed)
+W = c/(2f0)·√(2/(εr+1)) (option `W`); εeff Hammerstad–Jensen (W/H), ΔL Hammerstad; closed-form
+L = c/(2f0√εeff) − 2ΔL; edge resistance 1/(2(G1+G12)); inset y0 = L/π·acos(√(Z0/R_edge)); feed width for
+Z0; notch gap Wf/3 (option `notch`); feed line = ground margin (λ0/4, option `margin`, D29), so the edge
+port sits at the board edge. **Centring on the lossy TL model** (D28, as D26): fixed-point iteration on
+the model's feed-point resonance (L + 2ΔL scaled with the resonance) and resistance (R ∝ cos²(πy0/L))
+until the model resonates at f0 with R = Z0. FR4 2.4 GHz: lossless edge R 321 Ω, lossy model 119 Ω →
+inset 7.99 mm instead of 10.9 mm (model match −7 dB → −48 dB), L 29.02 mm instead of 29.41 mm.
+
+### 16.3 Printed dipole
+Length at which the induced-EMF model (§6.6) is resonant at f0; W 2 mm, gap 1 mm (options). The printed-
+strip εeff was fitted to openEMS (50 mm strips, normal mesh): implied εeff 1.653 (Er 4.4, H 1.6, W 2),
+1.460 (H 0.8), 1.508 (W 4), 1.451 (Er 3.0); the logarithmic filling factor gives the resonance within
+1 % (Er 3.0: 2.3 %), the coplanar-strip formula tried first was 25 % short. The radiation resistance
+agrees with EM within ≈ 5 % when the wave impedance stays η0.
+
+### 16.4 EM tuning (`em_tune`)
+Each run builds the design, plans and runs openEMS (normal mesh; `--fast` / "coarse mesh" for smoke
+mode) in `<out>/tune/run_k`, finds the resonance nearest f0 (dipole: Im Zin = 0 rising; patch: \|S11\|
+minimum, parabolic refinement) and stops when within 0.5 % (patch also \|S11(f0)\| < −15 dB) or after
+`runs` (default 4). Updates: dipole L ← L·f_res/f0; patch L + 2ΔL ← (L + 2ΔL)·f_res/f0 and the inset from
+the resistance at the patch edge (port impedance moved back through the feed line's model,
+R_edge = R/cos²(πy0/L)). The last run is the EM result of the written design: the CLI and the GUI
+export copy it to `<name>.gem/em` (Touchstone, far field, PNGs in `<name>.gem/antenna`), so the main
+window shows it at once.
+
+### 16.5 Window
+Left: type, f0, port Z, options (enabled per type, defaults as hints), substrate (from the GEM window or
+a schematic), EM tuning (max runs, coarse mesh, Tune with EM / Stop after this run, progress), plot stop
+frequency, export (folder, name, Export / Export & open in GEM). Right: Response (closed-form \|S11\|
+and Zin; EM curves after tuning), Design (table and tuning history), Layout, Pattern (EM), Schematic.
+
+### 16.6 Results
+Normal mesh, FR4 `MSUB` (Er 4.4, H 1.6 mm, TanD 0.02, conductivity loss exact at f0), port 50 Ω:
+
+| Case | Closed form: EM resonance | EM tuning | Far field at 2.4 GHz (tuned design) |
+|---|---|---|---|
+| V23 patch 2.4 GHz, inset feed, ground λ0/4 | 2.4226 GHz (**+0.94 %**), \|S11\| at the resonance −25 dB (model −48 dB), −13.8 dB at f0 | run 2: 2.3997 GHz (−0.01 %), \|S11(f0)\| −21.4 dB; L 29.018 → 29.306 mm, inset 7.985 → 7.631 mm; ≈ 6.5 min per run (0.85 Mcells, 38 k steps) | Dmax 7.14 dBi, G 2.83 dBi, realized 2.80 dBi, efficiency **37.1 %**, F/B 17.5 dB, HPBW 86.9° (E, xz) / 73.2° (H, yz) |
+| V24 printed dipole 2.4 GHz, W 2 mm, gap 1 mm | 2.3879 GHz (**−0.50 %**), \|S11(f0)\| −26.9 dB | run 2: 2.3986 GHz (−0.06 %), −30.6 dB; L 45.166 → 44.938 mm; ≈ 20 s per run | Dmax 2.04 dBi, G 1.86 dBi, efficiency 96 %, HPBW 81.5° (yz, E-plane), omnidirectional in xz |
+
+Both closed forms meet V23/V24's 2 % criterion; tuning converges in one update. The patch efficiency is
+consistent with the transmission-line model: the ratio of its lossy to lossless edge resistance
+(118.7 / 321.5 Ω) is 36.9 %, EM 37.1 % — FR4's dielectric loss dominates (efficiency is set at the
+centre-frequency conductivity, §8.1). V25 (free-space dipole) is in §8.8.

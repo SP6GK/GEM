@@ -46,6 +46,11 @@ class ElementType:
     ref_prefix: ClassVar[str] = "X"
     description: ClassVar[str] = ""
     example_value: ClassVar[str] = ""
+    # antennas (spec §6.6): pins that are balanced gap feeds (PinFrame kind "gap"), and what the
+    # element needs below it: "required" = a ground plane (EMSETUP Ground plane|board), "none" =
+    # no ground plane (Ground=none), "any"
+    gap_pins: ClassVar[tuple[str, ...]] = ()
+    ground: ClassVar[str] = "any"
 
     # ---- parameters ----
     @classmethod

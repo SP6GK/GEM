@@ -46,6 +46,7 @@ class Board:
     z2: float = 50.0
     lines: list[str] = field(default_factory=list)
     ports: dict[int, float] | None = None   # multi-port boards (Chains): port number -> Z
+    em_value: str = ""                      # EMSETUP value string ('' = no EMSETUP symbol; antennas)
 
     def port_z(self, n: int) -> float:
         if self.ports is not None:
@@ -290,6 +291,8 @@ def netlist(parts: list[Part], board: Board) -> str:
     """KiCad XML netlist (as kicad-cli exports it) of the chain with substrate, sweep and ports."""
     number(parts)
     comps = [("SUB1", board.sub_type, board.sub_value, {}), ("SIM1", "SP", board.sweep_value, {})]
+    if board.em_value:
+        comps.append(("EM1", "EMSETUP", board.em_value, {}))
     comps += [(f"P{n}", "PORT", f"Num={n}, Z={board.port_z(n):g}Ohm", {}) for n in board.port_numbers()]
     comps += [(p.ref, p.etype, value_string(p), part_fields(p)) for p in walk(parts)]
     out = ["<export version=\"E\"><components>"]
@@ -496,7 +499,7 @@ def schematic(parts, board: Board):
 
     def build(x0: float, y0: float, paper: str):
         s = Sch(board.name, board.title, paper=paper, generator="gem_wizard", avoid=True)
-        s.header(board.lines, (board.sub_type, board.sub_value), board.sweep_value)
+        s.header(board.lines, (board.sub_type, board.sub_value), board.sweep_value, board.em_value)
         if isinstance(parts, Array):
             _place_array(s, parts, board, x0 + 20.32, y0 + 15.24)
             return s

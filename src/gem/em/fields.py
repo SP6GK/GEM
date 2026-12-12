@@ -25,8 +25,10 @@ import numpy as np
 from ..units import Kind, to_si
 
 META = "fields.json"
-QUANTITIES = {"Jcu": "Surface current |Js|", "Esub": "|E| mid-substrate", "Eair": "|E| above copper"}
-UNITS = {"Jcu": "A/m", "Esub": "V/m", "Eair": "V/m"}
+QUANTITIES = {"Jcu": "Surface current |Js|", "Esub": "|E| mid-substrate", "Eair": "|E| above copper",
+              "Jbot": "Surface current |Js| bottom"}
+UNITS = {"Jcu": "A/m", "Esub": "V/m", "Eair": "V/m", "Jbot": "A/m"}
+CURRENTS = ("Jcu", "Jbot")      # rot(H) planes in a copper plane -> surface current
 P_AVAIL = 1.0               # W available at the driving port
 
 
@@ -48,8 +50,11 @@ def parse_freqs(text: str | None, sweep) -> list[float]:
 def write_meta(out_dir: Path, pl, layout, inc: dict[int, np.ndarray]) -> Path:
     """fields.json for an EM run with field dumps (called by openems.simulate)."""
     z = pl.lines["z"]
-    k = int(np.argmin(np.abs(z - pl.field_z["Jcu"])))
-    dz_dual = (z[min(k + 1, len(z) - 1)] - z[max(k - 1, 0)]) / 2          # mm
+
+    def dual(zc):
+        k = int(np.argmin(np.abs(z - zc)))
+        return float((z[min(k + 1, len(z) - 1)] - z[max(k - 1, 0)]) / 2)          # mm
+    dz_dual = dual(pl.field_z["Jcu"])
     lx, ly = pl.lines["x"], pl.lines["y"]
     nx0 = 8 if pl.boundaries[0].startswith("PML") else 0
     nx1 = 8 if pl.boundaries[1].startswith("PML") else 0
@@ -58,13 +63,16 @@ def write_meta(out_dir: Path, pl, layout, inc: dict[int, np.ndarray]) -> Path:
     copper = []
     for pe in layout.elements:
         for poly in pe.geom.polygons:
-            copper.append([[float(x), float(y)] for x, y in poly.exterior.coords])
+            copper.append([[float(x) * 1e3, float(y) * 1e3] for x, y in poly.exterior.coords])     # mm
     meta = {"f": [float(f) for f in pl.field_f], "h": pl.h, "planes": pl.field_z, "dz_dual_cu": float(dz_dual),
             "interior": [float(lx[nx0]), float(lx[-1 - nx1]), float(ly[ny0]), float(ly[-1 - ny1])],
             "ports": {str(j): {"dir": f"port_{j}", "a": [[float(v.real), float(v.imag)] for v in a]}
                       for j, a in sorted(inc.items())},
             "port_refs": {str(p.number): p.ref for p in pl.ports},
-            "copper": copper, "p_avail": P_AVAIL}
+            "copper": copper, "p_avail": P_AVAIL,
+            "dz_dual": {q: dual(zq) for q, zq in pl.field_z.items() if q in CURRENTS},
+            "copper_bottom": [[[float(x), float(y)] for x, y in poly.exterior.coords]       # mm already
+                              for poly in getattr(pl, "bottom", [])]}
     path = Path(out_dir) / META
     path.write_text(json.dumps(meta))
     return path
@@ -102,8 +110,8 @@ class FieldSet:
             lines = dump.GetMesh()["lines"]                                 # SI (metres)
         x, y = np.asarray(lines[0], float) * 1e3, np.asarray(lines[1], float) * 1e3   # -> mm
         fld = fld.reshape(3, len(x), len(y), -1)[..., 0].astype(complex) * scale
-        if quantity == "Jcu":
-            fld = fld * m["dz_dual_cu"] * 1e-3                              # A/m^2 * m -> A/m
+        if quantity in CURRENTS:
+            fld = fld * m.get("dz_dual", {}).get(quantity, m["dz_dual_cu"]) * 1e-3   # A/m^2 * m -> A/m
         x0, x1, y0, y1 = m["interior"]
         ix = (x >= x0 - 1e-9) & (x <= x1 + 1e-9)
         iy = (y >= y0 - 1e-9) & (y <= y1 + 1e-9)
@@ -112,7 +120,7 @@ class FieldSet:
     def magnitude(self, quantity: str, port: int, f: float):
         """(x, y, |field|) - tangential magnitude for the current, full |E| for the E planes."""
         x, y, fld = self.plane(quantity, port, f)
-        comps = fld[:2] if quantity == "Jcu" else fld
+        comps = fld[:2] if quantity in CURRENTS else fld
         return x, y, np.sqrt(np.sum(np.abs(comps) ** 2, axis=0))
 
 
@@ -122,6 +130,15 @@ def load(em_dir: Path) -> FieldSet | None:
     if not p.exists():
         return None
     return FieldSet(Path(em_dir), json.loads(p.read_text()))
+
+
+def _outline(ax, fs: FieldSet, quantity: str, col: str) -> None:
+    """Copper outline of the plane's layer (bottom copper for Jbot, in mm)."""
+    polys = fs.meta.get("copper_bottom", []) if quantity == "Jbot" else fs.meta["copper"]
+    scale = 1.0 if "dz_dual" in fs.meta else 1e3       # files before M18 stored the outline in metres
+    for poly in polys:
+        xs, ys = zip(*poly)
+        ax.plot(np.array(xs) * scale, np.array(ys) * scale, color=col, lw=0.6, alpha=0.8)
 
 
 def draw(ax, fs: FieldSet, quantity: str, port: int, f: float, db: bool = True, range_db: float = 40.0,
@@ -139,9 +156,7 @@ def draw(ax, fs: FieldSet, quantity: str, port: int, f: float, db: bool = True, 
         im = ax.pcolormesh(x, y, mag.T, shading="nearest", cmap="inferno", vmin=0.0, rasterized=True)
         label = unit
     if outline:
-        for poly in fs.meta["copper"]:
-            xs, ys = zip(*poly)
-            ax.plot(xs, ys, color="#5ad1ff", lw=0.6, alpha=0.8)
+        _outline(ax, fs, quantity, "#5ad1ff")
     ax.set_aspect("equal")
     ax.set_xlabel("x [mm]")
     ax.set_ylabel("y [mm]")
@@ -180,14 +195,15 @@ def write_pngs(em_dir: Path, out_dir: Path, db: bool = True) -> list[Path]:
 # ---------------------------------------------------------------- instantaneous fields / animation
 ANIM_FRAMES = 24            # frames per RF cycle (15 deg steps)
 ANIM_FPS = 12               # -> one cycle in 2 s
-ANIM_LABEL = {"Jcu": "Surface current |Js(t)|", "Esub": "Ez(t) mid-substrate", "Eair": "Ez(t) above copper"}
+ANIM_LABEL = {"Jcu": "Surface current |Js(t)|", "Esub": "Ez(t) mid-substrate", "Eair": "Ez(t) above copper",
+              "Jbot": "Surface current |Js(t)| bottom"}
 
 
 def instant_source(fs: FieldSet, quantity: str, port: int, f: float):
     """(x, y, phasor) for instantaneous plots: the tangential current vector (2, Nx, Ny) for Jcu,
     the vertical E component Ez (Nx, Ny) for the E planes (signed: shows polarity and wave fronts)."""
     x, y, fld = fs.plane(quantity, port, f)
-    return x, y, (fld[:2] if quantity == "Jcu" else fld[2])
+    return x, y, (fld[:2] if quantity in CURRENTS else fld[2])
 
 
 def instant(phasor: np.ndarray, phase: float) -> np.ndarray:
@@ -222,10 +238,7 @@ def draw_instant(ax, fs: FieldSet, quantity: str, port: int, f: float, phase: fl
         im = ax.pcolormesh(x, y, instant(ph, phase).T, shading="nearest", cmap="RdBu_r", vmin=-peak, vmax=peak,
                            rasterized=True)
     if outline:
-        col = "#5ad1ff" if ph.ndim == 3 else "#404040"
-        for poly in fs.meta["copper"]:
-            xs, ys = zip(*poly)
-            ax.plot(xs, ys, color=col, lw=0.6, alpha=0.8)
+        _outline(ax, fs, quantity, "#5ad1ff" if ph.ndim == 3 else "#404040")
     ax.set_aspect("equal")
     ax.set_xlabel("x [mm]")
     ax.set_ylabel("y [mm]")

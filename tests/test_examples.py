@@ -16,7 +16,22 @@ def load(name):
     return d, diags + check_design(d)
 
 
-@pytest.mark.parametrize("name", sorted(p.name for p in EXAMPLES.iterdir() if p.is_dir()))
+ANTENNAS = ("V23_patch_2g4", "V24_dipole_2g4", "V25_dipole_air")
+
+
+@pytest.mark.parametrize("name", ANTENNAS)
+def test_antenna_example_is_clean(name):
+    """Antenna-wizard examples (M18): open-board EMSETUP, sweep 0.5-1.5 f0, far field on."""
+    d, diags = load(name)
+    assert [str(x) for x in diags if x.level in ("error", "warning")] == []
+    em = d.em_setup
+    assert em.ground == ("board" if "patch" in name else "none") and em.far_field == "on"
+    f0 = 3e9 if name == "V25_dipole_air" else 2.4e9
+    assert d.sweep.start == pytest.approx(0.5 * f0) and d.sweep.stop == pytest.approx(1.5 * f0)
+    assert (not em.losses) == (name == "V25_dipole_air")
+
+
+@pytest.mark.parametrize("name", sorted(p.name for p in EXAMPLES.iterdir() if p.is_dir() and p.name not in ANTENNAS))
 def test_example_is_clean(name):
     d, diags = load(name)
     assert [str(x) for x in diags if x.level in ("error", "warning")] == []

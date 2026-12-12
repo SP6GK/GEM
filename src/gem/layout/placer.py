@@ -50,14 +50,16 @@ class Layout:
     ports: list[PortFrame] = field(default_factory=list)
     copper: BaseGeometry | None = None
     vias: list[Via] = field(default_factory=list)
+    bottom: BaseGeometry | None = None      # bottom-layer copper drawn by elements (B.Cu, spec §6.6)
 
     @property
     def bbox(self) -> tuple[float, float, float, float]:
         xs, ys = [], []
-        if self.copper is not None and not self.copper.is_empty:
-            x0, y0, x1, y1 = self.copper.bounds
-            xs += [x0, x1]
-            ys += [y0, y1]
+        for g in (self.copper, self.bottom):
+            if g is not None and not g.is_empty:
+                x0, y0, x1, y1 = g.bounds
+                xs += [x0, x1]
+                ys += [y0, y1]
         for p in self.ports:
             xs.append(p.frame.x)
             ys.append(p.frame.y)
@@ -83,6 +85,14 @@ def place(design: Design, closures: list | None = None) -> tuple[Layout | None, 
             refs = ", ".join(f"{r}.{p}" for r, p in laid)
             return None, [error(None, f"net '{net.name}' joins {len(laid)} pins ({refs}); in the layout "
                                       f"every junction needs MTEE/MCROSS")]
+    for e in design.elements:              # balanced gap feeds take a PORT only (spec §6.6)
+        cls = REGISTRY[e.type]
+        for pin in getattr(cls, "gap_pins", ()):
+            net = e.pins.get(pin)
+            others = [n for n in design.nets[net].nodes if n[0] in els and n != (e.ref, pin)] if net else []
+            if others:
+                return None, [error(e.ref, f"pin {pin} is a balanced gap feed: connect a PORT to it directly "
+                                           f"(found {', '.join(f'{r}.{p}' for r, p in others)})")]
     port1 = next((p for p in design.ports if p.number == 1), None)
     if port1 is None or port1.net is None:
         return None, [error(None, "layout needs a connected PORT with Num=1")]
@@ -169,8 +179,10 @@ def place(design: Design, closures: list | None = None) -> tuple[Layout | None, 
     if subst_name is None:
         return None, [error(None, "layout needs an MSUB substrate")]
     subst = design.substrates[subst_name]
+    bpolys = [poly for pe in elements for poly in pe.geom.bottom]
     layout = Layout(design.name, subst, elements, ports, copper,
-                    [v for pe in elements for v in pe.geom.vias])
+                    [v for pe in elements for v in pe.geom.vias],
+                    set_precision(unary_union(bpolys), GRID) if bpolys else None)
     diags += _overlaps(design, elements)
     return layout, diags
 

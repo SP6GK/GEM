@@ -24,6 +24,7 @@ import numpy as np
 from ..units import Kind, UnitError, to_si
 from . import markers as mk
 from .fields_tab import FieldsTab, FieldsVar
+from .radiation_tab import RadiationTab
 from .model import EM_FIELDS, EM_HINTS, MODES, SUBST_FIELDS, Fields, Job, Snapshot, default_out, fields_from, find_schematic, overrides
 from .progress import Progress, diagnostics
 from .runner import Runner
@@ -189,6 +190,7 @@ class App:
         tools = tk.Menu(menu, tearoff=0)
         tools.add_command(label="Filter wizard…", command=self.open_filter_wizard)
         tools.add_command(label="Coupler wizard…", command=self.open_coupler_wizard)
+        tools.add_command(label="Antenna wizard…", command=self.open_antenna_wizard)
         menu.add_cascade(label="Tools", menu=tools)
         root.config(menu=menu)
         root.protocol("WM_DELETE_WINDOW", self.on_close)
@@ -229,6 +231,8 @@ class App:
             row=4, column=1, sticky="w", padx=2, pady=2)
         ttk.Button(f, text="Coupler wizard…", command=self.open_coupler_wizard).grid(
             row=4, column=2, sticky="w", padx=2, pady=2)
+        ttk.Button(f, text="Antenna wizard…", command=self.open_antenna_wizard).grid(
+            row=4, column=3, sticky="w", padx=2, pady=2)
 
         # sweep
         s = ttk.LabelFrame(p, text="Frequency sweep (from SP; edit to override)")
@@ -362,7 +366,9 @@ class App:
         self.img_mesh = ImageView(self.nb, "no mesh yet (Mesh preview or EM run)")
         self.img_sch = ImageView(self.nb, "schematic image appears after loading")
         self.tab_fields = FieldsTab(self.nb)
+        self.tab_rad = RadiationTab(self.nb)
         for v, n in ((self.img_layout, "Layout"), (self.img_mesh, "Mesh"), (self.tab_fields, "3D results"),
+                     (self.tab_rad, "Radiation"),
                      (self.img_sch, "Schematic")):
             self.nb.add(v, text=n)
         lg = ttk.Frame(self.nb)
@@ -763,6 +769,8 @@ class App:
                     self.log(f"cannot read {files[-1]}: {e}", "warning")
         if self.tab_fields.load(out / "em"):
             info.append("EM fields (3D results)")
+        if self.tab_rad.load(out / "em"):
+            info.append("far field (Radiation)")
         if info:
             self.log("results: " + ", ".join(info), "info")
         self._trace_boxes()
@@ -964,6 +972,11 @@ class App:
     def open_coupler_wizard(self):
         from .coupler_wizard import CouplerWizard
         self.coupler_wizard = CouplerWizard(self.root, *self._wizard_hooks(),
+                                            start_dir=str(self.sch.parent.parent) if self.sch else "")
+
+    def open_antenna_wizard(self):
+        from .antenna_wizard import AntennaWizard
+        self.antenna_wizard = AntennaWizard(self.root, *self._wizard_hooks(),
                                             start_dir=str(self.sch.parent.parent) if self.sch else "")
 
     def _wizard_hooks(self):
