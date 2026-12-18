@@ -267,6 +267,7 @@ class App:
         self.cb_sub.bind("<<ComboboxSelected>>", lambda e: self._fill_substrate())
         self._row(b, 0, "Substrate", self.cb_sub)
         cb_kind = ttk.Combobox(b, textvariable=self.var_sub_kind, state="readonly", width=10, values=("MSUB", "MSUBW"))
+        self.cb_sub_kind = cb_kind
         cb_kind.bind("<<ComboboxSelected>>", lambda e: self._kind_changed())
         self._row(b, 1, "Dielectric model", cb_kind, "MSUBW = wideband")
         self.sub_vars = {k: tk.StringVar() for k in SUBST_FIELDS}
@@ -276,6 +277,8 @@ class App:
             e = ttk.Entry(b, textvariable=self.sub_vars[k], width=14)
             self.sub_entries[k] = e
             self._row(b, r, k, e, hints[k])
+        self.lbl_stack = ttk.Label(b, text="", foreground="gray30", wraplength=380, justify="left")
+        self.lbl_stack.grid(row=len(SUBST_FIELDS) + 2, column=0, columnspan=3, sticky="w", padx=4)
 
         # simulation + EM
         m = ttk.LabelFrame(p, text="Simulation")
@@ -556,6 +559,14 @@ class App:
 
     def _kind_changed(self):
         self.sub_entries["Fref"].configure(state="normal" if self.var_sub_kind.get() == "MSUBW" else "disabled")
+        stk = self.var_sub_kind.get() == "STACKUP"     # stackup: H, Er, TanD are '/' lists; Gnd via overrides
+        self.cb_sub_kind.configure(state="disabled" if stk else "readonly")
+        if hasattr(self, "lbl_stack"):
+            text = ""
+            if stk and self.snap is not None:
+                _, p = self.snap.substrates.get(self.var_sub_ref.get(), ("", {}))
+                text = f"STACKUP: Gnd={p.get('Gnd', '')}; H/Er/TanD per dielectric, e.g. 0.2mm/0.5mm (top to bottom)"
+            self.lbl_stack.configure(text=text)
 
     def _count_mode_changed(self):
         """Convert the count field between points and step."""

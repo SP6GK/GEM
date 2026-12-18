@@ -26,6 +26,7 @@ class PinFrame:
     kind: str = "line"
     gap: float = 0.0
     axis: float | None = None
+    layer: str | int | None = None      # copper layer (stackup name / resolved number); None = top (L1)
 
     def transformed(self, tx: float, ty: float, phi: float) -> "PinFrame":
         c, s = math.cos(phi), math.sin(phi)
@@ -48,6 +49,26 @@ class Via:
     pad: float
 
     def transformed(self, tx, ty, phi) -> "Via":
+        c, s = math.cos(phi), math.sin(phi)
+        return replace(self, x=tx + c * self.x - s * self.y, y=ty + s * self.x + c * self.y)
+
+
+@dataclass(frozen=True)
+class LayerVia:
+    """Via in a stackup (M19): barrel of drill `drill` at (x, y) with pads on layers a and b.
+    ground=False: signal via, anti-pads (clearance `antipad`) in every plane it crosses; through=True:
+    the barrel runs L1..LN (stubs beyond a/b), else a..b only. ground=True: connected to every plane."""
+    x: float
+    y: float
+    drill: float
+    pad: float
+    antipad: float
+    a: str | int
+    b: str | int
+    ground: bool = False
+    through: bool = True
+
+    def transformed(self, tx, ty, phi) -> "LayerVia":
         c, s = math.cos(phi), math.sin(phi)
         return replace(self, x=tx + c * self.x - s * self.y, y=ty + s * self.x + c * self.y)
 
@@ -85,6 +106,8 @@ class LocalGeometry:
     polygon_pins: list[set[str]] | None = None
     lumped: list[LumpedPart] = field(default_factory=list)  # lumped bodies (EM lumped elements)
     bottom: list[Polygon] = field(default_factory=list)     # bottom-layer copper (B.Cu, z = 0; spec §6.6)
+    layers: list | None = None          # copper layer of each polygon (stackup, M19); None = all on L1
+    layer_vias: list[LayerVia] = field(default_factory=list)   # stackup vias (SVIA, SVIAG)
 
     def pins_of(self, k: int) -> set[str]:
         return set(self.pins) if self.polygon_pins is None else self.polygon_pins[k]
@@ -95,7 +118,8 @@ class LocalGeometry:
             pins={k: v.mirrored() for k, v in self.pins.items()},
             vias=[replace(v, y=-v.y) for v in self.vias], polygon_pins=self.polygon_pins,
             lumped=[lp.mirrored() for lp in self.lumped],
-            bottom=[affinity.scale(p, 1, -1, origin=(0, 0)) for p in self.bottom])
+            bottom=[affinity.scale(p, 1, -1, origin=(0, 0)) for p in self.bottom], layers=self.layers,
+            layer_vias=[replace(v, y=-v.y) for v in self.layer_vias])
 
     def transformed(self, tx: float, ty: float, phi: float) -> "LocalGeometry":
         return LocalGeometry(
@@ -105,7 +129,17 @@ class LocalGeometry:
             vias=[v.transformed(tx, ty, phi) for v in self.vias], polygon_pins=self.polygon_pins,
             lumped=[lp.transformed(tx, ty, phi) for lp in self.lumped],
             bottom=[affinity.translate(affinity.rotate(p, phi, origin=(0, 0), use_radians=True), tx, ty)
-                    for p in self.bottom])
+                    for p in self.bottom], layers=self.layers,
+            layer_vias=[v.transformed(tx, ty, phi) for v in self.layer_vias])
+
+    def layer_of(self, k: int):
+        """Copper layer of polygon k (None = L1)."""
+        return None if self.layers is None else self.layers[k]
+
+    def on_layer(self, layer) -> "LocalGeometry":
+        """Copy with every polygon and pin on `layer` (stackup elements)."""
+        return replace(self, layers=[layer] * len(self.polygons),
+                       pins={k: replace(v, layer=layer) for k, v in self.pins.items()})
 
 
 def wrap(a: float) -> float:

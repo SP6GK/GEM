@@ -106,6 +106,8 @@ def test_pin_planes_lie_on_copper_edge(etype):
                                   (cx + ay * p.width / 2, cy - ax * p.width / 2)])
                 assert boundary.buffer(1e-9).contains(seg), f"{etype} gap end not on copper edge"
             continue
+        if p.heading is None:               # via pins accept any heading: no reference plane
+            continue
         nx, ny = -math.sin(p.heading), math.cos(p.heading)
         seg = LineString([(p.x - nx * p.width / 2, p.y - ny * p.width / 2),
                           (p.x + nx * p.width / 2, p.y + ny * p.width / 2)])

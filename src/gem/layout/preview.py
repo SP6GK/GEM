@@ -13,6 +13,7 @@ COPPER = "#c8792a"
 COPPER_EDGE = "#7a4310"
 PORT_COLOR = "#1f5fbf"
 BOTTOM = "#7f9fcf"
+LAYER_COLORS = ["#c8792a", "#2a8c5a", "#7a4fb0", "#b03a6a", "#3a7ab0", "#8c8c2a", "#2a8c8c", "#b06a3a"]
 BOTTOM_EDGE = "#2f4f7f"
 MM = 1e3
 
@@ -87,8 +88,21 @@ def draw(fig, layout: Layout, diags: list[Diagnostic]) -> None:
     for poly in _polys(layout.bottom):      # bottom-layer copper (B.Cu), under the top copper
         ax.add_patch(_patch(poly, facecolor=BOTTOM, edgecolor=BOTTOM_EDGE, lw=0.8, alpha=0.55, hatch="\\\\",
                             zorder=1))
-    for poly in _polys(layout.copper):
-        ax.add_patch(_patch(poly, facecolor=COPPER, edgecolor=COPPER_EDGE, lw=0.8, zorder=2))
+    stk = layout.stackup
+    if stk is not None and layout.layers:          # stackup: one colour per copper layer, top drawn last
+        from matplotlib.patches import Patch
+        handles = []
+        for k in sorted(layout.layers, reverse=True):
+            col = LAYER_COLORS[(k - 1) % len(LAYER_COLORS)]
+            top = k == min(layout.layers)
+            for poly in _polys(layout.layers[k]):
+                ax.add_patch(_patch(poly, facecolor=col, edgecolor="black", lw=0.6, alpha=0.85 if top else 0.5,
+                                    zorder=2 + (stk.n - k) / stk.n))
+            handles.append(Patch(facecolor=col, alpha=0.7, label=f"L{k} ({stk.kicad_name(k)})"))
+        ax.legend(handles=handles[::-1], fontsize=7, loc="upper right")
+    else:
+        for poly in _polys(layout.copper):
+            ax.add_patch(_patch(poly, facecolor=COPPER, edgecolor=COPPER_EDGE, lw=0.8, zorder=2))
 
     # element boundaries (reference planes) and labels
     for pe in layout.elements:
@@ -115,6 +129,12 @@ def draw(fig, layout: Layout, diags: list[Diagnostic]) -> None:
     for v in layout.vias:
         ax.add_patch(Circle((v.x * MM, v.y * MM), v.drill / 2 * MM, facecolor="#333333",
                                 edgecolor="black", lw=0.5, zorder=5))
+    for v in layout.layer_vias:                     # stackup vias: drill, anti-pad (signal vias) dashed
+        ax.add_patch(Circle((v.x * MM, v.y * MM), v.drill / 2 * MM, facecolor="#333333", edgecolor="black", lw=0.5,
+                            zorder=5))
+        if not v.ground:
+            ax.add_patch(Circle((v.x * MM, v.y * MM), v.antipad / 2 * MM, facecolor="none", edgecolor="#555555",
+                                lw=0.6, ls="--", zorder=5))
 
     # ports: reference plane + arrow pointing into the structure
     alen = 0.06 * span
@@ -143,6 +163,13 @@ def draw(fig, layout: Layout, diags: list[Diagnostic]) -> None:
     ax.set_ylabel("y [mm]")
     ax.grid(True, lw=0.3, alpha=0.5)
     s = layout.substrate
+    if stk is not None:
+        ax.set_title(f"{layout.name}  —  {x1 - x0:.2f} × {y1 - y0:.2f} mm\n{s.name}: {stk.summary()}", fontsize=9)
+        notes = [str(d) for d in diags if d.level in ("warning", "error")]
+        if notes:
+            fig.text(0.01, 0.01, "\n".join(notes[:8]), fontsize=7, color="#a02020", va="bottom", family="monospace")
+        fig.tight_layout(rect=(0, 0.03 * min(len(notes), 8), 1, 1))
+        return
     ax.set_title(f"{layout.name}  —  {x1 - x0:.2f} × {y1 - y0:.2f} mm\n"
                  f"{s.name}: Er={s.er:g}, H={s.h * MM:g} mm, T={s.t * 1e6:g} µm, TanD={s.tand:g}"
                  + (f" @ {s.dielectric.f_ref / 1e9:g} GHz, wideband" if s.dielectric is not None else ""),

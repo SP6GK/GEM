@@ -384,6 +384,121 @@ def write_antennas():
         print("wrote", name)
 
 
+# ---- stripline / multi-layer (M19) ---------------------------------------------------------------
+STK6 = "H=0.2mm/0.5mm/0.2mm/0.5mm/0.2mm, Er=4.4, TanD=0.02, T=35um, Gnd=L2/L5"
+STK_SWEEP = "Start=10MHz, Stop=6GHz, Step=10MHz"
+
+
+def _stk():
+    from gem.build import build_substrate
+    from gem.elements import REGISTRY
+    p = REGISTRY["STACKUP"].resolve_params(dict(x.split("=") for x in STK6.replace(" ", "").split(",")))
+    return build_substrate("SUB1", "STACKUP", p, None).stackup
+
+
+def _coupled(stk, strips_of, z0: float, c_db: float, x0):
+    """Solve two parameters (log W, second) so that Z0e Z0o = z0^2 and (Z0e - Z0o)/(Z0e + Z0o) = 10^(-c/20)."""
+    import math
+    import numpy as np
+    from scipy.optimize import fsolve
+    from gem.circuit import cross2d as X
+    k = 10 ** (-c_db / 20)
+
+    def zeo(v):
+        w, q = math.exp(v[0]), v[1]
+        c, c0 = X.capacitance(stk, strips_of(w, q))
+        c = c.real
+        ze = 1 / (X.C0 * math.sqrt((c[0, 0] + c[0, 1]) * (c0[0, 0] + c0[0, 1])))
+        zo = 1 / (X.C0 * math.sqrt((c[0, 0] - c[0, 1]) * (c0[0, 0] - c0[0, 1])))
+        return ze, zo
+
+    def res(v):
+        ze, zo = zeo(v)
+        return [math.log(ze * zo / z0 ** 2), (ze - zo) / (ze + zo) - k]
+    v = fsolve(res, x0, xtol=1e-6)
+    ze, zo = zeo(v)
+    return math.exp(v[0]), float(v[1]), ze, zo
+
+
+def stripline_cases():
+    import math
+    from gem.circuit import cross2d as X
+    from gem.synth.chain import Board, Chains, Part, Row, label
+    stk = _stk()
+    mm = lambda v: f"{round(v * 1e3, 4):g}mm"         # noqa: E731
+    w3 = X.width_for(stk, 3, 50.0)
+    w4 = X.width_for(stk, 4, 50.0)
+    w1 = X.width_for(stk, 1, 50.0)
+    w6 = X.width_for(stk, 6, 50.0)
+    lam4 = 299792458 / 2e9 / math.sqrt(4.4) / 4                 # lambda/4 at 2 GHz (homogeneous Er)
+    sl = lambda w, ln, lay: Part("SLIN", {"W": w, "L": ln, "Layer": lay})                     # noqa: E731
+    cv = lambda w, a, lay: Part("SCURVE", {"W": w, "Angle": a, "Radius": 3 * w, "Layer": lay})  # noqa: E731
+
+    def board(name, title, lines, ports):
+        return Board(name=name, title=title, sub_type="STACKUP", sub_value=STK6, sweep_value=STK_SWEEP,
+                     lines=[title] + lines, ports={k: 50.0 for k in ports})
+    out = []
+    # V26: 50 ohm stripline
+    out.append(("V26_stripline50", Chains([Row(("port", 1), [sl(w3, 30e-3, "L3")], ("port", 2))]),
+                board("V26_stripline50", "V26: 50 Ohm stripline on L3 of a 6-layer FR4 stack (L2, L5 ground)",
+                      [f"SLIN W={mm(w3)} (2D solver 50 Ohm), 30 mm. Check: EM port-line Z0 / eps_eff vs the solver, "
+                       "S21 phase and loss circuit vs EM."], (1, 2))))
+    # V27: edge-coupled 10 dB coupler on L3
+    wc, sc, ze, zo = _coupled(stk, lambda w, s: [X.Strip(3, -w / 2, w / 2), X.Strip(3, -1.5 * w - s, -0.5 * w - s)],
+                              50.0, 10.0, [math.log(0.35e-3), 0.15e-3])
+    st = lambda a, b: Part("SSTEP", {"W1": a, "W2": b, "Layer": "L3"})                         # noqa: E731
+    a_ = [sl(w3, 5e-3, "L3"), st(w3, wc)]
+    cl = Part("SCLIN", {"W": wc, "S": sc, "L": lam4, "Layer": "L3"},
+              hang={"4": [cv(wc, 90, "L3"), sl(wc, 5e-3, "L3"), label("c4")],
+                    "3": [cv(wc, -90, "L3"), sl(wc, 5e-3, "L3"), label("c3")]})
+    out.append(("V27_stripline_coupler", Chains([Row(("port", 1), a_ + [cl, st(wc, w3), sl(w3, 5e-3, "L3")],
+                                                     ("port", 2)),
+                                                 Row(("label", "c3"), [], ("port", 3)),
+                                                 Row(("label", "c4"), [], ("port", 4))]),
+                board("V27_stripline_coupler", "V27: 10 dB edge-coupled stripline coupler, 2 GHz, L3",
+                      [f"SCLIN W={mm(wc)}, S={mm(sc)} (solver: Z0e {ze:.1f}, Z0o {zo:.1f} Ohm), L=lambda/4. "
+                       "Check: coupling S41 and isolation S31 circuit vs EM."], (1, 2, 3, 4))))
+    # V28: 3 dB broadside / offset coupler between L3 and L4 (coupling between layers)
+    wb, off, ze, zo = _coupled(stk, lambda w, o: [X.Strip(3, -w / 2, w / 2), X.Strip(4, -o - w / 2, -o + w / 2)],
+                               50.0, 6.0, [math.log(0.33e-3), 0.15e-3])
+    xc = Part("SXCLIN", {"WA": wb, "WB": wb, "L": lam4, "LayerA": "L3", "LayerB": "L4", "Offset": off},
+              hang={"4": [cv(wb, -90, "L4"), sl(wb, 5e-3, "L4"), label("b4")],
+                    "3": [cv(wb, 90, "L4"), sl(wb, 5e-3, "L4"), label("b3")]})
+    out.append(("V28_broadside_coupler", Chains([Row(("port", 1), [sl(wb, 5e-3, "L3"), cv(wb, -90, "L3"), xc,
+                                                                   cv(wb, -90, "L3"), sl(wb, 5e-3, "L3")], ("port", 2)),
+                                                 Row(("label", "b3"), [], ("port", 3)),
+                                                 Row(("label", "b4"), [], ("port", 4))]),
+                board("V28_broadside_coupler", "V28: 6 dB offset-broadside coupler, L3 over L4, 2 GHz",
+                      [f"SXCLIN W={mm(wb)}, Offset={mm(off)} (solver: Z0e {ze:.1f}, Z0o {zo:.1f} Ohm), "
+                       "L=lambda/4; coupling between two layers. Check: S21/S41 split and S31 isolation circuit vs EM."],
+                      (1, 2, 3, 4))))
+    # V29: microstrip L1 -> via -> stripline L3 -> via -> L6
+    via = lambda a, b: Part("SVIA", {"D": 0.3e-3, "Pad": 0.6e-3, "Antipad": 1.0e-3, "From": a, "To": b})  # noqa: E731
+    out.append(("V29_via_transition", Chains([Row(("port", 1), [
+        Part("MLIN", {"W": w1, "L": 10e-3}), via("L1", "L3"), sl(w3, 20e-3, "L3"), via("L3", "L6"),
+        sl(w6, 10e-3, "L6")], ("port", 2))]),
+                board("V29_via_transition", "V29: L1 microstrip -> via -> L3 stripline -> via -> L6",
+                      [f"Through vias D 0.3 / pad 0.6 / anti-pad 1.0 mm; 50 Ohm on each layer (W {mm(w1)}, {mm(w3)}, "
+                       f"{mm(w6)}). Check: match and via-stub resonance circuit vs EM."], (1, 2))))
+    # V30: stripline open-stub notch at 3 GHz
+    lstub = 299792458 / 3e9 / math.sqrt(4.4) / 4 - w3 / 2
+    tee = Part("STEE", {"W1": w3, "W2": w3, "W3": w3, "Layer": "L3"}, pin_out="2",
+               hang={"3": [sl(w3, lstub, "L3"), Part("SOPEN", {"W": w3, "Layer": "L3"}, pin_out=None)]})
+    out.append(("V30_stripline_stub", Chains([Row(("port", 1), [sl(w3, 10e-3, "L3"), tee, sl(w3, 10e-3, "L3")],
+                                                  ("port", 2))]),
+                board("V30_stripline_stub", "V30: stripline open-stub notch, 3 GHz, L3",
+                      [f"STEE + SLIN {mm(lstub)} + SOPEN (lambda/4 minus half the tee). Check: notch frequency "
+                       "circuit (planar-waveguide tee / open end) vs EM."], (1, 2))))
+    return out
+
+
+def write_striplines():
+    from gem.synth.chain import schematic
+    for name, graph, board in stripline_cases():
+        schematic(graph, board).write(ROOT / "examples" / name, "${KIPRJMOD}/../../kicad/gem_rf.kicad_sym")
+        print("wrote", name)
+
+
 if __name__ == "__main__":
     import sys
     if "--couplers" in sys.argv:            # only the coupler-wizard cases
@@ -391,6 +506,9 @@ if __name__ == "__main__":
         sys.exit(0)
     if "--antennas" in sys.argv:            # only the antenna-wizard cases
         write_antennas()
+        sys.exit(0)
+    if "--striplines" in sys.argv:          # only the stripline / multi-layer cases
+        write_striplines()
         sys.exit(0)
     for sch in (v1(), v2(), v3(0, "a"), v3(0.57, "b"), v4(), v5(), v6(), v7(), v8(), v9(), v10(), v11(), v12(),
                 v13()):

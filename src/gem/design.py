@@ -20,8 +20,9 @@ class Substrate:
     tand: float
     cond: float
     dielectric: Any = None            # gem.dielectric.Dielectric | None
-    kind: str = "MSUB"                # symbol type it came from (MSUB / MSUBW)
+    kind: str = "MSUB"                # symbol type it came from (MSUB / MSUBW / STACKUP)
     params: dict[str, Any] = field(default_factory=dict)   # symbol parameters (SI), for overrides
+    stackup: Any = None               # gem.stackup.Stackup (STACKUP); er/h/tand then describe L1 as microstrip
 
     def er_f(self, f):
         """Er over frequency (array); constant without a wideband model."""
@@ -48,6 +49,9 @@ def _substrate_from_dict(v: dict) -> Substrate:
         dd["poles"] = [tuple(p) for p in dd["poles"]]
         dd["points"] = [tuple(p) for p in dd.get("points", [])]
         v["dielectric"] = Dielectric(**dd)
+    if v.get("stackup"):
+        from .stackup import Stackup
+        v["stackup"] = Stackup(**v["stackup"])
     return Substrate(**v)
 
 

@@ -144,6 +144,8 @@ def parse_netlist(xml_text: str, name: str = "design", source: str = "") -> tupl
                 design.substrates[ref] = build_substrate(ref, etype, params, Path(source).parent if source else None)
             except ValueError as e:
                 diags.append(error(ref, str(e)))
+                if etype == "STACKUP":
+                    continue
                 design.substrates[ref] = Substrate(ref, params["Er"], params["H"], params["T"], params["TanD"],
                                                    params["Cond"], kind=etype, params=dict(params))
         elif etype == "SP":
@@ -180,17 +182,17 @@ def parse_netlist(xml_text: str, name: str = "design", source: str = "") -> tupl
             if cls.has_layout(el.params) and el.subst is None and len(msubs) == 1:
                 el.subst = msubs[0]
             elif cls.has_layout(el.params) and el.subst is not None and el.subst not in design.substrates:
-                diags.append(error(el.ref, f"Subst='{el.subst}' does not name a substrate (MSUB/MSUBW)"))
+                diags.append(error(el.ref, f"Subst='{el.subst}' does not name a substrate (MSUB/MSUBW/STACKUP)"))
             continue
         if el.subst is None:
             if len(msubs) == 1:
                 el.subst = msubs[0]
             elif not msubs:
-                diags.append(error(el.ref, "no substrate symbol (MSUB/MSUBW) on the schematic"))
+                diags.append(error(el.ref, "no substrate symbol (MSUB/MSUBW/STACKUP) on the schematic"))
             else:
                 diags.append(error(el.ref, f"several substrates ({', '.join(msubs)}); set Subst="))
         elif el.subst not in design.substrates:
-            diags.append(error(el.ref, f"Subst='{el.subst}' does not name a substrate (MSUB/MSUBW)"))
+            diags.append(error(el.ref, f"Subst='{el.subst}' does not name a substrate (MSUB/MSUBW/STACKUP)"))
 
     design.ports.sort(key=lambda p: p.number)
     design.elements.sort(key=lambda e: _ref_key(e.ref))

@@ -79,6 +79,7 @@ class EMPlan:
     ff_f: list[float] = field(default_factory=list)            # far-field frequencies (Hz)
     ff_pattern: list[float] = field(default_factory=list)      # of which: full patterns reported
     nf2ff: tuple | None = None                                 # (start, stop) of the recording box (mm)
+    stack: bool = False                                        # multi-layer STACKUP model (spec §8.9)
 
     @property
     def cells(self) -> int:
@@ -177,8 +178,13 @@ def plan(design: Design, layout: Layout, fast: bool = False,
     if diags:
         return None, diags
     if ground in ("board", "none"):
+        if layout.stackup is not None:
+            return None, [error(None, "EM: open boards (Ground=board/none) with a STACKUP are not supported yet")]
         from .openboard import plan_open
         return plan_open(design, layout, fast, refine)
+    if layout.stackup is not None:
+        from .stackup_em import plan_stackup
+        return plan_stackup(design, layout, fast, refine)
     if any(p.frame.kind == "gap" for p in layout.ports):
         return None, [error(p.ref, "EM: a gap feed needs an open board (EMSETUP Ground=board or none)")
                       for p in layout.ports if p.frame.kind == "gap"]
@@ -423,6 +429,9 @@ def _pt(x, y):
 # ---------------------------------------------------------------- building
 
 def build(design: Design, layout: Layout, pl: EMPlan, excite: int):
+    if pl.stack:
+        from .stackup_em import build_stackup
+        return build_stackup(design, layout, pl, excite)
     from CSXCAD import ContinuousStructure
     from openEMS import openEMS
 

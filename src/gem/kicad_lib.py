@@ -112,6 +112,19 @@ def defs() -> dict[str, tuple[list[str], list[str], tuple, tuple]]:
     d["DIPOLE"] = ([poly((-5.08, 0.508), (0, 0.508), (0, 5.08)), poly((-5.08, -0.508), (0, -0.508), (0, -5.08)),
                     poly((-5.08, 0.508), (-5.08, -0.508))],
                    [pin("1", -7.62, 0, 0)], (2.54, 3.81), (2.54, -6.35))
+    # stripline / multi-layer (M19): microstrip graphics plus a second (plane) line above
+    for sname, base in (("SLIN", "MLIN"), ("STAPER", "MTAPER"), ("SOPEN", "MOPEN"), ("SGAP", "MGAP"),
+                        ("SSTEP", "MSTEP"), ("SBEND", "MBEND"), ("SCURVE", "MCURVE"), ("STEE", "MTEE"),
+                        ("SCROSS", "MCROSS"), ("SCLIN", "MCLIN")):
+        g, pn, rp, vp = d[base]
+        d[sname] = (g + [text("S", -3.81, 2.54 if base not in ("MCLIN",) else 4.318, 1.016)], pn, rp, vp)
+    g, pn, rp, vp = d["MCLIN"]
+    d["SXCLIN"] = (g + [text("X", -3.81, 4.318, 1.016)], pn, rp, vp)
+    d["SVIA"] = ([circle(0, 0, 1.27, "background"), circle(0, 0, 0.508, "none"), poly((0, 1.27), (0, 2.54)),
+                  poly((0, -1.27), (0, -2.54))], [pin("1", 0, 5.08, 270), pin("2", 0, -5.08, 90)],
+                 (2.54, 1.27), (2.54, -1.27))
+    g, pn, rp, vp = d["MVIA"]
+    d["SVIAG"] = (g, pn, rp, vp)
     d["PORT"] = ([circle(0, 0, 2.54), text("P", 0, 0, 1.524), poly((0, -2.54), (0, -3.81))] + ground(-3.81),
                  [pin("1", 5.08, 0, 180)], (0, 3.81), (0, -6.35))
 
@@ -121,6 +134,8 @@ def defs() -> dict[str, tuple[list[str], list[str], tuple, tuple]]:
     wave = [arc((-8.89 + 2.54 * k, -1.524), (-7.62 + 2.54 * k, -1.524 + (0.508 if k % 2 == 0 else -0.508)),
                 (-6.35 + 2.54 * k, -1.524)) for k in range(7)]
     d["MSUBW"] = (box("MSUBW") + wave, [], (0, 3.81), (0, -3.81))
+    d["STACKUP"] = (box("STACKUP") + [poly((-8.89, -1.016), (8.89, -1.016)), poly((-8.89, -1.778), (8.89, -1.778))],
+                    [], (0, 3.81), (0, -3.81))
     d["SP"] = (box("S-PARAMETERS"), [], (0, 3.81), (0, -3.81))
     d["EMSETUP"] = (box("EM SETUP"), [], (0, 3.81), (0, -3.81))
     for n in (1, 2, 3, 4):

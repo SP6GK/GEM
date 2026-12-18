@@ -323,3 +323,15 @@ def test_antenna_wizard_smoke(tmp_path, monkeypatch):
         w.close()
     finally:
         root.destroy()
+
+
+def test_stackup_substrate_fields_and_overrides():
+    """STACKUP substrates (M19): the substrate fields show the '/' lists; edits become overrides."""
+    from gem.gui.model import Fields, Snapshot, fields_from, overrides
+    p = {"H": "0.2mm/0.5mm/0.2mm", "Er": "4.4", "TanD": "0.02", "T": 35e-6, "Cond": 5.8e7, "Gnd": "L2/L4"}
+    snap = Snapshot("x", {"Start": 1e8, "Stop": 6e9, "Points": 60, "Model": "hammerstad"}, {}, {"SUB1": ("STACKUP", p)}, [1, 2])
+    f = fields_from(snap)
+    assert f.subst_kind == "STACKUP" and f.subst["H"] == "0.2mm/0.5mm/0.2mm" and f.subst["Fref"] == ""
+    assert not [o for o in overrides(snap, f) if o.startswith("SUB1")]
+    f.subst["Er"] = "4.3/4.6/4.3"
+    assert [o for o in overrides(snap, f) if o.startswith("SUB1")] == ["SUB1: Er=4.3/4.6/4.3"]

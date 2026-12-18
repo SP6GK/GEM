@@ -114,16 +114,28 @@ TOUCH = 1e-8      # m: copper closer than this counts as connected (placement ro
 
 
 def _islands(layout: Layout) -> list[Polygon]:
-    polys = [p.buffer(TOUCH, join_style=2) for pe in layout.elements for p in pe.geom.polygons]
-    u = unary_union(polys) if polys else None
-    if u is None or u.is_empty:
-        return []
-    return list(u.geoms) if hasattr(u, "geoms") else [u]
+    """Copper islands; with a stackup per layer (each island gets a `.layer` lookup via _ISL_LAYER)."""
+    _ISL_LAYER.clear()
+    by_layer: dict[int, list] = {}
+    for pe in layout.elements:
+        for k, p in enumerate(pe.geom.polygons):
+            by_layer.setdefault(pe.geom.layer_of(k) or 1, []).append(p.buffer(TOUCH, join_style=2))
+    out = []
+    for lay, polys in sorted(by_layer.items()):
+        u = unary_union(polys)
+        for g in (list(u.geoms) if hasattr(u, "geoms") else [u]):
+            _ISL_LAYER[len(out)] = lay
+            out.append(g)
+    return out
 
 
-def _which(islands: list[Polygon], x: float, y: float) -> int | None:
+_ISL_LAYER: dict[int, int] = {}
+
+
+def _which(islands: list[Polygon], x: float, y: float, layer: int | None = None) -> int | None:
     pt = Point(x, y)
-    d = [isl.distance(pt) for isl in islands]
+    d = [isl.distance(pt) if layer is None or _ISL_LAYER.get(i, 1) == (layer or 1) else 1.0
+         for i, isl in enumerate(islands)]
     k = min(range(len(d)), key=d.__getitem__) if d else None
     return k if k is not None and d[k] < 1e-7 else None
 
@@ -144,14 +156,18 @@ def export_kicad(layout: Layout, design: Design, out_dir: Path, opts: FootprintO
     groups: dict[int, set[str]] = {k: set() for k in range(len(islands))}
 
     # ---- copper polygons (not the pads of chip parts / vias: those are pads)
+    stk = layout.stackup
     for pe in layout.elements:
         cls = REGISTRY[pe.type]
         if cls.category is not Category.PHYSICAL or pe.type == "MVIA":
             continue
-        for poly in pe.geom.polygons:
+        for kpoly, poly in enumerate(pe.geom.polygons):
+            lay = pe.geom.layer_of(kpoly) or 1
+            cu = stk.kicad_name(lay) if stk is not None else "F.Cu"
+            mask = {"F.Cu": "F.Mask", "B.Cu": "B.Mask"}.get(cu)
             for q in _no_holes(poly):
                 pts = " ".join(f"(xy {_n(a)} {_n(b)})" for a, b in (_kc(x, y) for x, y in q.exterior.coords[:-1]))
-                layers = ("F.Cu", "F.Mask") if opts.mask_open else ("F.Cu",)
+                layers = (cu, mask) if opts.mask_open and mask else (cu,)
                 for layer in layers:          # F.Mask graphics = solder-mask openings
                     items.append(f"\t(fp_poly\n\t\t(pts {pts})\n\t\t(stroke (width 0) (type solid))\n\t\t(fill yes)\n"
                                  f"\t\t(layer \"{layer}\")\n\t\t(uuid {_q(uid())})\n\t)")
@@ -182,6 +198,11 @@ def export_kicad(layout: Layout, design: Design, out_dir: Path, opts: FootprintO
     for p in sorted(layout.ports, key=lambda p: p.number):
         f = p.frame
         w = f.width or 0.0
+        if stk is not None and f.layer not in (None, 1, stk.n):
+            notes.append(f"{p.ref}: on inner layer {stk.kicad_name(f.layer)} - no pad (SMD pads are outer-layer "
+                         f"only); connect the trace end in the PCB")
+            continue
+        pad_cu = stk.kicad_name(f.layer) if stk is not None and f.layer else "F.Cu"
         if f.kind == "gap" and w and f.axis is not None:     # balanced feed: a pad on each side of the gap
             ln = min(opts.port_pad_length, w)
             ca, sa = math.cos(f.axis), math.sin(f.axis)
@@ -205,10 +226,11 @@ def export_kicad(layout: Layout, design: Design, out_dir: Path, opts: FootprintO
         ang = math.degrees(f.heading) % 360
         num = str(p.number)
         pads.append(PadInfo(num, "port", x, y, f"{p.ref} (Z={p.z0:g} ohm)"))
+        pad_mask = "B.Mask" if pad_cu == "B.Cu" else "F.Mask"
         items.append(f"\t(pad {_q(num)} smd rect\n\t\t(at {_n(x)} {_n(y)} {_n(ang)})\n"
-                     f"\t\t(size {_n(ln * MM)} {_n(w * MM)})\n\t\t(layers \"F.Cu\" \"F.Mask\")\n"
+                     f"\t\t(size {_n(ln * MM)} {_n(w * MM)})\n\t\t(layers \"{pad_cu}\" \"{pad_mask}\")\n"
                      f"\t\t(uuid {_q(uid())})\n\t)")
-        k = _which(islands, f.x, f.y)
+        k = _which(islands, f.x, f.y, f.layer)
         if k is not None:
             groups[k].add(num)
 
@@ -222,6 +244,23 @@ def export_kicad(layout: Layout, design: Design, out_dir: Path, opts: FootprintO
         k = _which(islands, v.x, v.y)
         if k is not None:
             groups[k].add("GND")
+
+    # ---- stackup vias: plated through-hole pads (signal: named after the via, joins its two layers'
+    # islands; ground: GND)
+    for pe in layout.elements:
+        for v in pe.geom.layer_vias:
+            x, y = _kc(v.x, v.y)
+            num = "GND" if v.ground else pe.ref
+            pads.append(PadInfo(num, "via", x, y, f"{pe.ref} D={v.drill * MM:g} mm"))
+            items.append(f"\t(pad {_q(num)} thru_hole circle\n\t\t(at {_n(x)} {_n(y)})\n\t\t(size {_n(v.pad * MM)} "
+                         f"{_n(v.pad * MM)})\n\t\t(drill {_n(v.drill * MM)})\n\t\t(layers \"*.Cu\" \"*.Mask\")\n"
+                         f"\t\t(remove_unused_layers yes)\n\t\t(uuid {_q(uid())})\n\t)")
+            for lay in {v.a, v.b}:
+                k = _which(islands, v.x, v.y, lay)
+                if k is not None:
+                    groups[k].add(num)
+            if not v.ground:
+                notes.append(f"{pe.ref}: keep anti-pads of {v.antipad * MM:g} mm in the ground planes the via crosses")
 
     # ---- chip parts: land pattern pads, numbered by island
     parts = []

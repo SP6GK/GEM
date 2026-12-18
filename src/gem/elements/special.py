@@ -39,6 +39,34 @@ class MSUB(ElementType):
 
 
 @register
+class STACKUP(ElementType):
+    """Multi-layer stackup (spec §5.2, M19): copper layers L1 (top) .. LN, dielectrics between, ground
+    planes. Stripline elements (S*) name their layer; microstrip elements on a stackup use L1."""
+    name = "STACKUP"
+    category = Category.CONTROL
+    params = (Param("H", Kind.STRING, doc="dielectric thicknesses top to bottom, e.g. 0.2mm/1.2mm/0.2mm"),
+              Param("Er", Kind.STRING, default="4.4", doc="one value or one per dielectric (4.3/4.5/4.3)"),
+              Param("TanD", Kind.STRING, default="0", doc="one value or one per dielectric"),
+              Param("T", Kind.LENGTH, default=35e-6, min=0, doc="copper thickness"),
+              Param("Cond", Kind.COND, default=5.8e7, min=0, exclusive_min=True),
+              Param("Gnd", Kind.STRING, default="", doc="ground-plane layers, e.g. L2/L4"),
+              Param("File", Kind.STRING, doc="KiCad board (.kicad_pcb) to take the stackup from"))
+    ref_prefix = "SUB"
+    description = "Multi-layer stackup (stripline, layer transitions)"
+    example_value = "H=0.2mm/1.2mm/0.2mm, Er=4.4, TanD=0.02, Gnd=L2/L4"
+
+    @classmethod
+    def validate(cls, p):
+        from ..stackup import StackupError, from_params
+        if p.get("File"):
+            return                           # resolved against the schematic folder in build_substrate
+        try:
+            from_params(p)
+        except StackupError as e:
+            raise ParamError(str(e)) from None
+
+
+@register
 class MSUBW(ElementType):
     """Substrate with a wideband causal dielectric model (spec §5.1, M8).
 

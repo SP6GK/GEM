@@ -92,8 +92,8 @@ def _apply(design: Design, target: str, raw: dict[str, str], base_dir) -> str:
         tkey = next((k for k in raw if k.lower() == "type"), None)
         if tkey:                                   # switch MSUB <-> MSUBW
             kind = raw.pop(tkey).strip().upper()
-            if kind not in SUBSTRATE_TYPES:
-                raise ValueError(f"Type='{kind}' must be one of {', '.join(SUBSTRATE_TYPES)}")
+            if kind not in ("MSUB", "MSUBW") or s.kind == "STACKUP":
+                raise ValueError(f"Type='{kind}': only MSUB <-> MSUBW can be switched")
         cls = REGISTRY[kind]
         cur = dict(s.params) or {"Er": s.er, "H": s.h, "T": s.t, "TanD": s.tand, "Cond": s.cond}
         cur = {k: v for k, v in cur.items() if cls.param(k)}

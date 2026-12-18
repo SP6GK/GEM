@@ -134,9 +134,9 @@ class Array:
 
 def block_pin(part: Part, k: int, side: str) -> str:
     """Pin of the k-th line (0-based) of a coupled block at its L (x=0) or R end."""
-    if part.etype == "MCLIN":
+    if part.etype in ("MCLIN", "SCLIN", "SXCLIN"):
         return {(0, "L"): "1", (0, "R"): "2", (1, "L"): "4", (1, "R"): "3"}[(k, side)]
-    if part.etype == "MLIN":
+    if part.etype in ("MLIN", "SLIN"):
         return "1" if side == "L" else "2"
     return str(2 * k + 1) if side == "L" else str(2 * k + 2)
 
@@ -336,9 +336,9 @@ def _pin_dirs(sym: str) -> dict[str, tuple[float, float]]:
 
 
 def _mirrored(p: Part) -> str | None:
-    if p.etype in ("MTEE", "MCLIN") and p.params.get("Flip"):
+    if p.etype in ("MTEE", "MCLIN", "STEE", "SCLIN", "SXCLIN") and p.params.get("Flip"):
         return "x"
-    if p.etype == "MBEND" and p.params.get("Angle", 90) < 0:
+    if p.etype in ("MBEND", "SBEND") and p.params.get("Angle", 90) < 0:
         return "x"
     return None
 
@@ -366,13 +366,13 @@ def _place_chain(sch, start, travel, seq: list[Part]):
             sch.label(p.params["name"], q_, ang)
             return None, None
         rot, mir = _orient(sch, p, d)
-        gap = 2.54 if p.etype in ("MOPEN", "MVIA") else None
+        gap = 2.54 if p.etype in ("MOPEN", "MVIA", "SOPEN", "SVIAG") else None
         pins = sch.attach(cur, p.etype, p.ref, value_string(p) if p.etype != "PORT" else p.params["value"],
                           pin=p.pin_in, d=d, rot=rot, mirror=mir, gap=gap, fields=part_fields(p))
         dirs = _pin_dirs(p.etype)
         for pin, sub in p.hang.items():
             hd = tuple(round(v) for v in sch._xform(dirs[pin], rot, mir))
-            if p.etype == "MCLIN":            # open ends drawn away from the other line, not along it
+            if p.etype in ("MCLIN", "SCLIN", "SXCLIN"):   # branches drawn away from the other line
                 a, c = (pins["1"], pins["4"]) if pin == "4" else (pins["4"], pins["1"])
                 v = (c[0] - a[0], c[1] - a[1])
                 n = math.hypot(*v) or 1.0

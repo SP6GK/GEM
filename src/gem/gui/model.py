@@ -118,9 +118,10 @@ def fields_from(snap: Snapshot, subst_ref: str | None = None) -> Fields:
         ref = subst_ref if subst_ref in snap.substrates else next(iter(snap.substrates))
         kind, p = snap.substrates[ref]
         f.subst_ref, f.subst_kind = ref, kind
-        cls = REGISTRY["MSUBW"]
+        cls = REGISTRY["STACKUP" if kind.upper() == "STACKUP" else "MSUBW"]     # STACKUP: H/Er/TanD as lists
         for k in SUBST_FIELDS:
-            f.subst[k] = show(p.get(k, cls.param(k).default), cls.param(k).kind)
+            prm = cls.param(k)
+            f.subst[k] = show(p.get(k, prm.default), prm.kind) if prm else ""
     return f
 
 
@@ -160,13 +161,13 @@ def overrides(snap: Snapshot, f: Fields) -> list[str]:
 
     if f.subst_ref and f.subst_ref in snap.substrates:
         kind, p = snap.substrates[f.subst_ref]
-        cls = REGISTRY["MSUBW"]
+        cls = REGISTRY["STACKUP" if kind.upper() == "STACKUP" else "MSUBW"]
         sub = []
         if f.subst_kind and f.subst_kind.upper() != kind.upper():
             sub.append(f"Type={f.subst_kind.upper()}")
         target_cls = REGISTRY[(f.subst_kind or kind).upper()]
         for k in SUBST_FIELDS:
-            if not target_cls.param(k) or k not in f.subst:
+            if not target_cls.param(k) or not cls.param(k) or k not in f.subst:
                 continue
             if chk(p.get(k, cls.param(k).default), f.subst[k], cls.param(k).kind, f"{f.subst_ref} {k}"):
                 sub.append(f"{k}={f.subst[k].strip() or 'default'}")

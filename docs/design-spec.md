@@ -55,7 +55,12 @@ substrate (§11).
 | D27 | Antenna feeds (M18) | Balanced antennas (dipole, bow-tie, Yagi driver, log-periodic) are fed by an ideal **gap port** (planar lumped port across the feed gap, reference = PORT Z); printed baluns / connectors later. A microstrip feed on a finite board (patch) ends in a vertical **edge lumped port** at the board edge (edge-launch connector), not the de-embedded microstrip port (user decisions 2026-12-05; §8.8) |
 | D28 | Antenna accuracy (M18) | **Closed form + optional EM tuning**: the wizard's closed forms give the start; `Tune with EM` / `--tune-em` rescales the resonant length (patch: and the inset) on openEMS runs until the resonance is within 0.5 % of f0 (user decision 2026-12-05). The patch is first centred on its own lossy transmission-line model (as D26): FR4 losses lower the edge resistance 2.7× and the lossless inset formula misses the match (−7 dB) (§16) |
 | D29 | Patch ground plane (M18) | Default ground plane / board **λ0/4 beyond the patch** on every side (feed side: the feed line runs to the board edge), editable (user decision 2026-12-05) |
-| D30 | Antenna scope (M18/M19) | M18: open-board infrastructure (two copper layers, finite / no ground, gap and edge ports, far field, Radiation tab, wizard) validated on an inset-fed patch and a printed dipole; M19: bow-tie, Yagi, log-periodic (two-layer). Patch feeds: inset microstrip only (user decisions 2026-12-05) |
+| D30 | Antenna scope (M18/M19) | M18: open-board infrastructure (two copper layers, finite / no ground, gap and edge ports, far field, Radiation tab, wizard) validated on an inset-fed patch and a printed dipole; M21 (renumbered, user 2026-12-12): bow-tie, Yagi, log-periodic (two-layer). Patch feeds: inset microstrip only (user decisions 2026-12-05) |
+| D31 | Stripline / CPW line models (M19) | A quasi-static **2D cross-section field solver** on the actual stackup (finite differences, `gem.circuit.cross2d`) gives C, C0, conductor and dielectric loss for any strips on any layers, incl. coupling between layers; checked against exact closed forms (Cohn stripline, Cohn coupled stripline) (user decision 2026-12-12) |
+| D32 | Multi-layer stackup (M19) | A **`STACKUP` symbol** (layers top to bottom: dielectric thicknesses, Er, TanD, T, ground-plane layers), optionally read from a KiCad board's stackup; elements name their copper layer (`Layer=L3`). MSUB stays for plain microstrip (user decision 2026-12-12) |
+| D33 | Coplanar variants (M20) | **CPWG** (grounded CPW) with **via fences** in EM; the circuit model assumes ideally grounded, wide side grounds. No ungrounded CPW (user decision 2026-12-12) |
+| D34 | Stripline discontinuities (M19) | **EM-characterised tables** (as MGAP/MTEE/MCURVE): stripline is homogeneous TEM, so tables over geometry ratios at one Er hold for all Er. Until a table exists the element uses a planar-waveguide estimate and says so. The published closed forms (Altschuler–Oliner 1960/62, Franco–Oliner) could not be obtained and are not reproduced from memory (user decision 2026-12-12) |
+| D35 | Milestone order (M19–M21) | M19 stackup + stripline + coupling between layers + layer-transition vias; M20 CPWG; M21 antennas part 2 (user decision 2026-12-12) |
 | D23 | Via model (M13) | EM-characterised: Goldfarb–Pucel × k(W/H, D/H) of the line attached to the via, from an openEMS table (§9.1); EM mesher refines the drill and pad (ViaCells, §8.3) (user 2026-11-29) |
 | D22 | Hairpin U-turns (M12) | Curved (one 180° `MCURVE`, EM-characterised) instead of two square `MBEND`s: the Gupta square-corner model has no length and decides a hairpin's centre frequency (V14 +4.1 % vs EM; centreline model −8.7 %). An EM-characterised MBEND table is planned together with the MSTEP table (user 2026-11-29; §13 Q8, Q11) |
 | D18 | Run options (M8) | Any SP/EMSETUP/substrate/element parameter can be overridden without editing the schematic (`--set 'TARGET: Key=value'`, shortcut flags); same parser and validation as the schematic; the API (`gem.options`) is shared with the planned GUI |
@@ -256,6 +261,23 @@ Derived:
 Ground: a net is ground if it is driven by a `power:GND` symbol or named
 `GND`/`0`. In microstrip, ground = the substrate's bottom plane.
 
+### 5.2 Multi-layer stackup (`STACKUP`, M19, D32; `gem.stackup`)
+Copper layers L1 (top) … LN, dielectric k between Lk and Lk+1, some copper layers ground planes:
+
+    STACKUP  H=0.2mm/0.5mm/0.2mm/0.5mm/0.2mm, Er=4.4 (or one per dielectric 4.3/4.5/…), TanD=0.02,
+             T=35um, Cond=5.8e7, Gnd=L2/L5 [, File=board.kicad_pcb]
+
+- H are dielectric thicknesses between copper surfaces (KiCad's convention), copper is T thick, so
+  layer centres are H + T apart; z = 0 at the centre of LN. Layer names L1..LN, F.Cu / In1.Cu.. /
+  B.Cu, Top / Bottom. `File` reads thicknesses, Er, TanD and T from the board's
+  `(setup (stackup …))` (cores and prepregs between two copper layers are combined, thickness-
+  weighted); values typed in the symbol override; `Gnd` is always given in the symbol.
+- The Substrate built from it keeps the `Stackup` and, for microstrip elements (`M*`) on the
+  stackup, the equivalent microstrip of L1 (nearest plane below, thickness-weighted Er/TanD): M*
+  elements are allowed on L1 only. Stripline elements (S*, §6.7) take any signal layer.
+- Kind of a layer: stripline (planes above and below), microstrip (outer layer, plane on one side),
+  embedded (plane on one side, dielectric on both).
+
 ### 5.1 Wideband dielectric (`MSUBW`, M8)
 Laminate data usually give Er and TanD at one frequency. `MSUBW` turns what is
 known into a causal permittivity (`gem/dielectric.py`):
@@ -422,6 +444,22 @@ closed-form 1-port estimate, the EM run on an open board (§8.8) is the referenc
   q = ½·ln(1 + H/a) / ln(λ0/(2πa)), εeff = 1 + (εr − 1)·q, fitted to openEMS, §16.3), free-space
   wave impedance (the radiation is into air). Half-wave dipole: 73.1 + j42.5 Ω.
 - KiCad symbols: PATCH (patch over ground), DIPOLE (twin feed, two arms).
+
+### 6.7 Stripline / multi-layer elements (M19, D31, D34; `gem/elements/stripline.py`)
+| Type | Pins | Parameters | Layout | Circuit model |
+|---|---|---|---|---|
+| `SLIN` | 1,2 | **W**, **L**, **Layer** | rectangle on Layer | 2D solver line (§9.3) |
+| `STAPER` | 1,2 | **W1**, **W2**, **L**, **Layer** | trapezoid | 20 SLIN sections |
+| `SCLIN` | 1..4 | **W**, **S**, **L**, **Layer**, Flip | as MCLIN | 2D solver, 2 strips, modal MTL |
+| `SXCLIN` | 1..4 | **WA**, **WB**, **L**, **LayerA**, **LayerB**, Offset=0, Flip | line A on y=0 (LayerA), line B at y=−Offset (LayerB); pins as MCLIN | 2D solver: broadside (Offset 0) / offset coupling between layers |
+| `SOPEN`, `SGAP`, `SSTEP`, `SBEND`, `SCURVE`, `STEE`, `SCROSS` | as M* | as M* + **Layer** | as M* | planar-waveguide estimates until the EM tables (D34): effective width W_e = C′/(ε0 Σ_sides 1/Σ(h/εr)) from the solver (wide symmetric strip: W_e − W = 2b·ln2/π, Altschuler–Oliner); open end = extension (W_e−W)/2; gap = two open ends + Cs = (2ε W_e/π)·ln coth(πs/2b); step = ideal; bend = centreline line W·tan(θ/2); curve = R·θ; tee / cross = centreline junctions |
+| `SVIA` | 1 (From), 2 (To) | **D**, Pad=2D, Antipad=Pad+0.4 mm, **From**, **To**, Span=through\|blind | pads on From and To; anti-pads in every crossed plane | coaxial barrel (Zc = η0/(2π√εr)·ln(antipad/D)) between the layers, open coaxial stubs beyond them (through), pad capacitance to the neighbouring planes (estimate) |
+| `SVIAG` | 1 | **D**, Pad=2D, **Layer** | pad; barrel connected to every plane | Goldfarb–Pucel inductance to the nearest planes above and below, in parallel (estimate) |
+
+- Geometry = the microstrip element of the same shape on `Layer` (`LocalGeometry.layers`, pin
+  `layer`); the placer resolves layer names against the STACKUP and refuses nets joining pins on
+  different layers (vias change layers), traces on plane layers, inner layers without a STACKUP.
+- Symbols: microstrip graphics with an "S" (SXCLIN "X"); SVIA pin 1 top, pin 2 bottom.
 
 ## 7. Layout generation (placer)
 
@@ -722,6 +760,56 @@ EM model from the infinite-ground microstrip set-up to a board in open space:
     plane flat; efficiency 98–101 % from 2 to 5 GHz after the FD oversampling fix.
   - *Patch / printed dipole*: §16.6.
 
+### 8.9 Multi-layer STACKUP (M19, `gem.em.stackup_em`)
+- **Copper is solid** (T thick, centred on its layer; Cond / PEC), traces and planes alike. With
+  sheets at the layer centres every trace would sit H + T from its plane: on 0.2 mm dielectrics the
+  EM line Z0 came out 9–17 % above the 2D solver (L1 microstrip 58 Ω, L3 stripline 56 Ω for 50 Ω
+  designs) while εeff agreed. Planes cover the lateral domain with clearance holes (anti-pads) for
+  signal vias; vias are PEC barrels (blind: From..To; through: L1..LN).
+- Dielectrics: one box per dielectric between adjacent layer centres (copper bands split at the
+  centre, as the 2D solver); loss as conductivity exact at Ftand.
+- z: an outer ground plane ends the domain (PEC boundary on its outer face), an outer signal layer
+  gets air (AirTop, default 15 × the thickest dielectric) and PML. Lateral as microstrip (margin
+  max(10 H_min, 3 × stack), PML). z grid: copper faces, ≥ 4 cells per dielectric, graded to the
+  finest lateral cell at every used copper layer.
+- Ports (de-embedded as §8.4, sections 12 × the nearest plane distance, **solid copper like the
+  traces** — openEMS builds port lines as sheets, and a sheet port section measured the sheet line,
+  7 % above the thick trace):
+  - trace with a plane on one side: microstrip port, sheet on the copper face towards the plane,
+    probe to the plane face;
+  - trace between two planes: `gem.em.ports.AsymStripLinePort` (openEMS' StripLinePort generalised
+    to unequal heights): probes to both plane faces weighted w_up = h_dn/H, w_dn = h_up/H, which
+    cancels the parallel-plate mode of the two planes exactly; excitation E = V/h on each side. A
+    one-sided (microstrip-type) port on an asymmetric stripline launched and measured that mode.
+  - trace with a plane on one side: openEMS' MSL current loop is flat at the port sheet and missed the
+    top-face current of the thick strip (L1 microstrip on 0.2 mm read 75–83 Ω for a 50 Ω line); the
+    loop is widened to the mesh lines just outside both copper faces (fast mesh: 51.6–52.7 Ω).
+  - Field dumps (§8.7) are not available for STACKUP designs yet (per-layer planes; solid copper) — warning.
+- **DC-free pulse** (openEMS `dc_free`): the ground planes are separate floating conductors (no PEC
+  ground boundary); static charge from the pulse's DC content stalled the energy criterion at −31 dB
+  (V27, 3.7 Mcells, would have needed ≈ 11 h); with it V27 reached −40 dB in 41 min. The DC-free spectrum
+  vanishes below ≈ 0.1·f_stop: stackup EM results are not valid there.
+- **Conductor loss**: solid copper is PEC with lossy conducting sheets (Cond, T) on its top and bottom
+  faces. A conductive volume with cells ≫ skin depth showed no conductor loss (V26: EM 0.35 dB = the
+  dielectric loss alone vs 0.41 dB circuit at 3 GHz); with face sheets 0.407 vs 0.409 dB (fast mesh).
+  - Result (fast mesh, 50 Ω SLIN on L3 of the 6-layer stack): port-line Z0 50.30 / 50.37 Ω and εeff
+    4.400 / 4.414 vs the solver's 50.00 Ω / 4.400; S21 phase within 0.6° at 3 GHz. Before the two port
+    fixes: 55.4 / 53.6 Ω.
+
+- **Validation (M19, normal mesh, port 1 excited, 6-layer FR4 stack of §11 V26)**:
+
+| Case | Quantity | Circuit (2D solver / estimates) | EM | Verdict |
+|---|---|---|---|---|
+| V26 50 Ω SLIN on L3, 30 mm | port-line Z0 / εeff; S21 phase 3 / 5 GHz; loss @3 GHz | 50.00 Ω / 4.400; 133.3° / −17.8°; 0.409 dB | 50.13–50.15 Ω / 4.406–4.408; 132.9° / −18.9°; 0.382 dB | **pass** (Z0 0.3 %, εeff 0.2 %, phase ≤ 1.1°) |
+| V27 10 dB edge-coupled SCLIN | S41 / S31 / S21 @2 GHz | −10.29 / −37.5 / −0.72 dB | −10.21 / −37.9 / −0.81 dB | **pass** (coupling 0.08 dB) |
+| V28 6 dB offset-broadside SXCLIN, L3 over L4 | S41 @2 GHz; coupling peak | −6.30 dB; −6.29 dB at 1.92 GHz | −6.64 dB; −6.61 dB at 1.89 GHz | **pass** (0.34 dB, −1.6 %): coupling between layers |
+| V29 L1 → SVIA → L3 → SVIA → L6 | S11 1 / 3 / 5 GHz; S21 phase 3 / 5 GHz | −25.8 / −13.2 / −23.4 dB; 54.1° / −148.1° | −27.4 / −26.5 / −18.3 dB; 55.2° / −145.6° | phase ok (≤ 2.5°); match **not** predicted: via model and the L1 MLIN (Hammerstad–Jensen 53.9 Ω for the 2D-solver 50 Ω width on 0.2 mm) are estimates; EM is the reference |
+| V30 STEE + SOPEN λ/4 stub, L3 | notch | 2.930 GHz | 3.040 GHz | circuit **−3.6 %**: planar-waveguide tee / open end (D34: EM tables, M19b) |
+
+  Run times (3.7 Mcells V27: 41 min; V26 3 min, V29 5 min, V30 10 min, V28 20 min) with the DC-free pulse.
+  The SVIA pad capacitance first counted the plane under the pad although the anti-pad removes it
+  (V29 circuit −11 dB at 3 GHz); now only planes the barrel does not cross.
+
 ## 9. Circuit simulation
 
 - Each element returns an `skrf.Network` on the SP frequency grid; the
@@ -862,6 +950,28 @@ lines vs an independent 2-D finite-difference field solver (Z within 2 %,
   `SNP`-like block inside the circuit, and lumped/active models attach to it.
   The Design model already allows this (an EM region = subset of elements).
 
+### 9.3 2D cross-section solver (M19, D31; `gem.circuit.cross2d`)
+Quasi-static: finite differences of ∇·(ε∇φ) = 0 on a non-uniform grid over the cross-section of N
+strips in the stackup. Strips W × T centred on their layer, planes as equipotential bands; the box
+ends at the ground planes enclosing all strips (no field beyond) or, where open, 25 × the structure
+away; lateral 12 × the plane spacing. Cells grow linearly from d0 = (smallest feature)/320 at strip
+edges and copper faces. Charges by the discrete Gauss law at the conductor nodes; C with complex
+ε′(1 − j tanδ) (G = −ω Im C), C0 in air; L = μ0ε0 C0⁻¹. Conductor loss: Wheeler's incremental
+inductance rule on the same solver (all conductor surfaces, strips and plane faces, receding by
+δ = min(W, H, T)/40; stable within 0.3 % for δ = T/80…T/20). Lines: modal MTL (§9.2 `mtl_abcd`),
+quasi-static (no dispersion: exact for TEM stripline). Results cached per geometry; 0.3–3 s each.
+
+Checks (tests, T = 0 unless noted):
+| Case | Reference | Solver |
+|---|---|---|
+| centred stripline W/b 0.1 / 0.3 / 0.5 / 1 / 3, Er 4.4 | Cohn exact | −0.22 / −0.23 / −0.24 / −0.18 / −0.12 % |
+| edge-coupled stripline (W 0.4, S 0.1 / 0.4; W 0.2, S 1.0 mm, b 1 mm) Z0e / Z0o | Cohn exact | within 0.27 % |
+| microstrip W/H 1.89 / 0.62 / 2.5 | Hammerstad–Jensen | Z0 −0.15 / −0.26 / −0.16 %, εeff within 0.06 % |
+| stripline conductor loss, T 35 µm, 1 / 3 GHz | Pozar (Wheeler) | +3 % |
+| microstrip conductor loss, 50 Ω on 1.6 mm, T 35 µm | skrf MLine (Hammerstad–Jensen, Ki with the dielectric Z0) | 0.287 vs 0.355 dB/m at 1 GHz (−19 %); the same formula with the air-line impedance gives 0.30. The microstrip models stay as they are; the solver is first-principles |
+
+Width synthesis `width_for`: bracketing on a coarse grid, secant on the normal one (Z0 within 0.01 %).
+
 ## 10. Outputs
 
 ```
@@ -908,6 +1018,11 @@ V4/V5 dimensions are starting points to be tuned in M5).
 | V17 | Interdigital BPF from the wizard (M12, redesigned M13 with the via model; Chebyshev 0.1 dB, N=5, 1.9–2.1 GHz, tapped, Zr=50 Ω, vias D=0.6 mm / pad 3.04 mm), FR4 `MSUBW`, to 4 GHz | Passband edges circuit vs EM within 2 % |
 | V23 | Inset-fed patch from the antenna wizard, 2.4 GHz, FR4 `MSUB` 1.6 mm, ground λ0/4 beyond the patch, edge port (M18) | Closed form: EM resonance within 2 % of f0; after EM tuning within 0.5 % and \|S11(f0)\| < −15 dB; far field reported (§16.6) |
 | V24 | Printed dipole from the antenna wizard, 2.4 GHz, FR4 `MSUB` 1.6 mm, W 2 mm, gap 1 mm, gap port (M18) | Closed form: EM resonance within 2 %; after tuning within 0.5 % |
+| V26 | 50 Ω SLIN on L3 of a 6-layer FR4 stack (0.2/0.5/0.2/0.5/0.2 mm, L2 and L5 ground), 30 mm (M19) | EM port-line Z0 within 2 % and εeff within 1 % of the 2D solver; S21 phase within 2° |
+| V27 | 10 dB edge-coupled stripline coupler on L3, 2 GHz (SCLIN solved with the 2D solver) | coupling and isolation circuit vs EM within 0.5 dB / 3 dB |
+| V28 | 6 dB offset-broadside coupler L3 over L4 (SXCLIN, coupling between layers), 2 GHz (3 dB is not reachable at 50 Ω in this stack: fully overlapping strips give −5.6 dB) | coupling within 0.5 dB, centre within 2 % circuit vs EM |
+| V29 | L1 microstrip → SVIA → L3 stripline → SVIA → L6, through vias 0.3/0.6/1.0 mm | match and via-stub behaviour circuit vs EM (via model is an estimate) |
+| V30 | Stripline open-stub notch 3 GHz on L3 (STEE + SOPEN) | notch frequency circuit vs EM (planar-waveguide estimates; EM tables, D34) |
 | V25 | Strip dipole in free space (Er = 1, H = 0.5 mm, PEC, W = 1 mm), 3 GHz, gap port 73 Ω (M18) | Textbook half-wave dipole: resonance 0.46–0.48 λ, Dmax 2.15 ± 0.2 dBi, HPBW 78 ± 3°, efficiency 100 ± 3 % |
 
 Circuit models are additionally unit-tested against published values /
@@ -1026,11 +1141,14 @@ EM run times (4–4.5 GHz, 2 excitations): V14 20 min (0.33 Mcells), V15 41 min
 | M17 | EM field results: optional field dumps (EMSETUP `Fields`, GUI check box, `--fields`), surface current and \|E\| planes normalised to 1 W available, PNGs and the GUI "3D results" tab (§8.7) | V1: current integral and E level vs the 1 W line values; examples render (V20 rat-race) — implemented: 0.2 A within 3.5 %, E within 2 % |
 | M17b | Field animation: instantaneous fields Re{F·e^{jωt}} from the phasors, GUI View Instantaneous with phase slider and Play, optional GIFs (EMSETUP `Animate`, `--animate`, GUI check box with file-size warning) (§8.7) | V1: phase velocity of the field = S21 phase of the same run — implemented: ε_eff within 0.3 % (1 and 2 GHz) |
 | M18 | Antennas, part 1: open-board EM (Ground board/none, bottom copper, edge and gap lumped ports, NF2FF far field with gain / efficiency / patterns, FD oversampling), `PATCH` and `DIPOLE` elements with closed-form models, Radiation tab, antenna wizard (closed form + EM tuning, GUI and `gem antenna`), B.Cu / gap pads in the footprint (§6.6, §8.8, §16) | V25 free-space dipole vs textbook; V23 patch and V24 printed dipole: closed form within 2 %, EM-tuned within 0.5 % — implemented, results §16.6 |
-| M19 | Antennas, part 2: bow-tie, Yagi (printed, gap-fed driver), log-periodic dipole array on two layers (interleaved elements top/bottom, boom feed, apex gap port between the layers) | each against a published design / EM convergence |
+| M19 | Stackup and stripline: STACKUP symbol (+ KiCad board import), 2D cross-section solver, S* elements, coupling between layers (SXCLIN), layer-transition and ground vias, layer-aware placer / preview / footprint, stackup EM (solid copper, stripline ports, anti-pads), examples V26–V30 (§5.2, §6.7, §8.9, §9.3) | solver vs exact stripline; V26–V30 circuit vs EM |
+| M19b | EM-characterised stripline discontinuity tables (open end, gap, step, bend, tee, cross; D34) | each table vs converged EM; V30 notch |
+| M20 | CPWG with via fences (D33) | CPWG line vs conformal mapping and EM |
+| M21 | Antennas, part 2: bow-tie, Yagi (printed, gap-fed driver), log-periodic dipole array on two layers (interleaved elements top/bottom, boom feed, apex gap port between the layers) | each against a published design / EM convergence |
 | future PA1 | Nonlinear power transistors (§12.1): own harmonic-balance engine (linear network from GEM circuit / EM Touchstone at each harmonic, Newton on the device-port harmonics), device templates per technology (LDMOS VDMOS/MET-like + Rth; GaN Angelov + Rth, optional trap term; GaAs Angelov/Curtice), power sweeps, Pout / gain / DE / PAE / harmonics / AM-PM, ideal source/load-pull per harmonic with contours | HB matches ngspice long-transient steady state for the same model (community RD16HHF1 VDMOS model) |
 | future PA2 | Datasheet-calibrated models: staged fit (DC → C(V) → bias S-parameters → HB of the datasheet test fixture modelled in GEM, so its harmonic terminations are included); residuals, unconstrained parameters and prediction spread reported; synthetic-truth test (fit from a "datasheet" generated by a known model, compare load-pull away from the fitted points) | Synthetic-truth error quantified; RD16HHF1 bench amplifier (Pout, Id, η, harmonics) vs prediction |
 | future PA3 | Measurement-based extraction with the user's passive load-pull (10:1 VSWR tuner, variable gate/drain supplies): import of tuner/fixture S-parameters at f0/2f0/3f0 for de-embedding, multi-bias S-parameters, low-duty DC IV, load-pull tables; pre-matching fixture design for low-voltage parts (RD16HHF1 needs ≈ 14:1); fit with measured harmonic loads | Model from load-pull data predicts a held-back supply voltage / frequency |
-| later | CPW/CPWG (+via fence), EM–circuit co-sim with lumped parts, multilayer, sweeps/optimisation | — |
+| later | EM–circuit co-sim with lumped parts, sweeps/optimisation | — |
 
 M3 and M4 can run in parallel after M2.
 

@@ -11,11 +11,20 @@ from typing import Any
 
 from .design import EMSetup, Substrate, Sweep
 
-SUBSTRATE_TYPES = ("MSUB", "MSUBW")
+SUBSTRATE_TYPES = ("MSUB", "MSUBW", "STACKUP")
 
 
 def build_substrate(ref: str, etype: str, params: dict[str, Any], base_dir: Path | None) -> Substrate:
-    """Substrate from MSUB/MSUBW parameters. Raises ValueError (message names the parameter)."""
+    """Substrate from MSUB/MSUBW/STACKUP parameters. Raises ValueError (message names the parameter)."""
+    if etype == "STACKUP":
+        from .stackup import from_params
+        stk = from_params(params, base_dir)
+        try:
+            h, er, tand = stk.microstrip_equivalent(1)
+        except ValueError:
+            h, er, tand = stk.h[0], stk.er[0], stk.tand[0]
+        return Substrate(name=ref, er=er, h=h, t=stk.t, tand=tand, cond=stk.cond, kind=etype,
+                         params=dict(params), stackup=stk)
     sub = Substrate(name=ref, er=params["Er"], h=params["H"], t=params["T"], tand=params["TanD"],
                     cond=params["Cond"], kind=etype, params=dict(params))
     if etype == "MSUBW":

@@ -51,11 +51,16 @@ class Layout:
     copper: BaseGeometry | None = None
     vias: list[Via] = field(default_factory=list)
     bottom: BaseGeometry | None = None      # bottom-layer copper drawn by elements (B.Cu, spec §6.6)
+    layers: dict[int, BaseGeometry] = field(default_factory=dict)   # copper per stackup layer (M19), 1 = top
+    layer_vias: list = field(default_factory=list)                  # stackup vias (LayerVia, layers resolved)
 
+    @property
+    def stackup(self):
+        return getattr(self.substrate, "stackup", None)
     @property
     def bbox(self) -> tuple[float, float, float, float]:
         xs, ys = [], []
-        for g in (self.copper, self.bottom):
+        for g in (self.copper, self.bottom, *self.layers.values()):
             if g is not None and not g.is_empty:
                 x0, y0, x1, y1 = g.bounds
                 xs += [x0, x1]
@@ -164,27 +169,80 @@ def place(design: Design, closures: list | None = None) -> tuple[Layout | None, 
     if any(d.level == "error" for d in diags):
         return None, diags
 
-    # ports
-    ports: list[PortFrame] = []
-    for p in design.ports:
-        nodes = [n for n in design.nets[p.net].nodes if n[0] in els] if p.net else []
-        if len(nodes) == 1:
-            ports.append(PortFrame(p.number, p.ref, p.z0, placed[nodes[0][0]].geom.pins[nodes[0][1]]))
-
     elements = [placed[e.ref] for e in design.elements]
-    polys = [poly for pe in elements for poly in pe.geom.polygons]
-    copper = set_precision(unary_union(polys), GRID) if polys else None
     subst_name = next((e.subst for e in design.elements if e.subst and REGISTRY[e.type].category is Category.PHYSICAL),
                       next((e.subst for e in design.elements if e.subst), None))
     if subst_name is None:
         return None, [error(None, "layout needs an MSUB substrate")]
     subst = design.substrates[subst_name]
+    ldiags = _resolve_layers(design, elements, subst)
+    if ldiags:
+        return None, ldiags
+    ports: list[PortFrame] = []
+    for p in design.ports:
+        nodes = [n for n in design.nets[p.net].nodes if n[0] in els] if p.net else []
+        if len(nodes) == 1:
+            ports.append(PortFrame(p.number, p.ref, p.z0, placed[nodes[0][0]].geom.pins[nodes[0][1]]))
+    polys = [poly for pe in elements for k, poly in enumerate(pe.geom.polygons) if pe.geom.layer_of(k) in (None, 1)]
+    copper = set_precision(unary_union(polys), GRID) if polys else None
+    by_layer: dict[int, list] = {}
+    for pe in elements:
+        for k, poly in enumerate(pe.geom.polygons):
+            by_layer.setdefault(pe.geom.layer_of(k) or 1, []).append(poly)
     bpolys = [poly for pe in elements for poly in pe.geom.bottom]
+    layout_vias = [v for pe in elements for v in pe.geom.layer_vias]
     layout = Layout(design.name, subst, elements, ports, copper,
                     [v for pe in elements for v in pe.geom.vias],
-                    set_precision(unary_union(bpolys), GRID) if bpolys else None)
+                    set_precision(unary_union(bpolys), GRID) if bpolys else None,
+                    {k: set_precision(unary_union(v), GRID) for k, v in sorted(by_layer.items())}, layout_vias)
     diags += _overlaps(design, elements)
     return layout, diags
+
+
+def _resolve_layers(design: Design, elements: list[PlacedElement], subst) -> list[Diagnostic]:
+    """Layer names -> stackup layer numbers (in place); connected pins must share a layer (M19)."""
+    from dataclasses import replace
+    stk = getattr(subst, "stackup", None)
+    diags = []
+
+    def num(ref, name):
+        if name is None:
+            return 1
+        if isinstance(name, int):
+            return name
+        if stk is None:
+            if str(name).strip().lower() in ("l1", "top", "f.cu", "1"):
+                return 1
+            diags.append(error(ref, f"Layer={name}: inner layers need a STACKUP substrate"))
+            return 1
+        try:
+            return stk.index(name)
+        except ValueError as e:
+            diags.append(error(ref, f"Layer: {e}"))
+            return 1
+    for pe in elements:
+        g = pe.geom
+        if g.layers is not None:
+            g.layers = [num(pe.ref, x) for x in g.layers]
+        g.pins = {k: replace(v, layer=num(pe.ref, v.layer)) for k, v in g.pins.items()}
+        g.layer_vias = [replace(v, a=num(pe.ref, v.a), b=num(pe.ref, v.b)) for v in g.layer_vias]
+        if stk is not None:
+            for k in range(len(g.polygons)):
+                lay = g.layer_of(k) or 1
+                if stk.is_plane(lay):
+                    diags.append(error(pe.ref, f"L{lay} is a ground plane in the stackup: no traces on it"))
+                    break
+    if diags:
+        return diags
+    by_ref = {pe.ref: pe for pe in elements}
+    for net in design.nets.values():
+        pins = [(r, p) for r, p in net.nodes if r in by_ref and p in by_ref[r].geom.pins]
+        lays = {by_ref[r].geom.pins[p].layer for r, p in pins}
+        if len(lays) > 1:
+            diags.append(error(None, f"net '{net.name}' joins pins on different layers "
+                                     f"({', '.join(f'{r}.{p} L{by_ref[r].geom.pins[p].layer}' for r, p in pins)}): "
+                                     f"use a via (SVIA) to change layers"))
+    return diags
 
 
 def _conductors(pe: PlacedElement) -> list[set[str]]:
@@ -218,11 +276,11 @@ def _overlaps(design: Design, elements: list[PlacedElement]) -> list[Diagnostic]
             nets = {els[pe.ref].pins.get(p) for p in pe.geom.pins_of(k)} - {None}
             for n in list(nets):
                 nets |= link.get(n, set())
-            pieces.append((pe.ref, poly, nets))
+            pieces.append((pe.ref, poly, nets, pe.geom.layer_of(k) or 1))
     out, seen = [], set()
-    for i, (ra, pa, na) in enumerate(pieces):
-        for rb, pb, nb in pieces[i + 1:]:
-            if ra == rb or na & nb or (ra, rb) in seen:
+    for i, (ra, pa, na, la) in enumerate(pieces):
+        for rb, pb, nb, lb in pieces[i + 1:]:
+            if ra == rb or na & nb or (ra, rb) in seen or la != lb:
                 continue
             inter = pa.intersection(pb)
             if inter.area > 1e-12:          # > 1 µm²
