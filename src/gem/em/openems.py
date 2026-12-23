@@ -29,6 +29,7 @@ C0 = 299_792_458.0
 EPS0 = 8.8541878128e-12
 MM = 1e3                    # metres -> mm
 PML_CELLS = 8
+CPW_PORT = "cpw"          # CPWG port type: openEMS CPWPort (across the slots); "msl" (strip -> plane) read the microstrip mode
 AXIS = {"x": 0, "y": 1, "z": 2}
 
 
@@ -45,6 +46,7 @@ class EMPort:
     kind: str = "msl"       # 'msl' (de-embedded microstrip port), 'edge' (vertical lumped port to the
                             # ground below the strip end), 'gap' (planar lumped port across a feed gap)
     gap: float = 0.0        # gap length (mm), kind 'gap'; axis/sign = direction of the port current
+    ground_w: float = 0.0   # kind 'cpw': side-ground width (mm); gap = slot width
 
     @property
     def boundary(self) -> float:
@@ -225,7 +227,10 @@ def plan(design: Design, layout: Layout, fast: bool = False,
         else:
             diags.append(error(p.ref, f"EM: port must face along x or y (faces {math.degrees(f.heading):.1f}°)"))
             continue
-        ports.append(EMPort(p.number, p.ref, p.z0, axis, sign, (f.x * MM, f.y * MM), f.width * MM, ext))
+        ep = EMPort(p.number, p.ref, p.z0, axis, sign, (f.x * MM, f.y * MM), f.width * MM, ext)
+        if f.kind == "cpw":                     # CPWG port (M20): slot width and side-ground width
+            ep.kind, ep.gap, ep.ground_w = "cpw", f.gap * MM, f.ground_w * MM
+        ports.append(ep)
     if diags:
         return None, diags
 
@@ -284,6 +289,8 @@ def plan(design: Design, layout: Layout, fast: bool = False,
         return None, diags
     via_cell = math.inf
     for v in layout.vias:
+        if v.fence:                         # CPWG fence via: square PEC post, a line through it (below)
+            continue
         # uniform cells across the drill (ViaCells), continued symmetrically outwards with cells of
         # twice that size over the pad, at most 3 of them: the current crowds into the via there, and
         # a pad smaller than the strip cells is otherwise unresolved (thin vias: L 35 % low). Stopping
@@ -313,6 +320,8 @@ def plan(design: Design, layout: Layout, fast: bool = False,
         for v in sorted(set(soft[a])):   # only where they do not create cells below d/2
             if lo[a] < v < hi[a] and np.min(np.abs(merged - v)) >= d / 2:
                 merged = np.sort(np.append(merged, v))
+        merged = _fence_lines(merged, [(v.x if a == "x" else v.y) * MM for v in layout.vias if v.fence],
+                              [v.drill / 2 * MM for v in layout.vias if v.fence])
         grid.SetLines(a, merged)
         grid.SmoothMeshLines(a, max_res, 1.4)
         lines[a] = np.array(grid.GetLines(a))
@@ -328,7 +337,13 @@ def plan(design: Design, layout: Layout, fast: bool = False,
     else:
         zfix = list(np.linspace(0, h, nz + 1)) + [h + dz, h + air]
     ztol = d_min / 4
-    if em.metal_model == "thick" and s.t > 0:
+    from ..elements import REGISTRY as _R
+    thick_auto = any(getattr(_R[e.type], "thick_metal", False) for e in design.elements) and \
+        em.metal_model != "sheet!"                   # 'sheet!' forces sheets (diagnostics)
+    if thick_auto and em.metal_model != "thick" and s.t > 0:
+        diags.append(info(None, "EM: copper modelled with its thickness (Metal=thick): CPWG slot walls change Z0 "
+                                "by several %"))
+    if (em.metal_model == "thick" or thick_auto) and s.t > 0:
         zfix.append(h + s.t * MM)            # top face of thick copper: keep it as its own cell
         ztol = min(ztol, s.t * MM / 2)
     grid.SetLines("z", _merge(zfix, ztol))
@@ -343,6 +358,7 @@ def plan(design: Design, layout: Layout, fast: bool = False,
     p = EMPlan(lines=lines, boundaries=boundaries, ports=ports, h=h, edge_res=d_min, max_res=max_res,
                ext_cell=ext_cell, f=sw.freqs(), f_max=f_max, kappa=0.0,
                end_criteria=10 ** (end_db / 10), max_timesteps=int(em.max_timesteps), epsilon=s.er)
+    p.thick = bool((em.metal_model == "thick" or thick_auto) and s.t > 0)
     _plan_dielectric(p, s, em, sw)
     if not _plan_fields(p, em, sw, diags):
         return None, diags
@@ -421,6 +437,17 @@ def _lumped_axis(lp) -> int | None:
     return None
 
 
+def _fence_lines(lines: np.ndarray, centres: list[float], radii: list[float]) -> np.ndarray:
+    """A fence post (square PEC of the drill) needs one mesh line inside it per axis: add its centre line
+    only where no line lies within its radius, so no new cell is smaller than that radius. (Face lines
+    per post made micrometre cells along curves: timestep 1e-14 s, M20.)"""
+    lines = np.sort(np.asarray(lines, float))
+    for c, r in sorted(zip(centres, radii)):
+        if lines.size == 0 or np.min(np.abs(lines - c)) >= r:
+            lines = np.sort(np.append(lines, c))
+    return lines
+
+
 def _pt(x, y):
     from shapely.geometry import Point
     return Point(x, y)
@@ -466,7 +493,7 @@ def build(design: Design, layout: Layout, pl: EMPlan, excite: int):
         copper = csx.AddMetal("copper")
     else:
         copper = csx.AddConductingSheet("copper", conductivity=s.cond, thickness=s.t)
-    thick = em.metal_model == "thick" and s.t > 0
+    thick = getattr(pl, "thick", em.metal_model == "thick" and s.t > 0)
     if thick:
         solid = csx.AddMaterial("copper_thick", kappa=s.cond) if em.losses else csx.AddMetal("copper_thick")
     for pe in layout.elements:
@@ -487,7 +514,11 @@ def build(design: Design, layout: Layout, pl: EMPlan, excite: int):
     if layout.vias:
         via = csx.AddMetal("via")
         for v in layout.vias:
-            via.AddCylinder([v.x * MM, v.y * MM, 0], [v.x * MM, v.y * MM, h], v.drill / 2 * MM, priority=20)
+            if v.fence:                     # square post of the drill size (a zero-width wire was not connected:
+                r = v.drill / 2 * MM        # the fence had no effect in EM, M20)
+                via.AddBox([v.x * MM - r, v.y * MM - r, 0], [v.x * MM + r, v.y * MM + r, h], priority=20)
+            else:
+                via.AddCylinder([v.x * MM, v.y * MM, 0], [v.x * MM, v.y * MM, h], v.drill / 2 * MM, priority=20)
 
     for name, z in pl.field_z.items():           # field dumps (3D results, spec §8.6)
         dump = csx.AddDump(name, dump_type=13 if name == "Jcu" else 10, file_type=1, frequency=list(pl.field_f),
@@ -502,6 +533,34 @@ def build(design: Design, layout: Layout, pl: EMPlan, excite: int):
         start[k], stop[k] = p.boundary, p.pos[k]
         o = 1 - k
         start[o], stop[o] = p.pos[o] - p.width / 2, p.pos[o] + p.width / 2
+        if p.kind == "cpw":                 # CPWG port: side grounds along the port section, tied to the
+            from openEMS.ports import CPWPort   # bottom plane by PEC walls (an ideal via fence)
+            stop[2] = h
+            for sg in (-1, 1):
+                a_ = p.pos[o] + sg * (p.width / 2 + p.gap)
+                b_ = a_ + sg * p.ground_w
+                g0, g1 = [0.0, 0.0, h], [0.0, 0.0, h]
+                g0[k], g1[k] = p.boundary, p.pos[k]
+                g0[o], g1[o] = min(a_, b_), max(a_, b_)
+                copper.AddBox(g0, g1, priority=10)
+                if thick:                   # port sections thick like the structure (else the port line differs)
+                    g1t = list(g1)
+                    g1t[2] = h + s.t * MM
+                    solid.AddBox(g0, g1t, priority=10)
+                w0, w1_ = [0.0, 0.0, 0.0], [0.0, 0.0, h]
+                w0[k], w1_[k] = p.boundary, p.pos[k]
+                w0[o] = w1_[o] = a_ + sg * min(0.5, p.ground_w / 2)
+                csx.AddMetal(f"cpw_wall_{p.number}_{sg}").AddBox(w0, w1_, priority=20)
+            if CPW_PORT == "cpw":
+                if thick:
+                    c1 = list(stop)
+                    c1[2] = h + s.t * MM
+                    solid.AddBox(list(start), c1, priority=10)
+                ports.append(CPWPort(csx, p.number, copper, start, stop, p.axis, "xy"[o], p.gap,
+                                     excite=1 if p.number == excite else 0, FeedShift=(PML_CELLS + 2) * pl.ext_cell,
+                                     MeasPlaneShift=p.ext - 3 * h, priority=10))
+                continue
+            stop[2] = 0.0                   # grounded CPW: line voltage strip -> plane (microstrip-type port)
         ports.append(fdtd.AddMSLPort(p.number, copper, start, stop, p.axis, "z",
                                      excite=1 if p.number == excite else 0,
                                      FeedShift=(PML_CELLS + 2) * pl.ext_cell,

@@ -35,6 +35,7 @@ class Strip:
     layer: int              # 1-based copper layer
     x0: float               # left edge (m)
     x1: float               # right edge (m)
+    ground: bool = False    # grounded conductor (CPW side ground, M20): held at 0 V, not in C
 
 
 def _grid(fixed: list[float], singular: list[float], lo: float, hi: float, d0: float, dmax: float,
@@ -71,7 +72,7 @@ def _key(stk: Stackup) -> tuple:
     return (tuple(stk.h), tuple(stk.er), tuple(stk.tand), stk.t, tuple(stk.planes))
 
 
-SOLVER_VERSION = 1          # bump when _solve changes: invalidates the disk cache
+SOLVER_VERSION = 4          # bump when _solve changes: invalidates the disk cache
 
 
 def _cache_dir():
@@ -86,7 +87,7 @@ def _solve_cached(skey: tuple, strips: tuple[Strip, ...], refine: float, shrink:
     """In memory and on disk (~/.cache/gem/cross2d, or $GEM_CACHE): solves take 0.3-3 s and the same
     cross-sections recur in every simulation, synthesis and test."""
     import hashlib
-    key = repr((SOLVER_VERSION, skey, tuple((s.layer, round(s.x0, 12), round(s.x1, 12)) for s in strips),
+    key = repr((SOLVER_VERSION, skey, tuple((s.layer, round(s.x0, 12), round(s.x1, 12), s.ground) for s in strips),
                 round(refine, 9), round(shrink, 15)))
     path = _cache_dir() / (hashlib.sha1(key.encode()).hexdigest() + ".npz")
     if path.exists():
@@ -127,7 +128,9 @@ def _solve(stk: Stackup, strips: tuple[Strip, ...], refine: float, shrink: float
     feats += gaps
     if t > 0:
         feats.append(4 * t)
-    d0 = min(feats) / (320 * refine)        # edge cell: Z0 within 0.25 % of the exact stripline
+    # edge cell: zero-thickness strips need /320 (Z0 within 0.25 % of the exact stripline); thick copper
+    # has no edge singularity and converges 4x coarser (within 0.11 % of refine 2, M20)
+    d0 = min(feats) / ((80 if t > 0 else 320) * refine)
     # vertical extent: the ground planes enclosing all strips bound the box (no field beyond them),
     # otherwise open air far away
     used_layers = [s.layer for s in strips]
@@ -176,6 +179,10 @@ def _solve(stk: Stackup, strips: tuple[Strip, ...], refine: float, shrink: float
     eps_c = np.ones(ny - 1, dtype=complex)
     for d in range(n - 1):                        # dielectric d between layers d+1 and d+2 (incl. copper bands)
         top_, bot_ = zc[d], zc[d + 1]
+        if d == 0:                                # outer copper sits on the laminate: air beside it
+            top_ -= t / 2
+        if d == n - 2:
+            bot_ += t / 2
         m = (ym < top_) & (ym > bot_)
         eps_c[m] = stk.er[d] * (1 - 1j * stk.tand[d])
     eps_cell = np.broadcast_to(eps_c[None, :], (nx - 1, ny - 1))
@@ -191,13 +198,14 @@ def _solve(stk: Stackup, strips: tuple[Strip, ...], refine: float, shrink: float
         th = max(t / 2 - shrink, 0.0)
         band = (Y >= zz - th - tol) & (Y <= zz + th + tol)
         fixed[band] = 0
-    for i, s in enumerate(strips):
+    sig = [s for s in strips if not s.ground]
+    for s in strips:
         zz = zc[s.layer - 1]
         th = max(t / 2 - shrink, 0.0)
         m = ((X >= s.x0 + shrink - tol) & (X <= s.x1 - shrink + tol) & (Y >= zz - th - tol) & (Y <= zz + th + tol))
         if not m.any():
             raise ValueError("strip not resolved by the 2D grid")
-        fixed[m] = i + 1
+        fixed[m] = 0 if s.ground else sig.index(s) + 1
 
     def assemble(eps):
         ax = np.zeros((nx - 1, ny), dtype=complex)    # coupling (i,j)-(i+1,j)
@@ -223,14 +231,14 @@ def _solve(stk: Stackup, strips: tuple[Strip, ...], refine: float, shrink: float
         k_full = assemble(eps)
         kff = k_full[free][:, free].tocsc()
         lu = splu(kff)
-        cm = np.zeros((len(strips), len(strips)), dtype=complex)
-        for j in range(len(strips)):
+        cm = np.zeros((len(sig), len(sig)), dtype=complex)
+        for j in range(len(sig)):
             phi = np.zeros(nx * ny, dtype=complex)
             phi[fl == j + 1] = 1.0
             rhs = -(k_full[free] @ phi)
             phi[free] = lu.solve(rhs)
             q = k_full @ phi                          # node charges / eps0
-            for i in range(len(strips)):
+            for i in range(len(sig)):
                 cm[i, j] = EPS0 * q[fl == i + 1].sum()
         out.append(cm)
     c, c0 = out

@@ -22,8 +22,8 @@ import numpy as np
 from shapely.geometry import Point, Polygon, box
 
 from ..diagnostics import Diagnostic, error, warning
-from .openems import (AXIS, C0, MM, PML_CELLS, EMPlan, EMPort, _axis_edges, _gaps, _lumped_axis, _merge,
-                      _polys)
+from .openems import (AXIS, C0, MM, PML_CELLS, EMPlan, EMPort, _axis_edges, _fence_lines, _gaps, _lumped_axis,
+                      _merge, _polys)
 
 
 def _mm(geom) -> list[Polygon]:
@@ -69,6 +69,18 @@ def plan_stackup(design, layout, fast: bool = False, refine: float = 1.0):
             continue
         k = f.layer or 1
         above, below = stk.planes_around(k)
+        if f.kind == "cpw":                     # CPWG on L1 over the plane below (M20)
+            if below is None:
+                diags.append(error(p.ref, "EM: CPWG needs a ground plane below its layer"))
+                continue
+            ep = EMPort(p.number, p.ref, p.z0, axis, sign, (f.x * MM, f.y * MM), f.width * MM, 12 * h_min,
+                        kind="cpw", gap=f.gap * MM)
+            ep.ground_w = f.ground_w * MM
+            hp = zl[k] - zl[below] - t
+            ep.ext = 12 * hp
+            ports.append(ep)
+            port_meta[p.number] = (zl[k] - t / 2, zl[below] + t / 2, hp)
+            continue
         if above is None and below is None:
             diags.append(error(p.ref, f"EM: port on L{k} has no ground plane above or below"))
             continue
@@ -156,6 +168,8 @@ def plan_stackup(design, layout, fast: bool = False, refine: float = 1.0):
         for v in sorted(set(soft[a])):
             if lo[a] < v < hi[a] and np.min(np.abs(merged - v)) >= d / 2:
                 merged = np.sort(np.append(merged, v))
+        merged = _fence_lines(merged, [(v.x if a == "x" else v.y) * MM for v in layout.vias if v.fence],
+                              [v.drill / 2 * MM for v in layout.vias if v.fence])
         grid.SetLines(a, merged)
         grid.SmoothMeshLines(a, max_res, 1.4)
         lines[a] = np.array(grid.GetLines(a))
@@ -241,7 +255,9 @@ def build_stackup(design, layout, pl: EMPlan, excite: int):
     for i in range(n - 1):
         kap = 2 * math.pi * pl.ftand * eps0 * stk.er[i] * stk.tand[i] if em.losses else 0.0
         m = csx.AddMaterial(f"diel{i + 1}", epsilon=stk.er[i], kappa=kap)
-        m.AddBox([lx[0], ly[0], zl[i + 2]], [lx[-1], ly[-1], zl[i + 1]], priority=0)
+        ztop = zl[i + 1] - (stk.t * MM / 2 if i == 0 else 0.0)       # outer copper sits on the laminate
+        zbot = zl[i + 2] + (stk.t * MM / 2 if i == n - 2 else 0.0)
+        m.AddBox([lx[0], ly[0], zbot], [lx[-1], ly[-1], ztop], priority=0)
     t = stk.t * MM
     copper = (csx.AddConductingSheet("copper", conductivity=stk.cond, thickness=stk.t) if em.losses
               else csx.AddMetal("copper"))          # port line sections (sheets)
@@ -275,6 +291,13 @@ def build_stackup(design, layout, pl: EMPlan, excite: int):
                 holes.append((v.x * MM, v.y * MM, v.antipad / 2 * MM))
         for poly in _plane_polys(lx, ly, holes):
             put([x for x, _ in poly.exterior.coords[:-1]], [y for _, y in poly.exterior.coords[:-1]], zl[k])
+    fence = [v for v in layout.vias if v.fence]
+    if fence:                                     # CPWG fence vias: thin PEC wires L1 -> plane below
+        _, below = stk.planes_around(1)
+        fw = csx.AddMetal("fence")
+        for v in fence:
+            r = v.drill / 2 * MM
+            fw.AddBox([v.x * MM - r, v.y * MM - r, zl[below]], [v.x * MM + r, v.y * MM + r, zl[1]], priority=20)
     if layout.layer_vias:
         via = csx.AddMetal("via")
         for v in layout.layer_vias:
@@ -308,6 +331,29 @@ def build_stackup(design, layout, pl: EMPlan, excite: int):
             put(xs, ys, zl[k_lay])
         kw = dict(excite=1 if p.number == excite else 0, FeedShift=(PML_CELLS + 2) * pl.ext_cell,
                   MeasPlaneShift=p.ext - 3 * hp, priority=10)
+        if p.kind == "cpw":                     # CPWG port: side grounds + PEC walls along the section
+            from openEMS.ports import CPWPort
+            zc = zl[1]
+            s0, s1 = [0.0, 0.0, zc], [0.0, 0.0, zc]
+            s0[k], s1[k] = p.boundary, p.pos[k]
+            s0[o], s1[o] = p.pos[o] - p.width / 2, p.pos[o] + p.width / 2
+            put([s0[0], s1[0], s1[0], s0[0]], [s0[1], s0[1], s1[1], s1[1]], zc)
+            for sg in (-1, 1):
+                a_ = p.pos[o] + sg * (p.width / 2 + p.gap)
+                b_ = a_ + sg * p.ground_w
+                g0, g1 = [0.0, 0.0], [0.0, 0.0]
+                g0[k], g1[k] = p.boundary, p.pos[k]
+                g0[o], g1[o] = min(a_, b_), max(a_, b_)
+                put([g0[0], g1[0], g1[0], g0[0]], [g0[1], g0[1], g1[1], g1[1]], zc)
+                w0, w1_ = [0.0, 0.0, zg], [0.0, 0.0, zs]
+                w0[k], w1_[k] = p.boundary, p.pos[k]
+                w0[o] = w1_[o] = a_ + sg * min(0.5, p.ground_w / 2)
+                csx.AddMetal(f"cpw_wall_{p.number}_{sg}").AddBox(w0, w1_, priority=20)
+            c0_, c1_ = [0.0, 0.0, zc], [0.0, 0.0, zc]
+            c0_[k], c1_[k] = p.boundary, p.pos[k]
+            c0_[o], c1_[o] = p.pos[o] - p.width / 2, p.pos[o] + p.width / 2
+            ports.append(CPWPort(csx, p.number, copper, c0_, c1_, p.axis, "xy"[o], p.gap, **kw))
+            continue
         if p.kind == "sl":
             from .ports import AsymStripLinePort
             stop[2] = zs

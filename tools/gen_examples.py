@@ -499,6 +499,77 @@ def write_striplines():
         print("wrote", name)
 
 
+# ---- grounded CPW (M20) -------------------------------------------------------------------------------
+FR4_MSUB = "Er=4.4, H=1.6mm, T=35um, TanD=0.02"
+
+
+def _cpw_s(sub, w: float, z0: float = 50.0) -> float:
+    """Slot width for z0 with the 2D solver (default side grounds)."""
+    import math
+    from scipy.optimize import brentq
+    from gem.circuit import cross2d as X
+    from gem.elements.cpw import default_g, plane_height, stackup_of, strips
+    stk, h = stackup_of(sub), plane_height(sub)
+
+    def z(s):
+        c, c0 = X.capacitance(stk, strips(w, s, default_g(w, s, h)))
+        return 1 / (X.C0 * math.sqrt(c[0, 0].real * c0[0, 0])) - z0
+    return brentq(z, 0.03e-3, 2e-3, xtol=1e-6)
+
+
+def cpw_cases():
+    from gem.synth import report as R
+    from gem.synth.chain import Board, Chains, Part, Row
+    msub = R.substrate_from_text(FR4_MSUB)
+    from gem.build import build_substrate
+    from gem.elements import REGISTRY
+    stk_sub = build_substrate("SUB1", "STACKUP", REGISTRY["STACKUP"].resolve_params(
+        dict(x.split("=") for x in STK6.replace(" ", "").split(","))), None)
+    mm = lambda v: f"{round(v * 1e3, 4):g}mm"          # noqa: E731
+    w1 = 1.5e-3
+    s1 = _cpw_s(msub, w1)
+    w3 = 0.3e-3
+    s3 = _cpw_s(stk_sub, w3)
+    ln = lambda w, s, l: Part("CPWLIN", {"W": w, "S": s, "L": l})                       # noqa: E731
+
+    def board(name, title, lines, sub_type, sub_value):
+        return Board(name=name, title=title, sub_type=sub_type, sub_value=sub_value, sweep_value=STK_SWEEP,
+                     lines=[title] + lines, ports={1: 50.0, 2: 50.0})
+    from gem.circuit import cross2d as X
+    from gem.elements.cpw import default_g, stackup_of, strips
+    g1 = default_g(w1, s1, 1.6e-3)
+    c_, c0_ = X.capacitance(stackup_of(msub), strips(w1, s1, g1))
+    ee1 = c_[0, 0].real / c0_[0, 0]
+    # quarter wave at 3 GHz minus the tee's branch arm (W/2 + S + G) and the open-end extension (W + 2S)/4
+    lstub = 299792458 / 3e9 / ee1 ** 0.5 / 4 - (w1 / 2 + s1 + g1) - (w1 + 2 * s1) / 4
+    tee = Part("CPWTEE", {"W1": w1, "W2": w1, "W3": w1, "S": s1}, pin_out="2",
+               hang={"3": [ln(w1, s1, lstub), Part("CPWOPEN", {"W": w1, "S": s1}, pin_out=None)]})
+    return [
+        ("V31_cpwg50", Chains([Row(("port", 1), [ln(w1, s1, 30e-3)], ("port", 2))]),
+         board("V31_cpwg50", "V31: 50 Ohm grounded CPW on FR4 1.6 mm, via fence",
+               [f"CPWLIN W={mm(w1)}, S={mm(s1)} (2D solver 50 Ohm, default side grounds and fence), 30 mm. "
+                "Check: EM port-line Z0 / eps_eff vs the solver, S21 phase."], "MSUB", FR4_MSUB)),
+        ("V32_cpwg_stub", Chains([Row(("port", 1), [ln(w1, s1, 10e-3), tee, ln(w1, s1, 10e-3)], ("port", 2))]),
+         board("V32_cpwg_stub", "V32: grounded-CPW open-stub notch, ~3 GHz, FR4 1.6 mm",
+               [f"CPWTEE + CPWLIN {mm(lstub)} + CPWOPEN (quarter wave at 3 GHz minus the branch arm and the open end). "
+               "Check: notch frequency circuit (CPWG estimates) vs EM."],
+               "MSUB", FR4_MSUB)),
+        ("V33_cpwg_stackup", Chains([Row(("port", 1), [ln(w3, s3, 8e-3), Part("CPWCURVE", {"W": w3, "S": s3, "Angle": 90,
+                                                                                          "Radius": 2e-3}),
+                                                       ln(w3, s3, 8e-3)], ("port", 2))]),
+         board("V33_cpwg_stackup", "V33: grounded CPW on L1 of the 6-layer stack (plane L2), 90 deg curve",
+               [f"CPWLIN W={mm(w3)}, S={mm(s3)} (2D solver 50 Ohm), CPWCURVE R 2 mm. Check: match and S21 phase "
+                "circuit vs EM."], "STACKUP", STK6)),
+    ]
+
+
+def write_cpws():
+    from gem.synth.chain import schematic
+    for name, graph, board in cpw_cases():
+        schematic(graph, board).write(ROOT / "examples" / name, "${KIPRJMOD}/../../kicad/gem_rf.kicad_sym")
+        print("wrote", name)
+
+
 if __name__ == "__main__":
     import sys
     if "--couplers" in sys.argv:            # only the coupler-wizard cases
@@ -506,6 +577,9 @@ if __name__ == "__main__":
         sys.exit(0)
     if "--antennas" in sys.argv:            # only the antenna-wizard cases
         write_antennas()
+        sys.exit(0)
+    if "--cpw" in sys.argv:                 # only the grounded-CPW cases
+        write_cpws()
         sys.exit(0)
     if "--striplines" in sys.argv:          # only the stripline / multi-layer cases
         write_striplines()

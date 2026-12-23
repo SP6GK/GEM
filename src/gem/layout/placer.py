@@ -105,7 +105,8 @@ def place(design: Design, closures: list | None = None) -> tuple[Layout | None, 
     local: dict[str, LocalGeometry] = {}
     for e in design.elements:
         try:
-            local[e.ref] = REGISTRY[e.type].geometry(e.params)
+            cls_ = REGISTRY[e.type]
+            local[e.ref] = cls_.geometry(cls_.layout_params(e.params, design, e.subst))
         except ParamError as ex:
             diags.append(error(e.ref, str(ex)))
     if diags:
@@ -276,6 +277,8 @@ def _overlaps(design: Design, elements: list[PlacedElement]) -> list[Diagnostic]
             nets = {els[pe.ref].pins.get(p) for p in pe.geom.pins_of(k)} - {None}
             for n in list(nets):
                 nets |= link.get(n, set())
+            if k in pe.geom.ground_polys:           # ground copper (CPWG side grounds): one ground net
+                nets.add("#GND")
             pieces.append((pe.ref, poly, nets, pe.geom.layer_of(k) or 1))
     out, seen = [], set()
     for i, (ra, pa, na, la) in enumerate(pieces):

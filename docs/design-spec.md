@@ -61,6 +61,8 @@ substrate (§11).
 | D33 | Coplanar variants (M20) | **CPWG** (grounded CPW) with **via fences** in EM; the circuit model assumes ideally grounded, wide side grounds. No ungrounded CPW (user decision 2026-12-12) |
 | D34 | Stripline discontinuities (M19) | **EM-characterised tables** (as MGAP/MTEE/MCURVE): stripline is homogeneous TEM, so tables over geometry ratios at one Er hold for all Er. Until a table exists the element uses a planar-waveguide estimate and says so. The published closed forms (Altschuler–Oliner 1960/62, Franco–Oliner) could not be obtained and are not reproduced from memory (user decision 2026-12-12) |
 | D35 | Milestone order (M19–M21) | M19 stackup + stripline + coupling between layers + layer-transition vias; M20 CPWG; M21 antennas part 2 (user decision 2026-12-12) |
+| D36 | CPWG via fence (M20) | Each CPWG element draws its side grounds and a fence: via D 0.3 mm, pad 0.5 mm, via centre 0.5 mm from the slot edge, pitch λg/20 at the sweep stop (εeff ≈ (εr+1)/2; at most 2 mm, at least 2 × pad), side grounds max(2(W+2S), 2H); all per element (user decision 2026-12-18) |
+| D37 | CPWG discontinuities (M20) | Quasi-static estimates now (each element says so), EM-characterised CPWG tables later together with the stripline tables (M19b) (user decision 2026-12-18) |
 | D23 | Via model (M13) | EM-characterised: Goldfarb–Pucel × k(W/H, D/H) of the line attached to the via, from an openEMS table (§9.1); EM mesher refines the drill and pad (ViaCells, §8.3) (user 2026-11-29) |
 | D22 | Hairpin U-turns (M12) | Curved (one 180° `MCURVE`, EM-characterised) instead of two square `MBEND`s: the Gupta square-corner model has no length and decides a hairpin's centre frequency (V14 +4.1 % vs EM; centreline model −8.7 %). An EM-characterised MBEND table is planned together with the MSTEP table (user 2026-11-29; §13 Q8, Q11) |
 | D18 | Run options (M8) | Any SP/EMSETUP/substrate/element parameter can be overridden without editing the schematic (`--set 'TARGET: Key=value'`, shortcut flags); same parser and validation as the schematic; the API (`gem.options`) is shared with the planned GUI |
@@ -460,6 +462,48 @@ closed-form 1-port estimate, the EM run on an open board (§8.8) is the referenc
   `layer`); the placer resolves layer names against the STACKUP and refuses nets joining pins on
   different layers (vias change layers), traces on plane layers, inner layers without a STACKUP.
 - Symbols: microstrip graphics with an "S" (SXCLIN "X"); SVIA pin 1 top, pin 2 bottom.
+
+### 6.8 Grounded CPW elements (M20, D33, D36, D37; `gem/elements/cpw.py`)
+| Type | Pins | Parameters (+ fence: G, Fence=1, FD=0.3 mm, FP=0.5 mm, FE=0.5 mm, Pitch) | Circuit model |
+|---|---|---|---|
+| `CPWLIN` | 1,2 | **W**, **S**, **L** | 2D solver, centre strip + grounded side grounds (drawn width) over the plane |
+| `CPWTAPER` | 1,2 | **W1**, **S1**, **W2**, **S2**, **L** | 10 solver sections |
+| `CPWCURVE` | 1,2 | **W**, **S**, **Angle**, **Radius** | centreline-length line (estimate) |
+| `CPWOPEN` | 1 | **W**, **S**, SE=S (end slot) | line extension (W+2S)/4 (estimate) |
+| `CPWSHORT` | 1 | **W**, **S** | short through an extension (W+2S)/8 (estimate) |
+| `CPWGAP` | 1,2 | **W**, **S**, **Gap** | two open ends + Cs (estimate) |
+| `CPWSTEP` | 1,2 | **W1**, **S1**, **W2**, **S2** | ideal (estimate) |
+| `CPWTEE` | 1..3 | **W1**, **W2**, **W3**, **S**, Flip | centreline junction of its arms: main 0 … 2c, c = W3/2 + S + 2 FE, branch to Wm/2 + S + G (estimate) |
+
+- Substrate: MSUB (plane = substrate ground) or STACKUP L1 (nearest plane below).
+- Geometry from centreline segments: signal = buffer W/2, slots = buffer W/2+S, outer = buffer W/2+S+G
+  (flat caps), side grounds = outer − slots, clipped behind every pin's reference plane and kept 2 nm
+  clear of the slots; ground polygons are listed in `LocalGeometry.ground_polys` (one ground net in the
+  overlap check; CPWSHORT's wall also carries pin 1). Fence vias (`Via.fence`) sampled at the pitch
+  along the slot boundary offset by FE inside the grounds. Defaults that depend on the design (G from
+  H, pitch from f_stop) come from the generic `ElementType.layout_params` hook.
+- Pins carry `kind="cpw"`, slot width and side-ground width (EM port).
+- Solver checks: zero thickness vs the conformal-mapping CPWG formula (wide grounds): −0.21 … −0.26 % Z0,
+  εeff within 0.04 %. Copper thickness matters (35 µm walls: 1.5/0.3 mm on 1.6 mm FR4 53.05 → 50.0 Ω).
+  Outer copper sits on the laminate (air beside it) in the solver and the stackup EM: thick microstrip
+  then matches Hammerstad–Jensen within 0.1 % (before, half the copper band was dielectric).
+- EM (microstrip model and stackup): copper modelled thick automatically (`thick_metal` element flag ->
+  Metal=thick, note); CPW ports = openEMS CPWPort (voltage across both slots) with thick port sections
+  and side grounds tied to the plane by PEC walls along the port section; fence vias are square PEC
+  posts of the drill with mesh lines on their faces only. A zero-width PEC wire was not connected —
+  the fence had no effect and a thin CPWG read 55 Ω (microstrip-like) for a 50 Ω design.
+- Footprint: ground copper as F.Cu polygons, fence vias as GND pads (one net-tie group); KiCad DRC 0.
+- Validation (normal mesh, port 1 excited; solver = 2D solver with copper beside air on the outer layer):
+
+| Case | Quantity | Circuit / solver | EM | Verdict |
+|---|---|---|---|---|
+| V31 50 Ω CPWG, FR4 1.6 mm, W 1.5 / S 0.313 mm, 30 mm | port-line Z0 / εeff; S21 phase 1 / 3 / 5 GHz | 50.0 Ω / 2.711; −59.3 / −177.9 / 63.4° | 49.05 Ω / 2.745; −60.3 / 178.2 / 56.2° | Z0 −1.9 %, εeff +1.3 %; phase grows to 7° at 5 GHz: CPWG on 1.6 mm FR4 is dispersive, the solver quasi-static |
+| CPWG on 0.2 mm (MSUB, and STACKUP L1 over L2), W 0.3 / S 0.179 mm | port-line Z0 / εeff | 50.0 Ω / 2.870 | 49.84 / 2.859 (MSUB), 49.74 / 2.871 (STACKUP) | pass; with the zero-width fence wires: 55 Ω (fence ineffective) |
+| V32 CPWG stub notch (tee + λ/4 at 3 GHz − branch arm − open end) | notch | 3.000 GHz | 3.100 GHz | circuit −3.2 % (tee / open-end estimates, D37) |
+| V33 CPWG with 90° curve on STACKUP L1 | port-line Z0 / εeff; S21 phase 1 / 3 / 5 GHz | 50.0 / 2.870; −38.9 / −116.8 / 165.3° | 50.42 / 2.892; −39.7 / −119.2 / 161.2° | Z0 0.8 %; phase ≤ 2.4° to 3 GHz, 4.1° at 5 GHz (curve estimate) |
+
+  V33 ran 90 min: openEMS' Rennings timestep came out 5× smaller than for V26 (8.6e-15 s) with similar
+  smallest cells — not yet understood (curve staircase next to thick copper suspected).
 
 ## 7. Layout generation (placer)
 
@@ -971,6 +1015,19 @@ Checks (tests, T = 0 unless noted):
 | microstrip conductor loss, 50 Ω on 1.6 mm, T 35 µm | skrf MLine (Hammerstad–Jensen, Ki with the dielectric Z0) | 0.287 vs 0.355 dB/m at 1 GHz (−19 %); the same formula with the air-line impedance gives 0.30. The microstrip models stay as they are; the solver is first-principles |
 
 Width synthesis `width_for`: bracketing on a coarse grid, secant on the normal one (Z0 within 0.01 %).
+With copper thickness the edge cell is min feature/80 instead of /320 (no edge singularity; within 0.11 %
+of refine 2 for CPWG, stripline and microstrip with T = 35 µm; M20, 4× fewer edge refinements).
+
+### 9.4 TX line calculator (M20b, `gem.synth.txcalc`, `gem txline`, GUI Tools > TX line calculator)
+Width ↔ impedance and electrical ↔ physical length for microstrip (MSUB/MSUBW, or L1 of a STACKUP as
+its microstrip equivalent: Hammerstad–Jensen + Kirschning–Jansen dispersion, as MLIN), stripline (any
+signal layer of a STACKUP: 2D solver) and CPWG (2D solver with the side grounds; solve W for a given S
+or S for a given W). Output: Z0 (complex, lossy), εeff, λg, β [deg/mm], delay [ps/mm], loss [dB/mm];
+θ → L and L → θ (phase shift, loss) at f. Synthesis uses the lossless quasi-static Z0 (2D kinds)
+or the full model (microstrip) and brentq on log W (2D kinds: bracket on a coarse grid, secant on the
+normal one). The window draws the cross-section. Checks (tests): microstrip width = `mstrip.width`
+(GEM's MLIN), stripline width reproduces Cohn's exact Z0 within 0.4 %, CPWG slot synthesis 50 Ω on
+1.5 mm / FR4 → S 0.3136 mm (34 s with a cold solver cache, instant afterwards).
 
 ## 10. Outputs
 
@@ -1143,7 +1200,8 @@ EM run times (4–4.5 GHz, 2 excitations): V14 20 min (0.33 Mcells), V15 41 min
 | M18 | Antennas, part 1: open-board EM (Ground board/none, bottom copper, edge and gap lumped ports, NF2FF far field with gain / efficiency / patterns, FD oversampling), `PATCH` and `DIPOLE` elements with closed-form models, Radiation tab, antenna wizard (closed form + EM tuning, GUI and `gem antenna`), B.Cu / gap pads in the footprint (§6.6, §8.8, §16) | V25 free-space dipole vs textbook; V23 patch and V24 printed dipole: closed form within 2 %, EM-tuned within 0.5 % — implemented, results §16.6 |
 | M19 | Stackup and stripline: STACKUP symbol (+ KiCad board import), 2D cross-section solver, S* elements, coupling between layers (SXCLIN), layer-transition and ground vias, layer-aware placer / preview / footprint, stackup EM (solid copper, stripline ports, anti-pads), examples V26–V30 (§5.2, §6.7, §8.9, §9.3) | solver vs exact stripline; V26–V30 circuit vs EM |
 | M19b | EM-characterised stripline discontinuity tables (open end, gap, step, bend, tee, cross; D34) | each table vs converged EM; V30 notch |
-| M20 | CPWG with via fences (D33) | CPWG line vs conformal mapping and EM |
+| M20 | Grounded CPW: CPWLIN/TAPER/CURVE/OPEN/SHORT/GAP/STEP/TEE with side grounds and via fences (D36), 2D-solver line models with grounded strips, discontinuity estimates (D37), CPW ports and fence posts in both EM models, thick copper automatically, footprint GND pads, examples V31–V33 (§6.8) | solver vs conformal mapping; V31–V33 circuit vs EM |
+| M20b | TX line calculator: width ↔ Z0, θ ↔ L for microstrip, stripline, CPWG (CLI `gem txline`, GUI) (§9.4) | microstrip vs MLIN, stripline vs exact, CPWG vs solver |
 | M21 | Antennas, part 2: bow-tie, Yagi (printed, gap-fed driver), log-periodic dipole array on two layers (interleaved elements top/bottom, boom feed, apex gap port between the layers) | each against a published design / EM convergence |
 | future PA1 | Nonlinear power transistors (§12.1): own harmonic-balance engine (linear network from GEM circuit / EM Touchstone at each harmonic, Newton on the device-port harmonics), device templates per technology (LDMOS VDMOS/MET-like + Rth; GaN Angelov + Rth, optional trap term; GaAs Angelov/Curtice), power sweeps, Pout / gain / DE / PAE / harmonics / AM-PM, ideal source/load-pull per harmonic with contours | HB matches ngspice long-transient steady state for the same model (community RD16HHF1 VDMOS model) |
 | future PA2 | Datasheet-calibrated models: staged fit (DC → C(V) → bias S-parameters → HB of the datasheet test fixture modelled in GEM, so its harmonic terminations are included); residuals, unconstrained parameters and prediction spread reported; synthetic-truth test (fit from a "datasheet" generated by a known model, compare load-pull away from the fitted points) | Synthetic-truth error quantified; RD16HHF1 bench amplifier (Pout, Id, η, harmonics) vs prediction |

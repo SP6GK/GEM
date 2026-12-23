@@ -191,6 +191,8 @@ class App:
         tools.add_command(label="Filter wizard…", command=self.open_filter_wizard)
         tools.add_command(label="Coupler wizard…", command=self.open_coupler_wizard)
         tools.add_command(label="Antenna wizard…", command=self.open_antenna_wizard)
+        tools.add_separator()
+        tools.add_command(label="TX line calculator…", command=self.open_txline)
         menu.add_cascade(label="Tools", menu=tools)
         root.config(menu=menu)
         root.protocol("WM_DELETE_WINDOW", self.on_close)
@@ -233,6 +235,8 @@ class App:
             row=4, column=2, sticky="w", padx=2, pady=2)
         ttk.Button(f, text="Antenna wizard…", command=self.open_antenna_wizard).grid(
             row=4, column=3, sticky="w", padx=2, pady=2)
+        ttk.Button(f, text="TX line calculator…", command=self.open_txline).grid(
+            row=5, column=1, sticky="w", padx=2, pady=2)
 
         # sweep
         s = ttk.LabelFrame(p, text="Frequency sweep (from SP; edit to override)")
@@ -984,6 +988,10 @@ class App:
         from .coupler_wizard import CouplerWizard
         self.coupler_wizard = CouplerWizard(self.root, *self._wizard_hooks(),
                                             start_dir=str(self.sch.parent.parent) if self.sch else "")
+
+    def open_txline(self):
+        from .txline import TxLineWindow
+        self.txline = TxLineWindow(self.root, self._wizard_hooks()[0])
 
     def open_antenna_wizard(self):
         from .antenna_wizard import AntennaWizard

@@ -51,6 +51,8 @@ class ElementType:
     # no ground plane (Ground=none), "any"
     gap_pins: ClassVar[tuple[str, ...]] = ()
     ground: ClassVar[str] = "any"
+    # EM needs the copper thickness (CPWG slots: 35 um walls change Z0 by 6 %): Metal=thick automatically
+    thick_metal: ClassVar[bool] = False
 
     # ---- parameters ----
     @classmethod
@@ -119,6 +121,12 @@ class ElementType:
         """Cross-parameter checks; override where needed."""
 
     # ---- layout (M2) ----
+    @classmethod
+    def layout_params(cls, params: dict[str, Any], design, subst: str | None = None) -> dict[str, Any]:
+        """Parameters for geometry(): defaults that depend on the design (substrate, sweep) filled in.
+        Identity unless an element needs it (CPWG side-ground width and fence pitch, M20)."""
+        return params
+
     @classmethod
     def geometry(cls, params: dict[str, Any]):
         """Local-frame geometry (spec §6.1): pin 1 at origin, travel +x, +y left.

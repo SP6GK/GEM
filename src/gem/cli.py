@@ -589,6 +589,48 @@ def cmd_antenna(args) -> int:
     return 0
 
 
+def cmd_txline(args) -> int:
+    """Transmission-line calculator (spec §17)."""
+    from .synth import report as R
+    from .synth import txcalc as T
+    from .units import Kind, to_si
+    if args.gui:
+        from .gui.txline import run
+        return run()
+    try:
+        if args.sub_from:
+            sub = R.substrate_from_schematic(Path(args.sub_from))
+        elif args.stackup:
+            from .build import build_substrate
+            from .elements import REGISTRY
+            from .units import parse_value_string
+            sub = build_substrate("SUB1", "STACKUP", REGISTRY["STACKUP"].resolve_params(parse_value_string(args.stackup)),
+                                  Path.cwd())
+        else:
+            sub = R.substrate_from_text(args.sub or R.DEFAULT_SUB, args.sub_type)
+        f = to_si(args.f, Kind.FREQ)
+        layer = sub.stackup.index(args.layer) if getattr(sub, "stackup", None) is not None and args.layer else 1
+        w = to_si(args.w, Kind.LENGTH) if args.w else None
+        s = to_si(args.s, Kind.LENGTH) if args.s else None
+        g = to_si(args.g, Kind.LENGTH) if args.g else None
+        line = T.TxLine(args.type, sub, w or 1e-3, s, g, layer)
+        if args.z0 is not None:
+            solve = "s" if args.type == "cpwg" and w and not s else "w"
+            if args.type == "cpwg" and solve == "w" and not s:
+                raise T.TxError("CPWG synthesis: give --w (solve S) or --s (solve W)")
+            line = T.synthesize(line, args.z0, f, solve)
+        elif w is None:
+            raise T.TxError("give --z0 (synthesis) or --w (analysis)")
+        r = T.analyse(line, f)
+        theta = float(args.e) if args.e is not None else None
+        length = to_si(args.l, Kind.LENGTH) if args.l else None
+        print(T.report(line, r, theta, length))
+    except (T.TxError, ValueError) as e:
+        print(f"gem txline: {e}", file=sys.stderr)
+        return 2
+    return 0
+
+
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(prog="gem", description="KiCad RF schematic → circuit / openEMS simulation")
     sub = ap.add_subparsers(dest="cmd", required=True)
@@ -733,6 +775,22 @@ def main(argv: list[str] | None = None) -> int:
     an.add_argument("-o", "--out", help="parent directory (schematic goes to <out>/<name>/)")
     an.add_argument("--no-write", action="store_true", help="only print the design")
     an.set_defaults(func=cmd_antenna)
+    tx = sub.add_parser("txline", help="transmission-line calculator: width <-> impedance, phase <-> length")
+    tx.add_argument("--gui", action="store_true", help="open the calculator window (Tools > TX line calculator)")
+    tx.add_argument("--type", default="microstrip", choices=("microstrip", "stripline", "cpwg"))
+    tx.add_argument("--sub", help="MSUB/MSUBW parameters (default 'Er=4.4, H=1.6mm, T=35um, TanD=0.02')")
+    tx.add_argument("--sub-type", default="MSUB", choices=("MSUB", "MSUBW"))
+    tx.add_argument("--stackup", help="STACKUP parameters, e.g. 'H=0.2mm/0.5mm/0.2mm, Er=4.4, Gnd=L2/L4'")
+    tx.add_argument("--sub-from", metavar="SCH", help="take the substrate from a GEM schematic")
+    tx.add_argument("--layer", help="stripline layer (L3, In2.Cu, ...)")
+    tx.add_argument("--z0", type=float, help="target impedance [ohm]: synthesise the width (CPWG: W or S)")
+    tx.add_argument("--w", help="width (analysis; CPWG with --z0: fixed W, solve S)")
+    tx.add_argument("--s", help="CPWG slot width")
+    tx.add_argument("--g", help="CPWG side-ground width (default max(2(W+2S), 2H))")
+    tx.add_argument("--f", default="1GHz", help="frequency (default 1GHz)")
+    tx.add_argument("--e", help="electrical length [deg] -> physical length")
+    tx.add_argument("--l", help="physical length -> electrical length (phase shift)")
+    tx.set_defaults(func=cmd_txline)
     ls = sub.add_parser("list", help="element types and their parameters")
     ls.add_argument("types", nargs="*", help="only these types (e.g. MSUBW SP)")
     ls.set_defaults(func=cmd_list)

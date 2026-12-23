@@ -336,7 +336,7 @@ def _pin_dirs(sym: str) -> dict[str, tuple[float, float]]:
 
 
 def _mirrored(p: Part) -> str | None:
-    if p.etype in ("MTEE", "MCLIN", "STEE", "SCLIN", "SXCLIN") and p.params.get("Flip"):
+    if p.etype in ("MTEE", "MCLIN", "STEE", "SCLIN", "SXCLIN", "CPWTEE") and p.params.get("Flip"):
         return "x"
     if p.etype in ("MBEND", "SBEND") and p.params.get("Angle", 90) < 0:
         return "x"
@@ -366,7 +366,7 @@ def _place_chain(sch, start, travel, seq: list[Part]):
             sch.label(p.params["name"], q_, ang)
             return None, None
         rot, mir = _orient(sch, p, d)
-        gap = 2.54 if p.etype in ("MOPEN", "MVIA", "SOPEN", "SVIAG") else None
+        gap = 2.54 if p.etype in ("MOPEN", "MVIA", "SOPEN", "SVIAG", "CPWOPEN", "CPWSHORT") else None
         pins = sch.attach(cur, p.etype, p.ref, value_string(p) if p.etype != "PORT" else p.params["value"],
                           pin=p.pin_in, d=d, rot=rot, mirror=mir, gap=gap, fields=part_fields(p))
         dirs = _pin_dirs(p.etype)

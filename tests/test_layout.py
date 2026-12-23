@@ -96,7 +96,8 @@ def test_pin_planes_lie_on_copper_edge(etype):
     g = cls.geometry(cls.resolve_params(parse_value_string(cls.example_value)))
     if not g.polygons or etype == "MVIA":
         return
-    boundary = unary_union(g.polygons).boundary
+    sig = [q for k, q in enumerate(g.polygons) if k not in g.ground_polys] or g.polygons
+    boundary = unary_union(sig).boundary
     for p in g.pins.values():
         if p.kind == "gap":                 # balanced gap feed: both gap ends on the copper edges
             ax, ay = math.cos(p.axis), math.sin(p.axis)
@@ -108,6 +109,8 @@ def test_pin_planes_lie_on_copper_edge(etype):
             continue
         if p.heading is None:               # via pins accept any heading: no reference plane
             continue
+        if p.kind == "cpw" and len(g.polygons) == len(g.ground_polys):
+            continue                        # CPW open / gap / step: no centre conductor at the pin
         nx, ny = -math.sin(p.heading), math.cos(p.heading)
         seg = LineString([(p.x - nx * p.width / 2, p.y - ny * p.width / 2),
                           (p.x + nx * p.width / 2, p.y + ny * p.width / 2)])

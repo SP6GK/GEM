@@ -27,6 +27,7 @@ class PinFrame:
     gap: float = 0.0
     axis: float | None = None
     layer: str | int | None = None      # copper layer (stackup name / resolved number); None = top (L1)
+    ground_w: float = 0.0               # kind "cpw": side-ground width at the pin (gap = slot width S)
 
     def transformed(self, tx: float, ty: float, phi: float) -> "PinFrame":
         c, s = math.cos(phi), math.sin(phi)
@@ -47,6 +48,7 @@ class Via:
     y: float
     drill: float
     pad: float
+    fence: bool = False                 # CPWG fence via: EM as a thin PEC wire, no ViaCells refinement
 
     def transformed(self, tx, ty, phi) -> "Via":
         c, s = math.cos(phi), math.sin(phi)
@@ -108,6 +110,7 @@ class LocalGeometry:
     bottom: list[Polygon] = field(default_factory=list)     # bottom-layer copper (B.Cu, z = 0; spec §6.6)
     layers: list | None = None          # copper layer of each polygon (stackup, M19); None = all on L1
     layer_vias: list[LayerVia] = field(default_factory=list)   # stackup vias (SVIA, SVIAG)
+    ground_polys: list[int] = field(default_factory=list)      # indices of polygons that are ground copper
 
     def pins_of(self, k: int) -> set[str]:
         return set(self.pins) if self.polygon_pins is None else self.polygon_pins[k]
@@ -119,7 +122,7 @@ class LocalGeometry:
             vias=[replace(v, y=-v.y) for v in self.vias], polygon_pins=self.polygon_pins,
             lumped=[lp.mirrored() for lp in self.lumped],
             bottom=[affinity.scale(p, 1, -1, origin=(0, 0)) for p in self.bottom], layers=self.layers,
-            layer_vias=[replace(v, y=-v.y) for v in self.layer_vias])
+            layer_vias=[replace(v, y=-v.y) for v in self.layer_vias], ground_polys=self.ground_polys)
 
     def transformed(self, tx: float, ty: float, phi: float) -> "LocalGeometry":
         return LocalGeometry(
@@ -130,7 +133,7 @@ class LocalGeometry:
             lumped=[lp.transformed(tx, ty, phi) for lp in self.lumped],
             bottom=[affinity.translate(affinity.rotate(p, phi, origin=(0, 0), use_radians=True), tx, ty)
                     for p in self.bottom], layers=self.layers,
-            layer_vias=[v.transformed(tx, ty, phi) for v in self.layer_vias])
+            layer_vias=[v.transformed(tx, ty, phi) for v in self.layer_vias], ground_polys=self.ground_polys)
 
     def layer_of(self, k: int):
         """Copper layer of polygon k (None = L1)."""

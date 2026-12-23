@@ -58,7 +58,7 @@ def lines_network(freq, stk, strips, length: float, name: str, lossy: bool = Tru
     """2N-port of N parallel strips (cross2d + modal MTL); pin order per strip (x=0, x=L)."""
     zp, yp = X.per_unit_length(stk, strips, freq.f, lossy=lossy)
     sm = abcd_to_s(*mtl_abcd(zp, yp, length))
-    n = len(strips)
+    n = sum(not getattr(s, "ground", False) for s in strips)        # grounded strips (CPWG) are not lines
     perm = [k for i in range(n) for k in (i, n + i)]
     return rf.Network(frequency=freq, s=sm[:, perm][:, :, perm], z0=Z_REF, name=name)
 

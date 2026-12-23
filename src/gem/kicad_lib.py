@@ -125,6 +125,14 @@ def defs() -> dict[str, tuple[list[str], list[str], tuple, tuple]]:
                  (2.54, 1.27), (2.54, -1.27))
     g, pn, rp, vp = d["MVIA"]
     d["SVIAG"] = (g, pn, rp, vp)
+    # grounded CPW (M20): microstrip graphics with ground bars beside the strip and a "C"
+    for cname, base in (("CPWLIN", "MLIN"), ("CPWTAPER", "MTAPER"), ("CPWCURVE", "MCURVE"), ("CPWOPEN", "MOPEN"),
+                        ("CPWGAP", "MGAP"), ("CPWSTEP", "MSTEP"), ("CPWTEE", "MTEE"), ("CPWSHORT", "MOPEN")):
+        g, pn, rp, vp = d[base]
+        extra = [text("C", -3.81, 2.54, 1.016), poly((-5.08, -2.032), (5.08 if base != "MOPEN" else 0, -2.032))]
+        if cname == "CPWSHORT":
+            extra += ground(-2.54)
+        d[cname] = (g + extra, pn, rp, vp)
     d["PORT"] = ([circle(0, 0, 2.54), text("P", 0, 0, 1.524), poly((0, -2.54), (0, -3.81))] + ground(-3.81),
                  [pin("1", 5.08, 0, 180)], (0, 3.81), (0, -6.35))
 

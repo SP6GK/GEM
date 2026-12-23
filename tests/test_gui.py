@@ -335,3 +335,35 @@ def test_stackup_substrate_fields_and_overrides():
     assert not [o for o in overrides(snap, f) if o.startswith("SUB1")]
     f.subst["Er"] = "4.3/4.6/4.3"
     assert [o for o in overrides(snap, f) if o.startswith("SUB1")] == ["SUB1: Er=4.3/4.6/4.3"]
+
+
+@pytest.mark.skipif(not os.environ.get("DISPLAY") or sys.platform != "linux", reason="needs a display")
+def test_txline_window_synthesis():
+    """TX line calculator window: Z0 -> W for the default microstrip, then theta -> L."""
+    import time
+    import tkinter as tk
+    from gem.gui.txline import TxLineWindow
+    try:
+        root = tk.Tk()
+    except tk.TclError:
+        pytest.skip("no usable display")
+    root.withdraw()
+    try:
+        w = TxLineWindow(root)
+        w.top.withdraw()
+
+        def wait():
+            t0 = time.time()
+            while w.busy and time.time() - t0 < 60:
+                root.update()
+                time.sleep(0.05)
+            root.update()
+        w.run("syn")
+        wait()
+        assert w.v["w"].get().startswith("3.01") and "Z0 50.0" in w.txt.get("1.0", "end")
+        w.run("e2l")
+        wait()
+        assert float(w.v["l"].get().rstrip("m")) == pytest.approx(20.5, abs=0.1)
+        assert w.fig.axes
+    finally:
+        root.destroy()
