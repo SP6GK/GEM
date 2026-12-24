@@ -23,7 +23,9 @@ from ..units import Kind, UnitError, to_si
 from .filter_wizard import SUB_DEFAULT, SUB_FIELDS, substrate_text
 
 TYPES = {title: key for key, title in A.KINDS.items()}
-OPT_FIELDS = (("W", "W"), ("margin", "Margin"), ("notch", "Notch gap"), ("gap", "Feed gap"))
+OPT_FIELDS = (("W", "W"), ("margin", "Margin"), ("notch", "Notch gap"), ("gap", "Feed gap"), ("We", "Feed width"),
+              ("directors", "Directors"), ("f2", "Upper frequency"), ("tau", "Tau"), ("sigma", "Sigma"),
+              ("boom", "Boom width"))
 
 
 def parse_spec(v: dict[str, str]) -> A.AntennaSpec:
@@ -107,7 +109,7 @@ class AntennaWizard:
         self._row(s, 0, "Type", cb)
         self._row(s, 1, "f0", ttk.Entry(s, textvariable=self.v["f0"], width=12), "design frequency")
         self._row(s, 2, "Port Z [Ω]", ttk.Entry(s, textvariable=self.v["z0"], width=12))
-        ttk.Label(s, text="Bow-tie, Yagi and log-periodic follow in M19", foreground="gray40").grid(
+        ttk.Label(s, text="f0 is the lowest frequency of a log-periodic array", foreground="gray40").grid(
             row=3, column=0, columnspan=3, sticky="w", padx=4)
 
         o = ttk.LabelFrame(p, text="Options (blank = default)")
@@ -374,9 +376,12 @@ class AntennaWizard:
         self.txt_table.delete("1.0", "end")
         self.txt_table.insert("1.0", A.table_text(d) + "\n\n" + A.tuning_text(d))
         last = d.tuned[-1]
-        self.add_msgs([("ok", f"EM: resonance {last['f_res'] / 1e9:.4f} GHz ({100 * last['err']:+.2f} %), "
-                              f"|S11(f0)| {last['s11_f0_db']:.1f} dB after {len(d.tuned)} run(s) — export writes "
-                              f"the tuned schematic with this EM result")])
+        if last.get("band"):
+            res = f"EM: worst |S11| in the band {last['worst_s11_db']:.1f} dB"
+        else:
+            res = (f"EM: resonance {last['f_res'] / 1e9:.4f} GHz ({100 * last['err']:+.2f} %), |S11(f0)| "
+                   f"{last['s11_f0_db']:.1f} dB after {len(d.tuned)} run(s)")
+        self.add_msgs([("ok", res + " — export writes this schematic with its EM result")])
         self.redraw()
         self._pattern()
         self.gen += 1

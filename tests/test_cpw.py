@@ -96,7 +96,7 @@ def test_chain_with_curve_tee_open_places_cleanly():
     assert len(lay.vias) > 20
 
 
-def test_cpwlin_circuit_is_the_solver_line():
+def test_cpwlin_circuit_is_the_solver_line(monkeypatch):
     import skrf as rf
     from pathlib import Path
     from gem.circuit.engine import CircuitContext
@@ -108,8 +108,25 @@ def test_cpwlin_circuit_is_the_solver_line():
     n = REGISTRY["CPWLIN"].circuit(p, FR4, f, CircuitContext("CW1", Path("."), model="ideal"))
     assert abs(n.s[0, 0, 0]) < 0.01 and abs(n.s[0, 1, 0]) == pytest.approx(1.0, abs=1e-6)
     ctx = CircuitContext("O", Path("."))
-    REGISTRY["CPWOPEN"].circuit(REGISTRY["CPWOPEN"].resolve_params({"W": "1.5mm", "S": "0.3mm"}), FR4, f, ctx)
+    cls = REGISTRY["CPWOPEN"]
+    q = cls.resolve_params({"W": "1.5mm", "S": "0.3mm"})
+    with_table = cls.circuit(q, FR4, f, ctx)
+    assert not ctx.notes                                  # inside the EM-characterised range (spec §9.5)
+    monkeypatch.setattr("gem.circuit.disc.lookup", lambda *a: (None, None))
+    estimate = cls.circuit(q, FR4, f, ctx)
     assert "estimate" in ctx.notes[0]
+    assert abs(with_table.s - estimate.s).max() > 1e-4
+
+
+def test_cpw_table_is_complete_and_smooth():
+    from gem.circuit.cpw_table import TABLE
+    from gem.circuit.disc import lookup
+    assert set(TABLE) == {"open", "short", "gap", "step", "curve", "tee"}
+    assert lookup("cpw", "open", 1.0, 0.3)[0] == pytest.approx(TABLE["open"]["data"][1][1])
+    gap = np.array(TABLE["gap"]["data"])
+    assert np.all(np.diff(gap[..., 1], axis=2) < 0) and np.all(np.diff(gap[..., 0], axis=2) > 0)
+    assert np.all(np.diff(gap[..., 1], axis=0) > 0) and np.all(np.diff(gap[..., 1], axis=1) > 0)
+    assert "outside" in lookup("cpw", "open", 5.0, 0.3)[1]
 
 
 def test_em_plan_cpw_ports_thick_and_fence_lines():
@@ -150,3 +167,51 @@ def test_cpwg_em_fast_line(tmp_path):
     assert np.real(lines[2][0][k]) == pytest.approx(50.0, rel=0.06)
     ph = -np.unwrap(np.angle(net.s[:, 1, 0]))[k]
     assert ph == pytest.approx(2 * np.pi * 3e9 / X.C0 * math.sqrt(2.711) * 20e-3, rel=0.04)   # coarse mesh: +3.1 %; 1.9 / 1.7 / 1.2 % at refine 1 / 1.4 / 2
+
+
+def _step(w1, w2, s="0.3mm", **kw):
+    q = {"S": s, "L": "10mm"}
+    return _design([("CW1", "CPWLIN", {**q, "W": w1}, ("a", "b")),
+                    ("CW2", "CPWSTEP", {"W1": w1, "S1": s, "W2": w2, "S2": s, **kw}, ("b", "c")),
+                    ("CW3", "CPWLIN", {**q, "W": w2}, ("c", "z"))])
+
+
+@pytest.mark.parametrize("w1,w2", [("0.4mm", "2mm"), ("2mm", "0.4mm"), ("0.4mm", "1mm"), ("1mm", "1.2mm")])
+def test_step_ground_pulled_back(w1, w2):
+    """The narrow side's ground stops one slot width before the wide strip, which would otherwise run into it."""
+    from gem.layout.placer import place
+    d = _step(w1, w2)
+    lay, diags = place(d)
+    assert lay is not None and not [x for x in diags if x.level in ("warning", "error")]
+    parts = list(lay.copper.geoms)
+    assert len(parts) == 3                                     # strip and two side grounds
+    assert min(a.distance(b) for i, a in enumerate(parts) for b in parts[i + 1:]) > 0.299e-3
+    st = next(pe for pe in lay.elements if pe.ref == "CW2").geom
+    assert abs(st.pins["2"].x - st.pins["1"].x) == pytest.approx(0.3e-3)
+
+
+def test_step_without_width_change_has_no_length():
+    cls = REGISTRY["CPWSTEP"]
+    g = cls.geometry(cls.resolve_params({"W1": "1mm", "S1": "0.2mm", "W2": "1mm", "S2": "0.4mm"}))
+    assert not g.polygons and g.pins["2"].x == 0
+
+
+def test_step_grounds_must_meet():
+    from gem.layout.placer import place
+    _, diags = place(_step("0.4mm", "4mm", G="1mm"))
+    assert any(x.level == "error" and x.ref == "CW2" and "G=" in x.message for x in diags)
+
+
+@pytest.mark.parametrize("w2", ["2mm", "1mm"])                 # overlap, and corners 2 nm apart
+def test_strip_into_ground_is_an_error(w2):
+    from gem.layout.placer import place
+    q = {"S": "0.3mm", "L": "10mm"}
+    _, diags = place(_design([("CW1", "CPWLIN", {**q, "W": "0.4mm"}, ("a", "b")),
+                              ("CW2", "CPWLIN", {**q, "W": w2}, ("b", "z"))]))
+    assert any(x.level == "error" and "shorted to the ground copper" in x.message for x in diags)
+
+
+def test_mesh_cell_guard():
+    from gem.em.openems import check_cells
+    assert not check_cells({"x": np.array([0, 0.01, 0.03])})
+    assert "almost touch" in check_cells({"x": np.array([0, 1.0, 1.000002])})[0].message

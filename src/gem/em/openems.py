@@ -14,7 +14,7 @@ import os
 import re
 import sys
 from contextlib import contextmanager
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 
 import numpy as np
@@ -267,12 +267,6 @@ def plan(design: Design, layout: Layout, fast: bool = False,
 
     # ---- fixed mesh lines ----
     fixed = {"x": [lo["x"], hi["x"]], "y": [lo["y"], hi["y"]]}
-    for e in edges:                      # thirds rule: 1/3 cell on the copper side, 2/3 outside
-        fixed[e.axis] += [e.c - e.out * e.res / 3, e.c + e.out * 2 * e.res / 3]
-    for ax, a, b, cell in gaps:          # uniform cells across the gap
-        first, last = a + 2 * cell / 3, b - 2 * cell / 3
-        n = max(1, int(round((last - first) / cell)))
-        fixed[ax] += list(np.linspace(first, last, n + 1))
     soft = {"x": [v[0] for v in verts], "y": [v[1] for v in verts]}   # staircase of slanted edges
     for pe in layout.elements:           # lumped bodies: exact lines at their transverse edges
         for lp in pe.geom.lumped:
@@ -306,20 +300,15 @@ def plan(design: Design, layout: Layout, fast: bool = False,
             near_edge = [e.c for e in edges if e.axis == ax]
             fixed[ax] += [c + o for o in offs                   # outward lines stay off strip edges
                           if abs(o) <= r + 1e-9 or all(abs(c + o - ec) > 0.75 * d for ec in near_edge)]
-    merge_tol = min(d_min, via_cell) / 4     # lateral only; z grading follows the strip edges
     for p in ports:
         a = p.axis
         b = p.boundary
         fixed[a] += list(np.linspace(b, p.pos[AXIS[a]], int(math.ceil(p.ext / ext_cell)) + 1))
     lines = {}
     for a in "xy":
-        merged = _merge([v for v in fixed[a] if lo[a] - 1e-9 <= v <= hi[a] + 1e-9], merge_tol)
-        for v in sorted(set(soft[a])):   # only where they do not create cells below d/2
-            if lo[a] < v < hi[a] and np.min(np.abs(merged - v)) >= d / 2:
-                merged = np.sort(np.append(merged, v))
-        merged = _fence_lines(merged, [(v.x if a == "x" else v.y) * MM for v in layout.vias if v.fence],
-                              [v.drill / 2 * MM for v in layout.vias if v.fence])
-        lines[a] = smooth_lines(merged, max_res)
+        lines[a] = lateral_lines(a, edges, gaps, fixed[a], soft[a], d, via_cell, (lo[a], hi[a]),
+                                 [v for v in layout.vias if v.fence], lambda x, c: smooth_lines(x, max_res, protect=c))
+    d_min = min([d] + [e.res for e in edges])
     nz = max(int(4 * refine), min(int(8 * refine), int(math.ceil(h / (2 * d)))))
     dz = h / nz
     if d_min < dz:                       # grade z down to the finest lateral cell at the copper plane
@@ -342,6 +331,9 @@ def plan(design: Design, layout: Layout, fast: bool = False,
         zfix.append(h + s.t * MM)            # top face of thick copper: keep it as its own cell
         ztol = min(ztol, s.t * MM / 2)
     lines["z"] = smooth_lines(_merge(zfix, ztol), max_res_air)
+    diags += check_cells(lines)
+    if any(x.level == "error" for x in diags):
+        return None, diags
 
     def bc(axis, sign):
         return "PML_8" if (pml_all or port_side[(axis, sign)]) else "MUR"
@@ -430,10 +422,107 @@ def _lumped_axis(lp) -> int | None:
     return None
 
 
-def smooth_lines(lines, max_res: float, ratio: float = 2.0, grow: float = 1.4) -> np.ndarray:
+def _share_res(edges: list[_Edge]) -> None:
+    """Edges at one coordinate get one cell size, and the edge cells of close neighbours do not overlap."""
+    for ax in "xy":
+        es = sorted((e for e in edges if e.axis == ax), key=lambda e: e.c)
+        for i, a in enumerate(es):
+            for b in es[i + 1:]:
+                dist = b.c - a.c
+                if dist > a.res + b.res:
+                    if dist > 2 * max(e.res for e in es):
+                        break
+                    continue
+                if dist < 1e-5:                              # one line (10 nm): 2 nm clearances, collinear pieces
+                    a.res = b.res = min(a.res, b.res)
+                    continue
+                need = (2 if a.out > 0 else 1) / 3 * a.res + (1 if b.out > 0 else 2) / 3 * b.res
+                if need > dist > 0.2 * min(a.res, b.res):
+                    a.res, b.res = a.res * dist / need, b.res * dist / need
+
+
+def _leading(edges: list[_Edge], d: float) -> list[_Edge]:
+    """The edges that set mesh lines: no slivers (polygon joints, shorter than d/20), and one orientation per coordinate
+    (edges closer than 1/6 of their cell count as one: resolving them would need micrometre cells).
+    Copper on both sides of a coordinate (mitre notch, W1/2 + S = W2/2 at a step) cannot have the thirds rule for
+    both: the side facing a gap (finer cell), else the longer one, gets it, with a halved cell if the other one is a real edge too (longer than 2 d)."""
+    es = sorted((e for e in edges if e.hi - e.lo > d / 20), key=lambda e: e.c)
+    # a coarse edge close to a finer one uses its line (feed line 10 um beside a coupled line's edge, V4)
+    es = [e for e in es if not any(q.res < 0.7 * e.res and abs(q.c - e.c) < e.res / 6 and abs(q.c - e.c) > 1e-5 for q in es)]
+    out, i = [], 0
+    while i < len(es):
+        j = i
+        while j < len(es) and es[j].c - es[i].c < max(1e-5, min(es[i].res, es[j].res) / 6):
+            j += 1
+        length = {s: sum(e.hi - e.lo for e in es[i:j] if e.out == s) for s in (-1, 1)}
+        res = {s: min((e.res for e in es[i:j] if e.out == s), default=math.inf) for s in (-1, 1)}
+        lead = max((1, -1), key=lambda s: (-round(res[s], 9), length[s]))
+        group = [e for e in es[i:j] if e.out == lead]
+        main = max(group, key=lambda e: e.hi - e.lo).c           # edges a few um apart: the longest one's coordinate
+        if es[j - 1].c - es[i].c > 1e-5:
+            group = [replace(e, c=main) for e in group]
+        if length[-lead] > 2 * d:
+            for e in group:
+                e.res /= 2
+        out += group
+        i = j
+    return out
+
+
+def lateral_lines(axis: str, edges: list[_Edge], gaps, other, soft, d: float, via_cell: float, span, fences,
+                  smooth) -> np.ndarray:
+    """Mesh lines of one lateral axis: thirds rule on every copper edge (1/3 of the edge cell on the copper), gap cells
+    between the edge cells, `other` exact lines, `soft` staircase lines where they fit, one line per fence post.
+
+    No line may split an edge cell: openEMS makes a cell edge metal when its middle is, so the copper then ends at the
+    wrong place for the electric field only - C came out 4 ... 14 % high at unchanged L (M19b; stripline eps_eff 4.79
+    instead of 4.4). Where an edge cell is too coarse for its neighbours the edge is refined instead."""
+    lo, hi = span
+    es = _leading([e for e in edges if e.axis == axis], d)
+    floor = {id(e): e.res / 6 for e in es}
+    for _ in range(25):
+        _share_res(es)
+        fx = list(other)
+        for e in es:
+            fx += [e.c - e.out * e.res / 3, e.c + e.out * 2 * e.res / 3]
+        for ax, a, b, cell in gaps:                          # uniform cells between the two edge cells
+            if ax != axis:
+                continue
+            first, last = (c + sg * next((e.res * (2 if e.out == sg else 1) for e in es if abs(e.c - c) < max(1e-5, e.res / 6)), 2 * cell) / 3
+                           for c, sg in ((a, 1), (b, -1)))      # the line the edge's own cell ends on
+            if last - first > 1e-9:
+                fx += list(np.linspace(first, last, max(1, int(math.ceil((last - first) / cell - 0.05))) + 1))
+        tol = min([d, via_cell] + [e.res for e in es]) / 4
+        merged = _merge([v for v in fx if lo - 1e-9 <= v <= hi + 1e-9], tol)
+        cells = [(min(p, q), max(p, q)) for e in es
+                 for p, q in [(e.c - e.out * e.res / 3, e.c + e.out * 2 * e.res / 3)]]
+        for v in sorted(set(soft)):                          # only where they create no cells below d/2
+            if lo < v < hi and np.min(np.abs(merged - v)) >= d / 2 and not any(p < v < q for p, q in cells):
+                merged = np.sort(np.append(merged, v))
+        if fences:
+            merged = _fence_lines(merged, [(v.x if axis == "x" else v.y) * MM for v in fences],
+                                  [v.drill / 2 * MM for v in fences])
+        cs = [e.c for e in es]
+        x = smooth(merged, cs)
+        dx, coarse = np.diff(x), False
+        for e in es:
+            i = int(np.searchsorted(x, e.c)) - 1
+            if not 0 <= i < len(dx):
+                continue
+            nb = min(dx[max(i - 1, 0)], dx[min(i + 1, len(dx) - 1)])
+            if dx[i] > 2.001 * nb and e.res > 1.9 * nb:
+                if e.res > floor[id(e)]:
+                    e.res, coarse = max(1.9 * nb, 0.6 * e.res, floor[id(e)]), True
+        if not coarse:
+            break
+    return x
+
+
+def smooth_lines(lines, max_res: float, ratio: float = 2.0, grow: float = 1.4, protect=()) -> np.ndarray:
     """Mesh lines through all of `lines` with cells <= max_res and neighbouring cells within `ratio`;
     cells that break this are filled with cells growing by `grow` from both ends (spec §8.3). openEMS' SmoothMeshLines only subdivides cells larger than max_res and leaves e.g. a
-    0.05 mm cell next to a 0.85 mm one, which put a narrow strip beside a wide one 15 % low in Z0 (M19b)."""
+    0.05 mm cell next to a 0.85 mm one, which put a narrow strip beside a wide one 15 % low in Z0 (M19b).
+    Cells holding a coordinate of `protect` (copper edges) are not split (see lateral_lines)."""
     x = np.unique(np.asarray(lines, float))
     if len(x) < 2:
         return x
@@ -441,7 +530,12 @@ def smooth_lines(lines, max_res: float, ratio: float = 2.0, grow: float = 1.4) -
         d = np.diff(x)
         left, right = np.r_[np.inf, d[:-1]], np.r_[d[1:], np.inf]
         lim = np.minimum(np.minimum(left, right) * ratio, max_res)
-        bad = np.where(d > lim * (1 + 1e-6))[0]
+        over = d > lim * (1 + 1e-6)
+        for c in protect:
+            i = int(np.searchsorted(x, c)) - 1
+            if 0 <= i < len(d) and x[i] + 1e-9 < c < x[i + 1] - 1e-9 and d[i] <= max_res * (1 + 1e-6):
+                over[i] = False
+        bad = np.where(over)[0]
         if not len(bad):
             return x
         i = bad[int(np.argmax(d[bad] / lim[bad]))]       # worst cell: fill it graded from both ends
@@ -461,6 +555,22 @@ def smooth_lines(lines, max_res: float, ratio: float = 2.0, grow: float = 1.4) -
         pts = a + np.cumsum(cells) * (d[i] / cells.sum())
         x = np.unique(np.r_[x, pts[:-1]])
     return x
+
+
+MIN_CELL = 1e-4            # mm
+
+
+def check_cells(lines: dict) -> list[Diagnostic]:
+    """Cells below 0.1 um mean copper parts that (nearly) touch, not a feature: the run would never end (a 2 nm
+    corner distance gave a timestep of 4e-19 s, M19b)."""
+    out = []
+    for a, v in lines.items():
+        d = np.diff(v)
+        if len(d) and d.min() < MIN_CELL:
+            k = int(np.argmin(d))
+            out.append(error(None, f"EM: mesh cell of {d[k] * 1e3:.2g} um at {a} = {v[k]:.4f} mm: copper parts almost "
+                                   f"touch somewhere in the layout - check widths, slots and gaps"))
+    return out
 
 
 def _fence_lines(lines: np.ndarray, centres: list[float], radii: list[float]) -> np.ndarray:
@@ -641,11 +751,13 @@ def _waves(port, ext_m: float, z0):
 
 
 def simulate(design: Design, layout: Layout, pl: EMPlan, out_dir: Path, progress=print,
-             port_lines: dict | None = None, port_raw: dict | None = None) -> tuple[rf.Network | None, list[Diagnostic]]:
+             port_lines: dict | None = None, port_raw: dict | None = None,
+             reuse: bool = False) -> tuple[rf.Network | None, list[Diagnostic]]:
     """Run openEMS once per excited port. If `port_lines` is a dict, it receives
     {port number: (Z_line, gamma)} measured on the numerical port sections; `port_raw` receives
     {excited port: (v, i, distance [m] from the measurement plane to the reference plane)}
-    (characterisation tools de-embed with an independently measured line)."""
+    (characterisation tools de-embed with an independently measured line). `reuse` evaluates the probe files
+    of an earlier run of the same design and plan in `out_dir` instead of simulating again."""
     diags: list[Diagnostic] = []
     n = len(pl.ports)
     excite = list(range(1, n + 1))
@@ -675,8 +787,9 @@ def simulate(design: Design, layout: Layout, pl: EMPlan, out_dir: Path, progress
         log = out_dir / f"port_{j}.log"            # outside sim_dir: Run(cleanup=True) empties it
         cwd = os.getcwd()
         try:
-            with _redirect_fds(log):
-                fdtd.Run(str(sim_dir), cleanup=True, verbose=1, numThreads=int(os.environ.get("GEM_EM_THREADS", 0)))
+            with _redirect_fds(log if not reuse else Path(os.devnull)):
+                if not reuse:
+                    fdtd.Run(str(sim_dir), cleanup=True, verbose=1, numThreads=int(os.environ.get("GEM_EM_THREADS", 0)))
         finally:
             os.chdir(cwd)
         conv = _convergence(log, pl)

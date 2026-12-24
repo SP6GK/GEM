@@ -215,3 +215,207 @@ class DIPOLE(_Antenna):
         ctx.note(f"DIPOLE: induced-EMF model, eps_eff {ee[len(ee) // 2]:.3f} at the sweep centre (printed strip), "
                  f"radius W/4 - an estimate; EM is the reference")
         return cm.one_port(freq, z, ctx.name)
+
+
+# ---- bow-tie ---------------------------------------------------------------------------------------------
+
+@register
+class BOWTIE(_Antenna):
+    """Triangular dipole: strip width We at the feed gap opening linearly to W at the ends."""
+    name = "BOWTIE"
+    pins = ("1",)
+    gap_pins = ("1",)
+    params = (Param("L", Kind.LENGTH, required=True, min=0, exclusive_min=True, doc="total length, end to end"),
+              Param("W", Kind.LENGTH, required=True, min=0, exclusive_min=True, doc="width at the ends"),
+              Param("We", Kind.LENGTH, default=1e-3, min=0, exclusive_min=True, doc="width at the feed gap"),
+              Param("Gap", Kind.LENGTH, default=1e-3, min=0, exclusive_min=True, doc="feed gap"), SUBST)
+    ref_prefix = "ANT"
+    description = "Printed bow-tie dipole, balanced gap feed (open board, Ground=none)"
+    example_value = "L=45mm, W=25mm, We=2mm, Gap=1mm"
+    ground = "none"
+
+    @classmethod
+    def validate(cls, p):
+        if p["Gap"] >= p["L"] / 2:
+            raise ParamError("Gap must be less than L/2")
+        if p["We"] > p["W"]:
+            raise ParamError("We must not exceed W")
+
+    @classmethod
+    def pin_width(cls, p, pin):
+        return None
+
+    @classmethod
+    def geometry(cls, p):
+        from shapely.geometry import Polygon
+        a, b, w, g = p["L"] / 2, p["Gap"] / 2, p["W"] / 2, p["We"] / 2
+        arms = [Polygon([(-g, b), (g, b), (w, a), (-w, a)]), Polygon([(-g, -b), (-w, -a), (w, -a), (g, -b)])]
+        return LocalGeometry(arms, {"1": PinFrame(0, 0, None, p["We"], kind="gap", gap=p["Gap"], axis=PI / 2)},
+                             polygon_pins=[{"1"}, {"1"}])
+
+    @classmethod
+    def circuit(cls, p, subst, freq, ctx):
+        z = bowtie_z(freq.f, p["L"], p["W"], p["We"], subst)
+        ctx.note("BOWTIE: thick-dipole estimate (mean width, end extension); EM is the reference")
+        return cm.one_port(freq, z, ctx.name)
+
+
+def bowtie_z(f, length: float, w: float, we: float, subst) -> np.ndarray:
+    """Dipole of the mean strip width; the current's path along the slanted edge and the wide end add length."""
+    wm = (w + we) / 2
+    ee = strip_eeff(wm, subst.h, subst.er, f) if subst is not None else 1.0
+    return dipole_z(f, length + BOW_END * w, wm / 4, ee)
+
+
+BOW_END = 0.5                   # added length per end width (fitted to openEMS, spec §16.3)
+
+
+# ---- arrays of printed dipoles -------------------------------------------------------------------------------
+
+@register
+class YAGI(_Antenna):
+    """Printed Yagi: reflector, gap-fed driven dipole and Nd equal directors, all on the top copper. The feed
+    gap is at the origin, the port current along +y; directors towards +x (the main beam)."""
+    name = "YAGI"
+    pins = ("1",)
+    gap_pins = ("1",)
+    params = (Param("Ld", Kind.LENGTH, required=True, min=0, exclusive_min=True, doc="driven dipole length"),
+              Param("Lr", Kind.LENGTH, required=True, min=0, exclusive_min=True, doc="reflector length"),
+              Param("Lx", Kind.LENGTH, required=True, min=0, exclusive_min=True, doc="director length"),
+              Param("Nd", Kind.INT, default=1, min=0, max=10, doc="number of directors"),
+              Param("Sr", Kind.LENGTH, required=True, min=0, exclusive_min=True, doc="reflector spacing"),
+              Param("Sx", Kind.LENGTH, required=True, min=0, exclusive_min=True, doc="director spacing"),
+              Param("W", Kind.LENGTH, required=True, min=0, exclusive_min=True, doc="strip width"),
+              Param("Gap", Kind.LENGTH, default=1e-3, min=0, exclusive_min=True, doc="feed gap"), SUBST)
+    ref_prefix = "ANT"
+    description = "Printed Yagi antenna, gap-fed (open board, Ground=none)"
+    example_value = "Ld=44mm, Lr=50mm, Lx=40mm, Nd=2, Sr=22mm, Sx=22mm, W=2mm"
+    ground = "none"
+
+    @classmethod
+    def validate(cls, p):
+        if min(p["Sr"], p["Sx"]) <= p["W"]:
+            raise ParamError("Sr and Sx must be larger than W")
+        if p["Gap"] >= p["Ld"] / 2:
+            raise ParamError("Gap must be less than Ld/2")
+
+    @classmethod
+    def pin_width(cls, p, pin):
+        return None
+
+    @staticmethod
+    def elements(p):
+        """(lengths, x positions, driven index)."""
+        n = int(p["Nd"])
+        return [p["Lr"], p["Ld"]] + [p["Lx"]] * n, [-p["Sr"], 0.0] + [(k + 1) * p["Sx"] for k in range(n)], 1
+
+    @classmethod
+    def geometry(cls, p):
+        ls, xs, drv = cls.elements(p)
+        w, g = p["W"], p["Gap"]
+        polys, pp = [], []
+        for i, (ln, x) in enumerate(zip(ls, xs)):
+            if i == drv:
+                polys += [rect(x - w / 2, x + w / 2, g / 2, ln / 2), rect(x - w / 2, x + w / 2, -ln / 2, -g / 2)]
+                pp += [{"1"}, {"1"}]
+            else:
+                polys.append(rect(x - w / 2, x + w / 2, -ln / 2, ln / 2))
+                pp.append(set())
+        return LocalGeometry(polys, {"1": PinFrame(0, 0, None, w, kind="gap", gap=g, axis=PI / 2)}, polygon_pins=pp)
+
+    @classmethod
+    def circuit(cls, p, subst, freq, ctx):
+        from ..circuit import wires
+        ls, xs, drv = cls.elements(p)
+        ee = strip_eeff(p["W"], subst.h, subst.er, freq.f) if subst is not None else np.ones(len(freq.f))
+        z, _ = wires.yagi_zin(freq.f, ls, xs, drv, p["W"], ee)
+        ctx.note("YAGI: coupled thin dipoles (induced EMF) - an estimate; EM is the reference")
+        return cm.one_port(freq, z, ctx.name)
+
+
+@register
+class LPDA(_Antenna):
+    """Log-periodic dipole array on two layers: a boom strip on the top and one on the bottom copper form the
+    feeder; the arms of each dipole sit on different layers and swap sides from element to element (the
+    crossed feeder). Pin 1 is the boom at the short end (edge port between the booms at the board edge); the
+    main beam points towards the feed (-x)."""
+    name = "LPDA"
+    pins = ("1",)
+    params = (Param("L1", Kind.LENGTH, required=True, min=0, exclusive_min=True, doc="longest dipole, tip to tip"),
+              Param("Tau", Kind.NUMBER, default=0.88, min=0.7, max=0.98, doc="length ratio of neighbours"),
+              Param("Sigma", Kind.NUMBER, default=0.15, min=0.03, max=0.25, doc="spacing / (2 x longer length)"),
+              Param("N", Kind.INT, required=True, min=3, max=30, doc="number of dipoles"),
+              Param("W", Kind.LENGTH, required=True, min=0, exclusive_min=True, doc="width of the longest dipole"),
+              Param("Ws", Kind.LENGTH, min=0, exclusive_min=True, doc="width of the shortest dipole (default W Tau^(N-1))"),
+              Param("Wb", Kind.LENGTH, required=True, min=0, exclusive_min=True, doc="boom strip width"),
+              Param("Lead", Kind.LENGTH, default=5e-3, min=0, exclusive_min=True, doc="boom from the feed to the first dipole"),
+              Param("Stub", Kind.LENGTH, default=0.0, min=0, doc="boom behind the longest dipole (open)"), SUBST)
+    ref_prefix = "ANT"
+    description = "Log-periodic dipole array, arms on top and bottom copper (open board, Ground=none)"
+    example_value = "L1=70mm, Tau=0.88, Sigma=0.15, N=8, W=3mm, Wb=1.5mm"
+    ground = "none"
+
+    @classmethod
+    def pin_width(cls, p, pin):
+        return p["Wb"]
+
+    @staticmethod
+    def elements(p):
+        """(lengths, x positions, widths), shortest first."""
+        n, t = int(p["N"]), p["Tau"]
+        ls = [p["L1"] * t ** (n - 1 - k) for k in range(n)]
+        ws = p.get("Ws") or p["W"] * t ** (n - 1)
+        q = (p["W"] / ws) ** (1 / (n - 1))
+        xs = [p["Lead"]]
+        for k in range(1, n):
+            xs.append(xs[-1] + 2 * p["Sigma"] * ls[k])
+        return ls, xs, [ws * q ** k for k in range(n)]
+
+    @classmethod
+    def validate(cls, p):
+        ls, xs, ws = cls.elements(p)
+        if any(b - a <= (u + v) / 2 for a, b, u, v in zip(xs, xs[1:], ws, ws[1:])):
+            raise ParamError("the dipoles touch: increase Sigma or reduce W")
+        if ls[0] / 2 <= p["Wb"]:
+            raise ParamError("the shortest dipole is not longer than the boom is wide: reduce N or Wb")
+
+    @classmethod
+    def geometry(cls, p):
+        from shapely.ops import unary_union
+        ls, xs, ws = cls.elements(p)
+        wb = p["Wb"]
+        end = xs[-1] + max(ws[-1] / 2, p["Stub"])
+        lay = {0: [rect(0, end, -wb / 2, wb / 2)], 1: [rect(0, end, -wb / 2, wb / 2)]}
+        for k, (ln, x, w) in enumerate(zip(ls, xs, ws)):
+            up = k % 2 == 0
+            for side, y in ((0, 1 if up else -1), (1, -1 if up else 1)):
+                y0, y1 = sorted((0.0, y * ln / 2))
+                lay[side].append(rect(x - w / 2, x + w / 2, y0, y1))
+        g = LocalGeometry([unary_union(lay[0])], {"1": PinFrame(0, 0, PI, wb)})
+        g.bottom = [unary_union(lay[1])]
+        return g
+
+    @classmethod
+    def circuit(cls, p, subst, freq, ctx):
+        z, _ = lpda_model(p, subst, freq.f)
+        ctx.note("LPDA: coupled thin dipoles on a crossed feeder (Carrel) - an estimate; EM is the reference")
+        return cm.one_port(freq, z, ctx.name)
+
+
+def paired_strip(w: float, h: float, er: float) -> tuple[float, float]:
+    """(Z0, eps_eff) of two equal strips facing each other across the board: twice a microstrip on h/2."""
+    z, ee = cm.hj_single(2 * w / h, er)
+    return 2 * z, ee
+
+
+def lpda_model(p, subst, f):
+    """(Zin at the feed, dipole currents) of the LPDA circuit model."""
+    from ..circuit import wires
+    ls, xs, ws = LPDA.elements(p)
+    wm = float(np.exp(np.mean(np.log(ws))))
+    h, er = (subst.h, subst.er) if subst is not None else (1e-3, 1.0)
+    z0, eb = paired_strip(p["Wb"], h, er)
+    g = 1j * 2 * PI * np.asarray(f, float) * math.sqrt(eb) / C0
+    zin, cur = wires.lpda_zin(f, ls, xs, wm, strip_eeff(wm, h, er, f), z0, g)
+    t = np.tanh(g * xs[0])
+    return z0 * (zin + z0 * t) / (z0 + zin * t), cur

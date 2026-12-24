@@ -21,7 +21,7 @@ from shapely.geometry import Polygon
 
 from ..diagnostics import Diagnostic, error, info, warning
 from .openems import (AXIS, C0, MM, PML_CELLS, EMPlan, EMPort, _axis_edges, _gaps, _lumped_axis, _merge,
-                      _plan_dielectric, _plan_fields, _polys, smooth_lines)
+                      _plan_dielectric, _plan_fields, _polys, check_cells, lateral_lines, smooth_lines)
 
 NF2FF_CELLS = 3             # recording box this many cells inside the PML
 FD_OVERSAMPLING = 4         # frequency-domain dumps sampled at 4x the Nyquist rate (as openEMS' TD probes)
@@ -195,12 +195,6 @@ def plan_open(design, layout, fast: bool = False, refine: float = 1.0) -> tuple[
     lo = {"x": board[0] - air - PML_CELLS * max_res_air, "y": board[1] - air - PML_CELLS * max_res_air}
     hi = {"x": board[2] + air + PML_CELLS * max_res_air, "y": board[3] + air + PML_CELLS * max_res_air}
     fixed = {"x": [lo["x"], hi["x"], board[0], board[2]], "y": [lo["y"], hi["y"], board[1], board[3]]}
-    for e in edges:
-        fixed[e.axis] += [e.c - e.out * e.res / 3, e.c + e.out * 2 * e.res / 3]
-    for ax, a, b, cell in g_top + g_bot:
-        first, last = a + 2 * cell / 3, b - 2 * cell / 3
-        n = max(1, int(round((last - first) / cell)))
-        fixed[ax] += list(np.linspace(first, last, n + 1))
     for a in "xy":
         fixed[a] += exact[a]
     soft = {"x": [v[0] for v in v_top + v_bot], "y": [v[1] for v in v_top + v_bot]}
@@ -220,19 +214,15 @@ def plan_open(design, layout, fast: bool = False, refine: float = 1.0) -> tuple[
         for ax, c in (("x", v.x * MM), ("y", v.y * MM)):
             fixed[ax] += list(c + np.linspace(-r, r, nv + 1))
         d_min = min(d_min, 2 * r / nv)
-    merge_tol = d_min / 4
     lines = {}
     bl = {"x": (board[0], board[2]), "y": (board[1], board[3])}
     for a in "xy":
-        merged = _merge([v for v in fixed[a] if lo[a] - 1e-9 <= v <= hi[a] + 1e-9], merge_tol)
-        for v in sorted(set(soft[a])):
-            if lo[a] < v < hi[a] and np.min(np.abs(merged - v)) >= d / 2:
-                merged = np.sort(np.append(merged, v))
-        # substrate cells over the board, graded up to the air cell outside it
-        inner = merged[(merged >= bl[a][0] - 1e-9) & (merged <= bl[a][1] + 1e-9)]
-        inner = smooth_lines(inner, max_res)
-        outer = merged[(merged < bl[a][0] - 1e-9) | (merged > bl[a][1] + 1e-9)]
-        lines[a] = smooth_lines(np.concatenate([inner, outer]), max_res_air)
+        def smooth(x, cs, a=a):           # substrate cells over the board, graded up to the air cell outside it
+            on = (x >= bl[a][0] - 1e-9) & (x <= bl[a][1] + 1e-9)
+            return smooth_lines(np.concatenate([smooth_lines(x[on], max_res, protect=cs), x[~on]]), max_res_air,
+                                protect=cs)
+        lines[a] = lateral_lines(a, edges, g_top + g_bot, fixed[a], soft[a], d, d_min, (lo[a], hi[a]), [], smooth)
+    d_min = min([d_min] + [e.res for e in edges])
 
     # z: substrate cells, graded down to the finest lateral cell at each copper plane
     nz = max(int(4 * refine), min(int(8 * refine), int(math.ceil(h / (2 * d)))))
@@ -255,6 +245,9 @@ def plan_open(design, layout, fast: bool = False, refine: float = 1.0) -> tuple[
     zhi = h + air_z + PML_CELLS * max_res_air
     zfix += [zlo, zhi]
     lines["z"] = smooth_lines(_merge(zfix, d_min / 4), max_res_air)
+    diags += check_cells(lines)
+    if any(x.level == "error" for x in diags):
+        return None, diags
 
     end_db = -20.0 if fast else em.end_crit_db
     pl = EMPlan(lines=lines, boundaries=["PML_8"] * 6, ports=ports, h=h, edge_res=d_min, max_res=max_res,

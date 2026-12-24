@@ -12,9 +12,9 @@ Defaults (D36, `layout_params`): G = max(2 (W + 2S), 2 H); Pitch = lambda_g / 20
 (eps_eff ~ (er + 1) / 2), at most 2 mm, at least 2 FP; FD 0.3 mm, FP 0.5 mm, FE 0.5 mm.
 
 Circuit (D31, D37): lines from the 2D cross-section solver with the drawn side grounds as grounded
-conductors (checked against the conformal-mapping CPWG formula); discontinuities are quasi-static
-estimates until EM tables exist (the element says so): open end = extension (W + 2S)/4, short end =
-extension (W + 2S)/8, series gap = two open ends + Cs, step = ideal, curve = centreline length,
+conductors (checked against the conformal-mapping CPWG formula); discontinuities from the
+EM tables of spec §9.5; without one (idealised model) quasi-static estimates, and the element says so: open end = extension (W + 2S)/4, short end =
+extension (W + 2S)/8, series gap = two open ends + Cs, step = its pull-back line, curve = centreline length,
 tee = centreline junction of its arms.
 """
 from __future__ import annotations
@@ -36,7 +36,7 @@ from .base import FLIP, SUBST, Category, ElementType, Param, ParamError, registe
 PI = math.pi
 C0 = 299_792_458.0
 Z_REF = 50.0
-ESTIMATE = "quasi-static estimate (EM-characterised CPWG table pending, D37)"
+ESTIMATE = "quasi-static estimate (no EM-characterised CPWG table used, D37)"
 
 
 def _len(name, doc, required=False):
@@ -86,6 +86,25 @@ def line_zg(freq, subst, w, s, g, lossy=True):
 def cpw_line(freq, subst, w, s, g, length, name, lossy=True):
     from .stripline import lines_network
     return lines_network(freq, stackup_of(subst), strips(w, s, g), length, name, lossy)
+
+
+def em_table(ctx, subst, kind: str, *point):
+    """(H, parameters | None) of the EM-characterised table (spec §9.5) at `point` (already normalised)."""
+    from ..circuit import disc
+    if not ctx.hammerstad:
+        return plane_height(subst), None
+    q, note = disc.lookup("cpw", kind, *point)
+    if note:
+        ctx.note(f"{ctx.name}: {note}")
+    return plane_height(subst), q
+
+
+def _line_net(freq, zc, gl, name):
+    import skrf as rf
+    abcd = np.zeros((len(freq.f), 2, 2), dtype=complex)
+    abcd[:, 0, 0] = abcd[:, 1, 1] = np.cosh(gl)
+    abcd[:, 0, 1], abcd[:, 1, 0] = zc * np.sinh(gl), np.sinh(gl) / zc
+    return rf.Network(frequency=freq, s=rf.network.a2s(abcd, Z_REF), z0=Z_REF, name=name)
 
 
 def default_g(w, s, h) -> float:
@@ -331,6 +350,11 @@ class CPWCURVE(_CPW):
     @classmethod
     def circuit(cls, p, subst, freq, ctx):
         w, s = p["W"], p["S"]
+        h = plane_height(subst)
+        _, q = em_table(ctx, subst, "curve", w / h, s / h, p["Radius"] / (w + 2 * s))
+        if q:
+            z0, g = line_zg(freq, subst, w, s, cls.g_for(p, subst, w, s), cls.lossy(ctx))
+            return _line_net(freq, z0 * q[1], g * q[0] * p["Radius"] * math.radians(abs(p["Angle"])), ctx.name)
         ctx.note(f"CPWCURVE: centreline length, {ESTIMATE}")
         return cpw_line(freq, subst, w, s, cls.g_for(p, subst, w, s), p["Radius"] * math.radians(abs(p["Angle"])),
                         ctx.name, cls.lossy(ctx))
@@ -362,8 +386,13 @@ class CPWOPEN(_CPW):
     def circuit(cls, p, subst, freq, ctx):
         w, s = p["W"], p["S"]
         z0, gm = line_zg(freq, subst, w, s, cls.g_for(p, subst, w, s), cls.lossy(ctx))
-        dl = (w + 2 * s) / 4
-        ctx.note(f"CPWOPEN: open-end extension {dl * 1e3:.3f} mm, {ESTIMATE}")
+        h = plane_height(subst)
+        _, q = em_table(ctx, subst, "open", w / h, s / h)
+        dl = q[0] * h if q else (w + 2 * s) / 4
+        if not q:
+            ctx.note(f"CPWOPEN: open-end extension {dl * 1e3:.3f} mm, {ESTIMATE}")
+        elif p.get("SE") and abs(p["SE"] / s - 1) > 0.5:
+            ctx.note("CPWOPEN: characterised for an end slot equal to S")
         return cm.one_port(freq, z0 / np.tanh(gm * dl), ctx.name)
 
 
@@ -390,8 +419,11 @@ class CPWSHORT(_CPW):
     def circuit(cls, p, subst, freq, ctx):
         w, s = p["W"], p["S"]
         z0, gm = line_zg(freq, subst, w, s, cls.g_for(p, subst, w, s), cls.lossy(ctx))
-        dl = (w + 2 * s) / 8
-        ctx.note(f"CPWSHORT: short-end extension {dl * 1e3:.3f} mm, {ESTIMATE}")
+        h = plane_height(subst)
+        _, q = em_table(ctx, subst, "short", w / h, s / h)
+        dl = q[0] * h if q else (w + 2 * s) / 8
+        if not q:
+            ctx.note(f"CPWSHORT: short-end extension {dl * 1e3:.3f} mm, {ESTIMATE}")
         return cm.one_port(freq, z0 * np.tanh(gm * dl), ctx.name)
 
 
@@ -421,8 +453,14 @@ class CPWGAP(_CPW):
         import skrf as rf
         w, s, gp = p["W"], p["S"], p["Gap"]
         z0, gm = line_zg(freq, subst, w, s, cls.g_for(p, subst, w, s), cls.lossy(ctx))
-        zo = z0 / np.tanh(gm * (w + 2 * s) / 4)
+        h = plane_height(subst)
         er = stackup_of(subst).er[0]
+        _, q = em_table(ctx, subst, "gap", w / h, s / h, gp / h)
+        if q:                                          # Cs scales with the mean permittivity (er + 1) / 2
+            from .stripline import _gap_net
+            return _gap_net(freq, np.tanh(gm * q[0] * h) / z0,
+                            q[1] * 8.8541878e-12 * 4.4 * h * (er + 1) / 5.4, ctx.name)
+        zo = z0 / np.tanh(gm * (w + 2 * s) / 4)
         cs = 8.854e-12 * (er + 1) / 2 * w / PI * math.log(1 / math.tanh(PI * gp / (4 * (w + 2 * s))))
         om = 2 * PI * freq.f
         y = np.zeros((len(om), 2, 2), dtype=complex)
@@ -434,6 +472,9 @@ class CPWGAP(_CPW):
 
 @register
 class CPWSTEP(_CPW):
+    """Step of centre strip and slot. Where the wide side's ground opening is larger, the narrow side's ground is
+    pulled back by its own slot width (D40), so the end face of the wide strip keeps a slot in front of it and
+    cannot meet the ground: the element is that piece of narrow strip (length `pullback`), pin 1 at x = 0."""
     name = "CPWSTEP"
     pins = ("1", "2")
     params = (_len("W1", "centre strip at pin 1", True), _len("S1", "slot at pin 1", True),
@@ -449,12 +490,46 @@ class CPWSTEP(_CPW):
     def geometry(cls, p):
         p = p if "G" in p and "Pitch" in p else cls.layout_params(p, None)
         g = p["G"]
-        lg = LocalGeometry([], {"1": _pin(0, 0, PI, p["W1"], p["S1"], g), "2": _pin(0, 0, 0.0, p["W2"], p["S2"], g)})
+        ln, wn, sn, op = cls.pullback(p)
+        pins = {"1": _pin(0, 0, PI, p["W1"], p["S1"], g), "2": _pin(ln, 0, 0.0, p["W2"], p["S2"], g)}
+        if ln == 0:
+            return LocalGeometry([], pins)
+        if wn / 2 + sn + g <= op:
+            raise ParamError(f"side ground G={g * 1e3:.3g} mm too narrow: the grounds of the two sides do not meet "
+                             f"(needs more than {(op - wn / 2 - sn) * 1e3:.3g} mm)")
+        slots = rect(0, ln, -op, op)
+        ground = rect(0, ln, -(op + g), op + g).difference(rect(-ln, 2 * ln, -op - CLEAR, op + CLEAR))
+        polys = [rect(0, ln, -wn / 2, wn / 2)] + _polys(ground)
+        lg = LocalGeometry(polys, pins, polygon_pins=[{"1", "2"}] + [set() for _ in polys[1:]])
+        lg.ground_polys = list(range(1, len(polys)))
+        lg.vias = fence_vias(p, slots, ground)
         return lg
+
+    @staticmethod
+    def pullback(p):
+        """(length, narrow strip W, its slot S, half ground opening over the length)."""
+        (wn, sn), (ww, sw) = sorted([(p["W1"], p["S1"]), (p["W2"], p["S2"])])
+        op = ww / 2 + sw
+        return (sn if ww > wn and op > wn / 2 + sn + 1e-9 else 0.0), wn, sn, op
 
     @classmethod
     def circuit(cls, p, subst, freq, ctx):
-        ctx.note(f"CPWSTEP: ideal connection at the step, {ESTIMATE}")
+        w1, w2, sl = p["W1"], p["W2"], (p["S1"] + p["S2"]) / 2
+        h = plane_height(subst)
+        ln, wn, sn, op = cls.pullback(p)
+        _, q = em_table(ctx, subst, "step", w1 / h, w2 / h, sl / h)
+        if q:                                          # characterised for S1 = S2 (their mean used otherwise)
+            q = (q[0] + (ln / h if w1 < w2 else 0.0), q[1] + (ln / h if w2 < w1 else 0.0))   # table: beyond pull-back
+            a, b = [cpw_line(freq, subst, w, s, p.get("G") or default_g(w, s, h), d * h, f"{ctx.name}_{i}", cls.lossy(ctx))
+                    if abs(d * h) > 1e-9 else cm.thru(freq, f"{ctx.name}_{i}")
+                    for i, (w, s, d) in enumerate(((w1, p["S1"], q[0]), (w2, p["S2"], q[1])))]
+            out = a ** b
+            out.name = ctx.name
+            return out
+        ctx.note(f"CPWSTEP: strip between the pulled-back grounds, no step reactance, {ESTIMATE}")
+        if ln:
+            return cpw_line(freq, subst, wn, op - wn / 2, p.get("G") or default_g(wn, op - wn / 2, h), ln, ctx.name,
+                            cls.lossy(ctx))
         return cm.thru(freq, ctx.name)
 
 
@@ -497,12 +572,26 @@ class CPWTEE(_CPW):
     def circuit(cls, p, subst, freq, ctx):
         from skrf.circuit import Circuit
         w1, w2, w3, s, g, c, wm, y3 = cls.dims(p, cls.g_for(p, subst, max(p["W1"], p["W2"]), p["S"]))
-        node, ports = [], []
-        for i, (w, ln) in enumerate(((w1, c), (w2, c), (w3, y3)), 1):
+        at_node, ports = [], []
+        h = plane_height(subst)
+        wa = (w1 + w2 + w3) / 3
+        _, q = em_table(ctx, subst, "tee", wa / h, s / h)
+        ex, node = [0.0, 0.0, 0.0], None
+        if q:       # the table holds the arms of the default geometry at H = 1 mm (FE 0.5 mm): keep the excess
+            u, v = min(max(wa / h, 0.4), 2.0), min(max(s / h, 0.15), 0.6)
+            c0, y0 = u / 2 + v + 1.0, u / 2 + v + max(2 * (u + 2 * v), 2.0)
+            ex = [(q[0] - c0) * h, (q[1] - c0) * h, (q[2] - y0) * h]
+            from ..circuit.disc import EPS0, MU0
+            node = q[3] * EPS0 * 4.4 * h * (stackup_of(subst).er[0] + 1) / 5.4, q[4] * MU0 * h
+            if max(w1, w2, w3) > 1.3 * min(w1, w2, w3):
+                ctx.note("CPWTEE: characterised for equal strip widths; their mean is used")
+        for i, (w, ln) in enumerate(((w1, c + ex[0]), (w2, c + ex[1]), (w3, y3 + ex[2])), 1):
             arm = cpw_line(freq, subst, w, s, g, ln, f"{ctx.name}_arm{i}", cls.lossy(ctx))
-            node.append((arm, 0))
+            at_node.append((arm, 0))
             ports.append([(Circuit.Port(freq, f"{ctx.name}_p{i}", z0=Z_REF), 0), (arm, 1)])
-        net = Circuit(ports + [node]).network
+        from .stripline import join
+        net = Circuit(ports + join(freq, at_node, node, ctx.name)).network
         net.name = ctx.name
-        ctx.note(f"CPWTEE: centreline junction of its arms, {ESTIMATE}")
+        if not q:
+            ctx.note(f"CPWTEE: centreline junction of its arms, {ESTIMATE}")
         return net

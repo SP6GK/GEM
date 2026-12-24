@@ -536,7 +536,6 @@ def cmd_antenna(args) -> int:
             print(f"{k}: {title}")
             for o, doc in A.OPTIONS[k].items():
                 print(f"    --opt {o}=...  {doc}")
-        print("planned (M21): bow-tie, Yagi, log-periodic")
         return 0
     try:
         kind = A.canonical_kind(args.type)
@@ -796,7 +795,7 @@ def main(argv: list[str] | None = None) -> int:
     an = sub.add_parser("antenna", help="antenna wizard: patch, dipole (open-board EM, far field)")
     an.add_argument("--list", action="store_true", help="list antenna types and options")
     an.add_argument("--gui", action="store_true", help="open the wizard window (same as Tools > Antenna wizard)")
-    an.add_argument("--type", default="patch", help="patch|dipole (bow-tie, Yagi, log-periodic: M21)")
+    an.add_argument("--type", default="patch", help="patch|dipole|bowtie|yagi|lpda (see --list)")
     an.add_argument("--f0", help="design frequency, e.g. 2.4GHz")
     an.add_argument("--z0", type=float, default=50.0, help="port impedance [Ohm]")
     an.add_argument("--opt", action="append", metavar="'Key=value, ...'", help="options (see --list)")

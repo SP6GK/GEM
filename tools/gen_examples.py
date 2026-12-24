@@ -377,8 +377,20 @@ def antenna_cases():
     ]
 
 
-def write_antennas():
-    for name, d, note in antenna_cases():
+def antenna_cases_2():
+    """M21: bow-tie, Yagi, log-periodic."""
+    return [
+        antenna("V36_bowtie_2g4", "V36 check: bow-tie resonance closed form vs EM, far field (antenna wizard).",
+                FR4, kind="bowtie", f0=2.4e9),
+        antenna("V37_yagi_2g4", "V37 check: 4-element printed Yagi, Zin, gain and front/back, coupled-dipole "
+                "model vs EM (antenna wizard).", FR4, kind="yagi", f0=2.4e9, options={"directors": 2}),
+        antenna("V38_lpda_1g5_3g", "V38 check: log-periodic array on two layers, match and gain over the band vs "
+                "EM (antenna wizard).", FR4, kind="lpda", f0=1.5e9, options={"f2": 3e9}),
+    ]
+
+
+def write_antennas(cases=None):
+    for name, d, note in (cases or antenna_cases()):
         d.write(ROOT / "examples" / name, name, None, None, None, "${KIPRJMOD}/../../kicad/gem_rf.kicad_sym",
                 dated=False, note=note)
         print("wrote", name)
@@ -597,6 +609,9 @@ if __name__ == "__main__":
     if "--couplers" in sys.argv:            # only the coupler-wizard cases
         write_couplers()
         sys.exit(0)
+    if "--antennas2" in sys.argv:           # M21: bow-tie, Yagi, log-periodic
+        write_antennas(antenna_cases_2())
+        sys.exit()
     if "--antennas" in sys.argv:            # only the antenna-wizard cases
         write_antennas()
         sys.exit(0)

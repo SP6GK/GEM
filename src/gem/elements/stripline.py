@@ -24,6 +24,7 @@ import numpy as np
 import skrf as rf
 
 from ..circuit import cross2d as X
+from ..circuit import disc
 from ..circuit import models as cm
 from ..circuit.mtl import abcd_to_s, mtl_abcd
 from ..layout.geometry import LayerVia, LocalGeometry, PinFrame, circle, rect
@@ -107,15 +108,50 @@ def _open_z(freq, stk, layer, w, lossy=True):
     return z0 / np.tanh(g * dl) if dl > 0 else np.full(len(freq.f), 1e15 + 0j)
 
 
-def junction_net(freq, stk, layer, arms, name, lossy=True) -> rf.Network:
-    """Ideal node with one stripline arm (width, length) per pin."""
+def em_table(ctx, stk, layer: int, kind: str, ws, *rest):
+    """EM-characterised parameters (spec §9.5) of a discontinuity between two ground planes: (b, params) or
+    (b, None) where the table does not apply. ws: strip widths (normalised to b here), rest: ratios."""
+    above, below = stk.planes_around(layer)
+    b = plane_spacing(stk, layer)
+    if not (above and below) or not ctx.hammerstad:
+        return b, None
+    p, note = disc.lookup("sl", kind, *[w / b for w in ws], *rest)
+    if note:
+        ctx.note(f"{ctx.name}: {note}")
+    return b, p
+
+
+def join(freq, at_node, node, name) -> list:
+    """skrf connections joining the arm ends `at_node`: one ideal node, or through the junction (C, M)."""
+    if node is None:
+        return [at_node]
+    from ..circuit.disc import node_y
+    n = len(at_node)
+    j = rf.Network(frequency=freq, s=rf.network.y2s(node_y(freq.f, n, *node), Z_REF), z0=Z_REF, name=f"{name}_node")
+    return [[a, (j, i)] for i, a in enumerate(at_node)]
+
+
+def arms_net(freq, stk, layer, arms, name, lossy=True, node=None) -> rf.Network:
+    """Junction of stripline arms (width, length); lengths may be negative (reference-plane shifts). node =
+    (shunt C [F], mutual inductance of adjacent arms [H]) of the junction (spec §9.5); None: ideal."""
+    return junction_net(freq, stk, layer, arms, name, lossy, signed=True, node=node)
+
+
+def table_node(stk, layer, b, c, m) -> tuple[float, float]:
+    """(C, M) of a junction from its normalised table values."""
+    from ..circuit.disc import EPS0, MU0
+    return c * EPS0 * _er(stk, layer) * b, m * MU0 * b
+
+
+def junction_net(freq, stk, layer, arms, name, lossy=True, signed=False, node=None) -> rf.Network:
+    """Node (ideal, or arms_net's `node`) with one stripline arm (width, length) per pin."""
     from skrf.circuit import Circuit
-    node, ports = [], []
+    at_node, ports = [], []
     for i, (w, length) in enumerate(arms, 1):
-        arm = line(freq, stk, layer, w, max(length, 1e-9), f"{name}_arm{i}", lossy)
-        node.append((arm, 0))
+        arm = line(freq, stk, layer, w, length if signed and abs(length) > 1e-9 else max(length, 1e-9), f"{name}_arm{i}", lossy)
+        at_node.append((arm, 0))
         ports.append([(Circuit.Port(freq, f"{name}_p{i}", z0=Z_REF), 0), (arm, 1)])
-    net = Circuit(ports + [node]).network
+    net = Circuit(ports + join(freq, at_node, node, name)).network
     net.name = name
     return net
 
@@ -194,6 +230,11 @@ class SOPEN(_Strip):
     @classmethod
     def circuit(cls, p, subst, freq, ctx):
         stk = _stk(subst, ctx.name)
+        k = _layer(p, stk)
+        b, q = em_table(ctx, stk, k, "open", [p["W"]])
+        if q:
+            z0, g = line_zg(freq, stk, k, p["W"], cls.lossy(ctx))
+            return cm.one_port(freq, z0 / np.tanh(g * q[0] * b), ctx.name)
         ctx.note(f"SOPEN: open-end extension {open_dl(stk, _layer(p, stk), p['W']) * 1e3:.3f} mm, {ESTIMATE}")
         return cm.one_port(freq, _open_z(freq, stk, _layer(p, stk), p["W"], cls.lossy(ctx)), ctx.name)
 
@@ -211,19 +252,29 @@ class SGAP(_Strip):
         stk = _stk(subst, ctx.name)
         k = _layer(p, stk)
         w, s = p["W"], p["S"]
+        b, q = em_table(ctx, stk, k, "gap", [w], s / plane_spacing(stk, k))
+        if q:
+            z0, g = line_zg(freq, stk, k, w, cls.lossy(ctx))
+            return _gap_net(freq, np.tanh(g * q[0] * b) / z0, q[1] * EPS0 * _er(stk, k) * b, ctx.name)
         we = effective_width(stk, k, w)
-        b = plane_spacing(stk, k)
-        er = stk.er[k - 1] if k < stk.n else stk.er[-1]
+        er = _er(stk, k)
         cs = 2 * EPS0 * er * we / PI * math.log(1 / math.tanh(PI * s / (2 * b)))
         zo = _open_z(freq, stk, k, w, cls.lossy(ctx))
-        om = 2 * PI * freq.f
-        ys = 1j * om * cs
-        yp = 1 / zo
-        y = np.zeros((len(om), 2, 2), dtype=complex)
-        y[:, 0, 0] = y[:, 1, 1] = yp + ys
-        y[:, 0, 1] = y[:, 1, 0] = -ys
         ctx.note(f"SGAP: Cs {cs * 1e15:.1f} fF, {ESTIMATE}")
-        return rf.Network(frequency=freq, s=rf.network.y2s(y, Z_REF), z0=Z_REF, name=ctx.name)
+        return _gap_net(freq, 1 / zo, cs, ctx.name)
+
+
+def _er(stk, k: int) -> float:
+    return stk.er[k - 1] if k < stk.n else stk.er[-1]
+
+
+def _gap_net(freq, yp, cs: float, name: str) -> rf.Network:
+    """Pi network: shunt admittance yp on both sides, series capacitance cs."""
+    ys = 1j * 2 * PI * freq.f * cs
+    y = np.zeros((len(freq.f), 2, 2), dtype=complex)
+    y[:, 0, 0] = y[:, 1, 1] = yp + ys
+    y[:, 0, 1] = y[:, 1, 0] = -ys
+    return rf.Network(frequency=freq, s=rf.network.y2s(y, Z_REF), z0=Z_REF, name=name)
 
 
 @register
@@ -240,6 +291,11 @@ class SSTEP(_Strip):
 
     @classmethod
     def circuit(cls, p, subst, freq, ctx):
+        stk = _stk(subst, ctx.name)
+        k = _layer(p, stk)
+        b, q = em_table(ctx, stk, k, "step", [p["W1"], p["W2"]])
+        if q:
+            return arms_net(freq, stk, k, [(p["W1"], q[0] * b), (p["W2"], q[1] * b)], ctx.name, cls.lossy(ctx))
         ctx.note(f"SSTEP: ideal connection at the step, {ESTIMATE}")
         return cm.thru(freq, ctx.name)
 
@@ -256,6 +312,16 @@ class SBEND(_Strip):
     def circuit(cls, p, subst, freq, ctx):
         stk = _stk(subst, ctx.name)
         w, th = p["W"], math.radians(abs(p["Angle"]))
+        if abs(abs(p["Angle"]) - 90) < 1e-9:
+            k = _layer(p, stk)
+            b, q = em_table(ctx, stk, k, "bend", [w], p.get("Miter", 0.0))
+            if q:                                  # T: series-inductance / shunt-capacitance lengths of the line
+                z0, g = line_zg(freq, stk, k, w, cls.lossy(ctx))
+                zs, y = z0 * g * q[0] * b / 2, g * q[1] * b / z0
+                abcd = np.zeros((len(freq.f), 2, 2), dtype=complex)
+                abcd[:, 0, 0] = abcd[:, 1, 1] = 1 + zs * y
+                abcd[:, 0, 1], abcd[:, 1, 0] = zs * (2 + zs * y), y
+                return rf.Network(frequency=freq, s=rf.network.a2s(abcd, Z_REF), z0=Z_REF, name=ctx.name)
         length = w * math.tan(th / 2)              # centreline through the corner (reference planes at the inner corner)
         ctx.note(f"SBEND: centreline line {length * 1e3:.3f} mm, {ESTIMATE}")
         return line(freq, stk, _layer(p, stk), w, max(length, 1e-9), ctx.name, cls.lossy(ctx))
@@ -273,6 +339,16 @@ class SCURVE(_Strip):
     def circuit(cls, p, subst, freq, ctx):
         stk = _stk(subst, ctx.name)
         length = p["Radius"] * math.radians(abs(p["Angle"]))
+        k = _layer(p, stk)
+        b, q = em_table(ctx, stk, k, "curve", [p["W"]], p["Radius"] / p["W"])
+        if q:                                      # electrical / centreline length, impedance ratio
+            z0, g = line_zg(freq, stk, k, p["W"], cls.lossy(ctx))
+            d = q[0] * length
+            zc, sh = z0 * q[1], np.sinh(g * d)
+            abcd = np.zeros((len(freq.f), 2, 2), dtype=complex)
+            abcd[:, 0, 0] = abcd[:, 1, 1] = np.cosh(g * d)
+            abcd[:, 0, 1], abcd[:, 1, 0] = zc * sh, sh / zc
+            return rf.Network(frequency=freq, s=rf.network.a2s(abcd, Z_REF), z0=Z_REF, name=ctx.name)
         ctx.note(f"SCURVE: centreline length, {ESTIMATE}")
         return line(freq, stk, _layer(p, stk), p["W"], length, ctx.name, cls.lossy(ctx))
 
@@ -294,6 +370,11 @@ class STEE(_Strip):
         stk = _stk(subst, ctx.name)
         w1, w2, w3 = p["W1"], p["W2"], p["W3"]
         wm = max(w1, w2)
+        k = _layer(p, stk)
+        b, q = em_table(ctx, stk, k, "tee", [w1, w2, w3])
+        if q:
+            return arms_net(freq, stk, k, [(w, d * b) for w, d in zip((w1, w2, w3), q)], ctx.name, cls.lossy(ctx),
+                            table_node(stk, k, b, q[3], q[4]))
         ctx.note(f"STEE: centreline junction, {ESTIMATE}")
         return junction_net(freq, stk, _layer(p, stk), [(w1, w3 / 2), (w2, w3 / 2), (w3, wm / 2)], ctx.name,
                             cls.lossy(ctx))
@@ -315,6 +396,13 @@ class SCROSS(_Strip):
     def circuit(cls, p, subst, freq, ctx):
         stk = _stk(subst, ctx.name)
         wx, wy = max(p["W2"], p["W4"]), max(p["W1"], p["W3"])
+        k = _layer(p, stk)
+        wa, wb = (p["W1"] + p["W3"]) / 2, (p["W2"] + p["W4"]) / 2
+        b, q = em_table(ctx, stk, k, "cross", [wa, wb])
+        if q:                                      # characterised for W1 = W3, W2 = W4 (means used otherwise)
+            return arms_net(freq, stk, k, [(p["W1"], q[0] * b), (p["W2"], q[1] * b), (p["W3"], q[0] * b),
+                                           (p["W4"], q[1] * b)], ctx.name, cls.lossy(ctx),
+                            table_node(stk, k, b, q[2], q[3]))
         ctx.note(f"SCROSS: centreline junction, {ESTIMATE}")
         return junction_net(freq, stk, _layer(p, stk), [(p["W1"], wx / 2), (p["W2"], wy / 2), (p["W3"], wx / 2),
                                                         (p["W4"], wy / 2)], ctx.name, cls.lossy(ctx))

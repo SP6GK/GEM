@@ -193,8 +193,9 @@ def test_wizard_dipole_resonates_at_f0_in_its_model():
     ee = strip_eeff(2e-3, FR4.h, FR4.er, 2.4e9)[0]
     z = dipole_z(2.4e9, d.element["L"], 0.5e-3, ee)[0]
     assert abs(z.imag) < 0.5
-    with pytest.raises(A.AntennaError, match="M19"):
-        A.canonical_kind("yagi")
+    assert A.canonical_kind("Bow-Tie") == "bowtie" and A.canonical_kind("log-periodic") == "lpda"
+    with pytest.raises(A.AntennaError, match="unknown antenna"):
+        A.canonical_kind("horn")
 
 
 def test_em_tuning_resonance_pick():
@@ -203,6 +204,66 @@ def test_em_tuning_resonance_pick():
     z = 70 + 1j * (f - 2.43e9) / 1e7
     s = (z - 50) / (z + 50)
     assert resonance(f, z, s, 2.4e9, "dipole") == pytest.approx(2.43e9, rel=1e-6)
+
+
+# ---- M21: bow-tie, Yagi, log-periodic ---------------------------------------------------------------
+
+def test_mutual_impedance_textbook_values():
+    """Side-by-side half-wave dipoles (Balanis fig. 8.21): 0.25 / 0.5 / 1 lambda; limit d -> 0 = self."""
+    from gem.circuit import wires as W
+    lam = W.C0 / 3e8
+    for d, z in ((0.25, 40.8 - 28.3j), (0.5, -12.5 - 29.9j), (1.0, 4.0 + 17.7j)):
+        assert W.mutual([3e8], lam / 2, lam / 2, d * lam)[0] == pytest.approx(z, abs=0.1)
+    assert W.mutual([3e8], lam / 2, lam / 2, 0.005 * lam, n=201)[0].real == pytest.approx(73.1, abs=0.3)
+
+
+def test_array_models_directivity():
+    from gem.circuit import wires as W
+    e, lam = np.ones(1), W.C0 / 3e8
+    d, fb = W.directivity(3e8, [1.0], [lam / 2], [0.0], 1.0)
+    assert d == pytest.approx(2.15, abs=0.02) and fb == pytest.approx(0, abs=1e-6)
+    ls, xs = [0.482 * lam, 0.456 * lam, 0.428 * lam], [0, 0.2 * lam, 0.4 * lam]
+    _, i = W.yagi_zin([3e8], ls, xs, 1, 0.017 * lam, e)
+    d, fb = W.directivity(3e8, i[0], ls, xs, 1.0)                  # 3-element Yagi (NBS TN 688: 9.2 dBi)
+    assert 8 < d < 9.5 and fb > 8
+
+
+def test_new_antenna_geometry_and_layers():
+    from gem.layout.placer import place
+    for t, v in (("BOWTIE", {"L": "40mm", "W": "20mm"}), ("YAGI", {"Ld": "44mm", "Lr": "50mm", "Lx": "40mm", "Nd": "2",
+                                                                    "Sr": "22mm", "Sx": "20mm", "W": "2mm"}),
+                 ("LPDA", {"L1": "70mm", "N": "8", "W": "3mm", "Wb": "1.5mm"})):
+        p = REGISTRY[t].resolve_params(v)
+        d = _design([Element("ANT1", t, p, {"1": "a"}, "SUB1")], {"a": Net("a", [("ANT1", "1"), ("P1", "1")])},
+                    [Port(1, "P1", 50.0, "a")], EMSetup(ground="none", far_field="off"))
+        lay, diags = place(d)
+        assert lay is not None and not [str(x) for x in diags if x.level != "info"], t
+        assert (lay.bottom is not None) == (t == "LPDA")
+    # LPDA: the arms of each dipole lie on opposite layers and alternate from dipole to dipole
+    from shapely.geometry import Point
+    g = REGISTRY["LPDA"].geometry(p)
+    ls, xs, _ = REGISTRY["LPDA"].elements(p)
+    assert ls[-1] == pytest.approx(70e-3) and ls[0] == pytest.approx(70e-3 * 0.88 ** 7)
+    for k, (ln, x) in enumerate(zip(ls, xs)):
+        up = Point(x, 0.4 * ln)
+        assert g.polygons[0].contains(up) == (k % 2 == 0) and g.bottom[0].contains(up) == (k % 2 == 1)
+    with pytest.raises(Exception, match="touch"):
+        REGISTRY["LPDA"].resolve_params({"L1": "70mm", "N": "8", "W": "30mm", "Wb": "1.5mm"})
+
+
+@pytest.mark.parametrize("kind,opts", [("bowtie", {}), ("yagi", {"directors": 1}), ("lpda", {"f2": 3.6e9})])
+def test_new_wizard_types_design_and_export(kind, opts, tmp_path):
+    from gem.kicad import load_schematic
+    from gem.synth import antenna as A
+    d = A.synthesize(A.AntennaSpec(kind, 2.4e9 if kind != "lpda" else 1.8e9, options=opts), FR4)
+    design, diags = load_schematic(d.write(tmp_path / kind, kind))
+    assert not [str(x) for x in diags if x.level == "error"] and design.em_setup.ground == "none"
+    assert design.elements[0].type == A.ETYPES[kind]
+    if kind == "bowtie":
+        assert abs(bow := d.circuit_response(np.array([2.39e9, 2.4e9, 2.41e9]))[1]) < 0.4, bow
+    if kind == "yagi":
+        assert d.element["Lr"] > d.element["Ld"] > d.element["Lx"]
+        assert A.redesign(d, scale=1.02).element["Ld"] == pytest.approx(1.02 * d.element["Ld"], rel=1e-6)
 
 
 # ---- EM (fast) --------------------------------------------------------------------------

@@ -285,6 +285,12 @@ def _overlaps(design: Design, elements: list[PlacedElement]) -> list[Diagnostic]
         for rb, pb, nb, lb in pieces[i + 1:]:
             if ra == rb or na & nb or (ra, rb) in seen or la != lb:
                 continue
+            if (na == {"#GND"}) != (nb == {"#GND"}) and pa.distance(pb) < 1e-6:   # also nearly touching corners
+                sig, gnd = (rb, ra) if na == {"#GND"} else (ra, rb)
+                out.append(error(None, f"copper of {sig} is shorted to the ground copper of {gnd}: join different "
+                                       f"CPWG widths with a CPWSTEP or CPWTAPER"))
+                seen.add((ra, rb))
+                continue
             inter = pa.intersection(pb)
             if inter.area > 1e-12:          # > 1 µm²
                 out.append(warning(None, f"copper of {ra} and {rb} overlaps ({inter.area * 1e6:.3g} mm²)"))

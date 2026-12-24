@@ -65,6 +65,7 @@ substrate (§11).
 | D37 | CPWG discontinuities (M20) | Quasi-static estimates now (each element says so), EM-characterised CPWG tables later together with the stripline tables (M19b) (user decision 2026-12-18) |
 | D38 | Transistor matching tool (M22) | From a datasheet load-pull table (f, Zs, Zl, optional P, G, efficiency) typed by the user, a substrate and a **band** (single frequency = special case): input and output networks from **microstrip lines + shunt chip capacitors** (default) or **lines and stubs only** (option), with selectable **multi-section** matching. **Source-to-ground vias** are accounted for: number and diameter are inputs, their inductance is part of the design (user decisions 2026-12-23) |
 | D39 | Milestone order | M19b (EM tables, stripline and CPWG discontinuities) first, then M22 (matching tool), then M21 (antennas part 2) (user 2026-12-23) |
+| D40 | CPWG step geometry (M19b) | The narrow side's side grounds are pulled back by its own slot width, so the end face of the wide strip has a slot in front of it; no taper. Butting the sections shorted the wide strip to the ground whenever W_wide/2 ≥ W_narrow/2 + S (user 2026-12-24) |
 | D23 | Via model (M13) | EM-characterised: Goldfarb–Pucel × k(W/H, D/H) of the line attached to the via, from an openEMS table (§9.1); EM mesher refines the drill and pad (ViaCells, §8.3) (user 2026-11-29) |
 | D22 | Hairpin U-turns (M12) | Curved (one 180° `MCURVE`, EM-characterised) instead of two square `MBEND`s: the Gupta square-corner model has no length and decides a hairpin's centre frequency (V14 +4.1 % vs EM; centreline model −8.7 %). An EM-characterised MBEND table is planned together with the MSTEP table (user 2026-11-29; §13 Q8, Q11) |
 | D18 | Run options (M8) | Any SP/EMSETUP/substrate/element parameter can be overridden without editing the schematic (`--set 'TARGET: Key=value'`, shortcut flags); same parser and validation as the schematic; the API (`gem.options`) is shared with the planned GUI |
@@ -465,6 +466,19 @@ closed-form 1-port estimate, the EM run on an open board (§8.8) is the referenc
   wave impedance (the radiation is into air). Half-wave dipole: 73.1 + j42.5 Ω.
 - KiCad symbols: PATCH (patch over ground), DIPOLE (twin feed, two arms).
 
+**M21 (`gem.circuit.wires`): bow-tie and dipole arrays**, all `ground = "none"`.
+- **BOWTIE** (L, W, We, Gap): triangular arms, gap pin. Model: DIPOLE of the mean width (W + We)/2 and
+  length L + 0.5·W (current path along the slanted edge; the 0.5 is an assumption until fitted to EM).
+- **YAGI** (Ld, Lr, Lx, Nd, Sr, Sx, W, Gap): reflector, gap-fed driven dipole, Nd equal directors on the top
+  copper; beam towards +x. Model: induced-EMF impedance matrix of coupled thin dipoles (self impedance as
+  DIPOLE, mutual impedances integrated numerically in air), passive elements shorted.
+- **LPDA** (L1, Tau, Sigma, N, W, Ws, Wb, Lead, Stub): booms of width Wb on the top and bottom copper form the
+  feeder; the two arms of a dipole are on different layers and swap sides from one dipole to the next (Carrel's
+  crossed feeder). Pin 1 = both booms at the short end, edge port between the layers; beam towards −x (the feed).
+  Model: the same impedance matrix on a crossed line; Z0 and εeff of the paired strips = 2 × microstrip on H/2.
+- Checks of the model: mutual impedance of λ/2 dipoles 40.8 − j28.3 Ω at 0.25 λ and −12.5 − j29.9 Ω at 0.5 λ
+  (textbook values); three-element Yagi 8.6 dBi (NBS design: 9.2 dBi).
+
 ### 6.7 Stripline / multi-layer elements (M19, D31, D34; `gem/elements/stripline.py`)
 | Type | Pins | Parameters | Layout | Circuit model |
 |---|---|---|---|---|
@@ -490,7 +504,7 @@ closed-form 1-port estimate, the EM run on an open board (§8.8) is the referenc
 | `CPWOPEN` | 1 | **W**, **S**, SE=S (end slot) | line extension (W+2S)/4 (estimate) |
 | `CPWSHORT` | 1 | **W**, **S** | short through an extension (W+2S)/8 (estimate) |
 | `CPWGAP` | 1,2 | **W**, **S**, **Gap** | two open ends + Cs (estimate) |
-| `CPWSTEP` | 1,2 | **W1**, **S1**, **W2**, **S2** | ideal (estimate) |
+| `CPWSTEP` | 1,2 | **W1**, **S1**, **W2**, **S2** | line of the narrow strip between the pulled-back grounds (estimate) |
 | `CPWTEE` | 1..3 | **W1**, **W2**, **W3**, **S**, Flip | centreline junction of its arms: main 0 … 2c, c = W3/2 + S + 2 FE, branch to Wm/2 + S + G (estimate) |
 
 - Substrate: MSUB (plane = substrate ground) or STACKUP L1 (nearest plane below).
@@ -500,6 +514,11 @@ closed-form 1-port estimate, the EM run on an open board (§8.8) is the referenc
   overlap check; CPWSHORT's wall also carries pin 1). Fence vias (`Via.fence`) sampled at the pitch
   along the slot boundary offset by FE inside the grounds. Defaults that depend on the design (G from
   H, pitch from f_stop) come from the generic `ElementType.layout_params` hook.
+- `CPWSTEP` (D40): if the wide side's ground opening W_w/2 + S_w exceeds the narrow side's, the element is a piece of
+  narrow strip of length S_n (the narrow side's slot) with the ground opening of the wide side; pin 2 lies at x = S_n.
+  Otherwise its length is 0. G must be wide enough for the grounds of both sides to meet (error).
+- A strip that touches the side ground of another element, or comes within 1 µm of it, is a layout error
+  (CPWG lines of different width joined without CPWSTEP / CPWTAPER).
 - Pins carry `kind="cpw"`, slot width and side-ground width (EM port).
 - Solver checks: zero thickness vs the conformal-mapping CPWG formula (wide grounds): −0.21 … −0.26 % Z0,
   εeff within 0.04 %. Copper thickness matters (35 µm walls: 1.5/0.3 mm on 1.6 mm FR4 53.05 → 50.0 Ω).
@@ -517,8 +536,8 @@ closed-form 1-port estimate, the EM run on an open board (§8.8) is the referenc
 |---|---|---|---|---|
 | V31 50 Ω CPWG, FR4 1.6 mm, W 1.5 / S 0.313 mm, 30 mm | port-line Z0 / εeff; S21 phase 1 / 3 / 5 GHz | 50.0 Ω / 2.711; −59.3 / −177.9 / 63.4° | 49.05 Ω / 2.745; −60.3 / 178.2 / 56.2° | Z0 −1.9 %, εeff +1.3 %; phase grows to 7° at 5 GHz: CPWG on 1.6 mm FR4 is dispersive, the solver quasi-static |
 | CPWG on 0.2 mm (MSUB, and STACKUP L1 over L2), W 0.3 / S 0.179 mm | port-line Z0 / εeff | 50.0 Ω / 2.870 | 49.84 / 2.859 (MSUB), 49.74 / 2.871 (STACKUP) | pass; with the zero-width fence wires: 55 Ω (fence ineffective) |
-| V32 CPWG stub notch (tee + λ/4 at 3 GHz − branch arm − open end) | notch | 3.000 GHz | 3.100 GHz | circuit −3.2 % (tee / open-end estimates, D37) |
-| V33 CPWG with 90° curve on STACKUP L1 | port-line Z0 / εeff; S21 phase 1 / 3 / 5 GHz | 50.0 / 2.870; −38.9 / −116.8 / 165.3° | 50.42 / 2.892; −39.7 / −119.2 / 161.2° | Z0 0.8 %; phase ≤ 2.4° to 3 GHz, 4.1° at 5 GHz (curve estimate) |
+| V32 CPWG stub notch (tee + λ/4 at 3 GHz − branch arm − open end) | notch | 3.132 GHz (estimates: 3.000) | 3.104 GHz | circuit **+0.9 %** with the EM tables (§9.5); −3.4 % with the estimates |
+| V33 CPWG with 90° curve on STACKUP L1 | port-line Z0 / εeff; S21 phase 1 / 3 / 5 GHz | 50.0 / 2.870; −39.4 / −118.2 / 162.9° | 50.42 / 2.892; −39.7 / −119.2 / 161.2° | Z0 0.8 %; phase 1.0° at 3 GHz, 1.7° at 5 GHz with the EM table (R/(W+2S) 3.04 held at 2); estimate 2.3° / 4.0° |
 
   V33 ran 90 min: openEMS' Rennings timestep came out 5× smaller than for V26 (8.6e-15 s) with similar
   smallest cells — not yet understood (curve staircase next to thick copper suspected).
@@ -688,6 +707,17 @@ layout's (V6: 0.0015 mm² from the via circle's polygon).
   smaller than the strip cells is unresolved: a 0.2 mm via on 1.6 mm FR4 under
   a 3.2 mm line had L 35 % low; with it the refine-1 mesh is within 2 % of
   refine 2 for D/H ≥ 0.25 (D/H 0.125: −14 %; refine 2 → 3 within 1 %).
+- **No line may split the cell that holds a copper edge** (`openems.lateral_lines`, shared by the three planners). openEMS makes
+  a cell edge metal when its middle is; a split edge cell moved the copper edge for the electric field only: C 4–14 % high
+  at unchanged L. Slot lines (cell gap/GapCells) and edge lines (cell d) did not coincide, staircase lines fell into edge
+  cells, and the grading of `smooth_lines` split them. Now slot lines start at the edge cells, staircase lines stay
+  out, a too coarse edge cell is refined as a whole; where copper lies on both sides of a coordinate the edge facing a
+  gap (else the longer one) leads; a coarse edge within 1/6 of its cell of a finer one uses that one's line.
+  Check (M19b): stripline bend with miter 0.6 εeff 4.40 (before 4.65–4.79; exact 4.4); CPWG W/H 0.4, S/H 0.6 εeff 2.82, Z0
+  89.3 Ω (before 3.21, 85.0 Ω; 2D solver 2.822, 90.8 Ω). The M22 mesh (2026-12-24) had 8 % of the straight edge length
+  wrong in V12, V34, V35 and 14 % in V18, none in V30: **V12, V18, V34, V35 EM to be repeated**.
+- A cell below **0.1 µm** is an error (`openems.check_cells`): copper parts that almost touch; a 2 nm corner distance
+  gave 26.7 Mcells and a timestep of 4e-19 s, a run that would not end.
 - Neighbouring cells: ratio ≤ **2** (`openems.smooth_lines`); a cell that breaks this, or is larger than the
   maximum, is filled with cells growing by 1.4 from both ends. **Until M19b this rule was not met**: openEMS'
   `SmoothMeshLines` subdivides only cells larger than the global maximum, so layouts with narrow and wide
@@ -875,7 +905,7 @@ EM model from the infinite-ground microstrip set-up to a board in open space:
 | V27 10 dB edge-coupled SCLIN | S41 / S31 / S21 @2 GHz | −10.29 / −37.5 / −0.72 dB | −10.21 / −37.9 / −0.81 dB | **pass** (coupling 0.08 dB) |
 | V28 6 dB offset-broadside SXCLIN, L3 over L4 | S41 @2 GHz; coupling peak | −6.30 dB; −6.29 dB at 1.92 GHz | −6.64 dB; −6.61 dB at 1.89 GHz | **pass** (0.34 dB, −1.6 %): coupling between layers |
 | V29 L1 → SVIA → L3 → SVIA → L6 | S11 1 / 3 / 5 GHz; S21 phase 3 / 5 GHz | −25.8 / −13.2 / −23.4 dB; 54.1° / −148.1° | −27.4 / −26.5 / −18.3 dB; 55.2° / −145.6° | phase ok (≤ 2.5°); match **not** predicted: via model and the L1 MLIN (Hammerstad–Jensen 53.9 Ω for the 2D-solver 50 Ω width on 0.2 mm) are estimates; EM is the reference |
-| V30 STEE + SOPEN λ/4 stub, L3 | notch | 2.930 GHz | 3.040 GHz | circuit **−3.6 %**: planar-waveguide tee / open end (D34: EM tables, M19b) |
+| V30 STEE + SOPEN λ/4 stub, L3 | notch | 2.930 GHz | 3.040 GHz | circuit **−3.6 %**: planar-waveguide tee / open end; with the EM tables (M19b) 3.028 vs 3.038 GHz, **−0.3 %** |
 
   Run times (3.7 Mcells V27: 41 min; V26 3 min, V29 5 min, V30 10 min, V28 20 min) with the DC-free pulse.
   The SVIA pad capacitance first counted the plane under the pad although the anti-pad removes it
@@ -1056,6 +1086,50 @@ normal one). The window draws the cross-section. Checks (tests): microstrip widt
 (GEM's MLIN), stripline width reproduces Cohn's exact Z0 within 0.4 %, CPWG slot synthesis 50 Ω on
 1.5 mm / FR4 → S 0.3136 mm (34 s with a cold solver cache, instant afterwards).
 
+### 9.5 EM-characterised stripline and CPWG discontinuities (M19b, D34, D37; `gem.circuit.disc`)
+`tools/disc_sweep.py` simulates every discontinuity between feeds of its own lines (lossless, T = 0,
+Er 4.4, all ports excited), removes the feeds with the propagation constant of a straight line on the
+same mesh rules, and fits a small equivalent circuit at the element's pins:
+
+| Discontinuity | Fitted parameters |
+|---|---|
+| open, short | line extension d |
+| gap | extension d at both sides, series Cs |
+| step | reference-plane shifts d1, d2 around an ideal impedance step |
+| bend | T network: series-inductance length dl, shunt-capacitance length dc |
+| curve | length relative to the centreline, impedance ratio kz |
+| tee, cross | arm length per pin; at the node a shunt C and a mutual inductance M ≥ 0 between adjacent arms (the current turning the corner takes a shorter path than the one going straight) |
+
+- Lengths are normalised to the plane spacing b (stripline, b = 2 mm, fit band 2.5–8 GHz) or the substrate
+  height H (CPWG, H = 1 mm, 1.5–5 GHz); Cs to ε0·εr·scale. Axes: stripline W/b 0.1–1, gap/b 0.05–0.4, miter
+  0–0.6, R/W 1–3; CPWG W/H 0.4–2, S/H 0.15–0.6, gap/H 0.15–0.6, R/(W+2S) 1–2.
+- Raw data `docs/data/{sl,cpw}_em.json`, tables `gem/circuit/{sl,cpw}_table.py` (`--emit`; a kind with
+  missing cases is left out). `disc.lookup` interpolates multilinearly (log axes) and clamps outside the table with
+  a note. Elements without a table keep the estimates of §6.7 / §6.8 and say so.
+- Tee and cross with arm lengths alone left errors up to 0.14 (W/b = 1); C and M bring them to 0.05 / 0.012.
+  M ≥ 0 selects one of two equivalent solutions, so that interpolation is meaningful.
+- **Stripline check** (elements in full test structures, max |ΔS| up to 4 GHz with b = 2 mm, table ← estimate):
+
+  | | cases of the table (worst) | between its points |
+  |---|---|---|
+  | open | 0.020 ← 0.055 | W/b 0.7: 0.012 ← 0.019 |
+  | gap | 0.027 ← 0.422 | 0.35, gap 0.14: 0.019 ← 0.210 |
+  | step | 0.009 ← 0.036 | 0.18/0.7: 0.013 ← 0.017 |
+  | bend | 0.043 ← 0.138 | 0.7, miter 0.15: 0.014 ← 0.094 |
+  | curve | 0.007 ← 0.051 | 0.35, R/W 2.2: 0.017 ← 0.017 (to 8 GHz 0.020 ← 0.055) |
+  | tee | 0.015 ← 0.197 | 0.35/0.35/0.7: 0.015 ← 0.104; 0.18/0.7/0.35: 0.018 ← 0.092 |
+  | cross | 0.014 ← 0.166 | 0.35/0.7: 0.006 ← 0.095 |
+
+- **CPWG check** (same method, H = 1 mm, max |ΔS| up to 4 GHz, table ← estimate, median over the cases of the table):
+  open 0.027 ← 0.028, short 0.019 ← 0.032, gap 0.012 ← 0.068, step 0.017 ← 0.055, curve 0.019 ← 0.055,
+  tee 0.019 ← 0.060. The worst one-ports (open 1.0/0.3 0.157, short 2.0/0.6 0.127) are not the fit but glitches
+  of the excited port's own line measurement at a standing-wave null. V32 and V33: §6.8.
+
+  V30 (asymmetric stripline, corrected mesh): notch 3.028 GHz, EM 3.038 GHz (−0.3 %; estimates 2.930 GHz, −3.6 %).
+- Limits: symmetric stripline only (an asymmetric one uses its plane spacing); tables hold for Er 4.4 (CPWG gap Cs
+  scaled with (εr + 1)/2); CPWTEE for equal strip widths, CPWSTEP for S1 = S2
+  (its table lengths are what remains beyond the ground pull-back, D40).
+
 ## 10. Outputs
 
 ```
@@ -1231,7 +1305,7 @@ EM run times (4–4.5 GHz, 2 excitations): V14 20 min (0.33 Mcells), V15 41 min
 | M20 | Grounded CPW: CPWLIN/TAPER/CURVE/OPEN/SHORT/GAP/STEP/TEE with side grounds and via fences (D36), 2D-solver line models with grounded strips, discontinuity estimates (D37), CPW ports and fence posts in both EM models, thick copper automatically, footprint GND pads, examples V31–V33 (§6.8) | solver vs conformal mapping; V31–V33 circuit vs EM |
 | M20b | TX line calculator: width ↔ Z0, θ ↔ L for microstrip, stripline, CPWG (CLI `gem txline`, GUI) (§9.4) | microstrip vs MLIN, stripline vs exact, CPWG vs solver |
 | M21 | Antennas, part 2: bow-tie, Yagi (printed, gap-fed driver), log-periodic dipole array on two layers (interleaved elements top/bottom, boom feed, apex gap port between the layers) | each against a published design / EM convergence |
-| M22 | Transistor matching tool from datasheet load-pull data (D38) | networks meet the interpolated targets over the band in the GEM model; at least one design per side checked in EM — implemented, §18: V34 EM worst \|Γ\| 0.134, V35 0.197 (limit 0.2, no margin); chip-body model §6.5 |
+| M22 | Transistor matching tool from datasheet load-pull data (D38) | networks meet the interpolated targets over the band in the GEM model; at least one design per side checked in EM — implemented, §18: V34 EM worst \|Γ\| 0.134 (repeat pending), V35 0.218 on the corrected mesh: **limit 0.2 not met**; chip-body model §6.5 |
 | future PA1 | Nonlinear power transistors (§12.1): own harmonic-balance engine (linear network from GEM circuit / EM Touchstone at each harmonic, Newton on the device-port harmonics), device templates per technology (LDMOS VDMOS/MET-like + Rth; GaN Angelov + Rth, optional trap term; GaAs Angelov/Curtice), power sweeps, Pout / gain / DE / PAE / harmonics / AM-PM, ideal source/load-pull per harmonic with contours | HB matches ngspice long-transient steady state for the same model (community RD16HHF1 VDMOS model) |
 | future PA2 | Datasheet-calibrated models: staged fit (DC → C(V) → bias S-parameters → HB of the datasheet test fixture modelled in GEM, so its harmonic terminations are included); residuals, unconstrained parameters and prediction spread reported; synthetic-truth test (fit from a "datasheet" generated by a known model, compare load-pull away from the fitted points) | Synthetic-truth error quantified; RD16HHF1 bench amplifier (Pout, Id, η, harmonics) vs prediction |
 | future PA3 | Measurement-based extraction with the user's passive load-pull (10:1 VSWR tuner, variable gate/drain supplies): import of tuner/fixture S-parameters at f0/2f0/3f0 for de-embedding, multi-bias S-parameters, low-duty DC IV, load-pull tables; pre-matching fixture design for low-voltage parts (RD16HHF1 needs ≈ 14:1); fit with measured harmonic loads | Model from load-pull data predicts a held-back supply voltage / frequency |
@@ -1747,9 +1821,8 @@ those impedances (a 50 Ω comparison is wrong by up to 2°).
 ## 16. Antenna wizard (M18, D27–D30)
 
 ### 16.1 Overview
-`gem.synth.antenna` (CLI `gem antenna`, GUI `gui/antenna_wizard.py`, Tools > Antenna wizard). Types in
-M18: inset-fed rectangular patch, printed strip dipole; bow-tie, Yagi and log-periodic follow in M19
-(`--type yagi` names the milestone). A design is a GEM schematic: PORT 1 → (feed MLIN) → antenna
+`gem.synth.antenna` (CLI `gem antenna`, GUI `gui/antenna_wizard.py`, Tools > Antenna wizard). Types:
+inset-fed rectangular patch, printed strip dipole (M18); bow-tie, Yagi, log-periodic array (M21, §16.7). A design is a GEM schematic: PORT 1 → (feed MLIN) → antenna
 element, with an EMSETUP for the open board (patch `Ground=board, BoardMargin=λ0/4`; dipole
 `Ground=none, BoardMargin=5mm`) and `FarField=on`; SP sweep 0.5–1.5 f0 (the EM pulse band, §8.5).
 
@@ -1797,6 +1870,16 @@ Both closed forms meet V23/V24's 2 % criterion; tuning converges in one update. 
 consistent with the transmission-line model: the ratio of its lossy to lossless edge resistance
 (118.7 / 321.5 Ω) is 36.9 %, EM 37.1 % — FR4's dielectric loss dominates (efficiency is set at the
 centre-frequency conductivity, §8.1). V25 (free-space dipole) is in §8.8.
+
+### 16.7 Bow-tie, Yagi, log-periodic (M21)
+- **Bow-tie**: end width W = L/2 unless given, feed width 2 mm; L from the model's resonance; EM tuning as the dipole.
+- **Yagi** (option `directors`, 0–8): Lr, Ld, Lx, Sr, Sx maximise directivity minus mismatch loss at the port Z at
+  f0 (penalty below 12 dB front-to-back); EM tuning scales all lengths and spacings by f_res/f0.
+- **Log-periodic** (options `f2`, `tau`, `sigma`, `boom`): Carrel's procedure; f0 = lower band edge, f2 = upper one
+  (default 2·f0); L1 = 1.04 × resonant length at f0; number of dipoles from the active-region bandwidth
+  1.1 + 7.7(1 − τ)²·4σ/(1 − τ); boom width for the smallest mean reflection over the band. One EM run checks the
+  band; there is no tuning loop.
+- EM results: pending (M21 is not finished).
 
 ## 18. Transistor matching tool (M22, D38)
 
@@ -1862,9 +1945,12 @@ the band.
 | Case | worst \|Γ\| circuit | worst \|Γ\| EM | mismatch loss (EM) | |
 |---|---|---|---|---|
 | V34 input | 0.125 | **0.134** | 0.08 dB | met; EM vs circuit 0.015 |
-| V35 output | 0.029 | **0.197** (1880 MHz; 0.072 at 1810) | 0.17 dB | met **with no margin**; EM vs circuit 0.177 |
+| V35 output | 0.029 | **0.218** (1880 MHz; 0.074 at 1810) | 0.21 dB | **not met** (limit 0.2); EM vs circuit 0.198 |
 
-V35 in EM is best at 1720 MHz (|Γ| 0.018 to the mid-band target), about 6 % low: the circuit model still
+V35 was repeated on the corrected mesh (§8.3, 2026-12-24). The first run, on the mesh with 8 % wrong copper edges, gave
+0.197 and was reported as met in M22; that result is withdrawn. V34: repeat on the corrected mesh pending.
+
+V35 in EM is best at 1700 MHz (|Γ| 0.022 to the mid-band target), about 8 % low: the circuit model still
 underestimates large shunt capacitors on a wide, low-impedance line (V34 has 1.2 and 0.2 pF, V35 4.3 and 2 pF).
 Check such output networks in EM. The two example files are the designs EM verified; they were synthesised with the
 body inductance only (§6.5, "L′ only"), so `gen_examples.py --match` now gives slightly different, unverified ones.

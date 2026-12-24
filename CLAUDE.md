@@ -81,6 +81,9 @@ tell the user.
   `.venv/bin/gem match --table FILE --f 1805MHz-1880MHz [--sections N] [--style stubs] [--vias N --via-d D | --ls L]`,
   GUI `gem/gui/match_wizard.py`. Examples V34/V35: `tools/gen_examples.py --match`. `tools/source_vias.py`: EM check of
   the via inductance. Zs/Zl are the impedances the board presents to the device.
+- Stripline / CPWG discontinuity tables (M19b, spec §9.5): `tools/disc_sweep.py sl|cpw docs/data/{sl,cpw}_em.json --refine 1`
+  (resumable, 4 cases at a time), `--analyse FILE`, `--emit sl FILE src/gem/circuit/sl_table.py`; lookup `gem.circuit.disc`.
+  Stop a sweep by process group: killing only the parent leaves its workers running.
 - EM threads per run: environment variable `GEM_EM_THREADS` (default all); use it to run cases side by side.
 - `report.lossless()` keeps Er(f) of an MSUBW only for direct circuit calls; through a netlist the
   MSUBW is rebuilt from its text (TanD=0 -> no dispersion). Check wizard designs on an MSUB with Er(f0).
@@ -110,6 +113,10 @@ tell the user.
 - MUR boundaries and DC content in the pulse stall the energy end criterion: default PML everywhere, pulse 0.1-1 f_max.
 - `SmoothMeshLines` does not limit the ratio of neighbouring cells below its max. cell: use `openems.smooth_lines`
   (M19b; before, narrow strips next to wide ones were up to 15 % off in Z0).
+- Never let a mesh line split the cell that holds a copper edge (C 4-14 % high, M19b): add lateral lines only through
+  `openems.lateral_lines`; `tests/test_mesh.py`. Quick check of any mesh change: stripline eps_eff must equal Er.
+- Characterisation sweeps: check placement diagnostics (shorts!) and use each case's own port-line beta
+  (`disc_sweep.py --reextract` evaluates saved probe files again in seconds).
 - Via fences make openEMS' default timestep 4x too small: designs with fence vias use `SetTimeStepMethod(1)` (CFL).
 - Tight gaps set the smallest cell and therefore the timestep: they dominate run time.
 - A passive MSL port is matched to its *line* impedance (PML), not to the PORT Z: build S

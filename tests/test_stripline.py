@@ -155,7 +155,36 @@ def test_stripline_elements_through_the_engine():
     assert net is not None
     k = int(np.argmin(np.abs(net.s[:, 1, 0])))
     assert net.f[k] == pytest.approx(3.0e9, rel=0.05)              # lambda/4 stub notch near 3 GHz
-    assert any("estimate" in str(x) for x in diags)               # discontinuities say they are estimates
+    assert not any("estimate" in str(x) for x in diags)           # EM-characterised (spec §9.5)
+
+
+def test_discontinuities_without_table_say_estimate(monkeypatch):
+    from pathlib import Path
+    import skrf as rf
+    from gem.circuit import disc
+    from gem.circuit.engine import CircuitContext
+    monkeypatch.setattr(disc, "lookup", lambda *a: (None, None))
+    ctx = CircuitContext("X", Path("."), model="hammerstad")
+    p = REGISTRY["STEE"].resolve_params({"W1": "0.3mm", "W2": "0.3mm", "W3": "0.3mm", "Layer": "L3"})
+    REGISTRY["STEE"].circuit(p, sub6(), rf.Frequency(1e9, 2e9, 3, unit="Hz"), ctx)
+    assert any("estimate" in str(x) for x in ctx.notes)
+
+
+def test_junction_node():
+    """Without C the node conserves current; with C and mutual inductance it stays reciprocal and lossless; the
+    corner path of a cross is electrically shorter than the straight one."""
+    import skrf as rf
+    from gem.circuit.disc import lookup, node_y
+    f = np.array([1e9, 5e9])
+    assert np.abs(node_y(f, 3, 0.0, 1e-11).sum(1)).max() < 1e-6 * np.abs(node_y(f, 3, 0.0, 1e-11)).max()
+    s = rf.network.y2s(node_y(f, 4, 50e-15, 30e-12), 50.0)
+    assert np.allclose(s, s.transpose(0, 2, 1), atol=1e-6)
+    assert np.allclose(np.einsum("fij,fik->fjk", s.conj(), s), np.eye(4), atol=1e-6)
+    assert np.angle(s[1, 1, 0]) > np.angle(s[1, 2, 0])
+    q, note = lookup("sl", "tee", 0.25, 0.5, 0.5)
+    r, _ = lookup("sl", "tee", 0.5, 0.25, 0.5)
+    assert note is None and q[:2] == pytest.approx(r[1::-1]) and q[2:] == pytest.approx(r[2:]) and q[4] >= 0
+    assert lookup("sl", "tee", 0.02, 0.5, 0.5)[1]                    # clamped: says so
 
 
 def test_broadside_coupling_between_layers():

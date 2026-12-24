@@ -114,6 +114,11 @@ def test_pin_planes_lie_on_copper_edge(etype):
         nx, ny = -math.sin(p.heading), math.cos(p.heading)
         seg = LineString([(p.x - nx * p.width / 2, p.y - ny * p.width / 2),
                           (p.x + nx * p.width / 2, p.y + ny * p.width / 2)])
+        if etype == "CPWSTEP" and p.width == max(q.width for q in g.pins.values()):
+            # the wide strip starts at this plane (neighbour): the element's narrow strip must end on it
+            narrow = min(q.width for q in g.pins.values())
+            assert boundary.buffer(1e-9).intersection(seg).length == pytest.approx(narrow, abs=1e-8)
+            continue
         assert boundary.buffer(1e-9).contains(seg), f"{etype} pin plane not on copper edge"
 
 

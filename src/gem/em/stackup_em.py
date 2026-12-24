@@ -22,8 +22,8 @@ import numpy as np
 from shapely.geometry import Point, Polygon, box
 
 from ..diagnostics import Diagnostic, error, warning
-from .openems import (AXIS, C0, MM, PML_CELLS, EMPlan, EMPort, _axis_edges, _fence_lines, _gaps, _lumped_axis,
-                      _merge, _polys, smooth_lines)
+from .openems import (AXIS, C0, MM, PML_CELLS, EMPlan, EMPort, _axis_edges, _gaps, _lumped_axis,
+                      _merge, _polys, check_cells, lateral_lines, smooth_lines)
 
 
 def _mm(geom) -> list[Polygon]:
@@ -137,12 +137,6 @@ def plan_stackup(design, layout, fast: bool = False, refine: float = 1.0):
         verts += v
     d_min = min([d] + [e.res for e in edges])
     fixed = {"x": [lo["x"], hi["x"]], "y": [lo["y"], hi["y"]]}
-    for e in edges:
-        fixed[e.axis] += [e.c - e.out * e.res / 3, e.c + e.out * 2 * e.res / 3]
-    for ax, a, b, cell in gaps:
-        first, last = a + 2 * cell / 3, b - 2 * cell / 3
-        m = max(1, int(round((last - first) / cell)))
-        fixed[ax] += list(np.linspace(first, last, m + 1))
     soft = {"x": [v[0] for v in verts], "y": [v[1] for v in verts]}
     via_cell = math.inf
     for v in layout.layer_vias:
@@ -158,16 +152,11 @@ def plan_stackup(design, layout, fast: bool = False, refine: float = 1.0):
     for p in ports:
         a = p.axis
         fixed[a] += list(np.linspace(p.boundary, p.pos[AXIS[a]], int(math.ceil(p.ext / ext_cell)) + 1))
-    merge_tol = min(d_min, via_cell) / 4
     lines = {}
     for a in "xy":
-        merged = _merge([v for v in fixed[a] if lo[a] - 1e-9 <= v <= hi[a] + 1e-9], merge_tol)
-        for v in sorted(set(soft[a])):
-            if lo[a] < v < hi[a] and np.min(np.abs(merged - v)) >= d / 2:
-                merged = np.sort(np.append(merged, v))
-        merged = _fence_lines(merged, [(v.x if a == "x" else v.y) * MM for v in layout.vias if v.fence],
-                              [v.drill / 2 * MM for v in layout.vias if v.fence])
-        lines[a] = smooth_lines(merged, max_res)
+        lines[a] = lateral_lines(a, edges, gaps, fixed[a], soft[a], d, via_cell, (lo[a], hi[a]),
+                                 [v for v in layout.vias if v.fence], lambda x, c: smooth_lines(x, max_res, protect=c))
+    d_min = min([d] + [e.res for e in edges])
 
     # ---- z: copper faces (and centres), >= 4 cells per dielectric, graded to d_min at the copper
     trace_layers = sorted(k for k, g in layers.items() if g)
@@ -192,6 +181,9 @@ def plan_stackup(design, layout, fast: bool = False, refine: float = 1.0):
     zhi = zl[1] - t / 2 if top_plane else zl[1] + t / 2 + air + PML_CELLS * max_res_air
     zfix = [z for z in zfix if zlo - 1e-9 <= z <= zhi + 1e-9] + [zlo, zhi]
     lines["z"] = smooth_lines(_merge(zfix, min(d_min, t if t > 0 else d_min) / 4), max_res_air)
+    diags += check_cells(lines)
+    if any(x.level == "error" for x in diags):
+        return None, diags
 
     bnd = ["PML_8"] * 4 + ["PEC" if bot_plane else "PML_8", "PEC" if top_plane else "PML_8"]
     end_db = -20.0 if fast else em.end_crit_db

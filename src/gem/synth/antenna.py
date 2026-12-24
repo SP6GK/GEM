@@ -28,7 +28,8 @@ from typing import Any, Callable
 import numpy as np
 
 from ..design import Substrate
-from ..elements.antenna import dipole_z, patch_dl, patch_edge_r, patch_eeff, strip_eeff
+from ..elements.antenna import (LPDA, bowtie_z, dipole_z, lpda_model, paired_strip, patch_dl, patch_edge_r, patch_eeff,
+                                strip_eeff)
 from . import mstrip
 from .chain import Board, Chains, Part, Row, fmt_value, schematic, to_design
 from ..units import Kind, to_si
@@ -36,15 +37,28 @@ from ..units import Kind, to_si
 C0 = 299_792_458.0
 
 KINDS = {"patch": "Rectangular patch, inset microstrip feed",
-         "dipole": "Printed strip dipole, balanced gap feed"}
+         "dipole": "Printed strip dipole, balanced gap feed",
+         "bowtie": "Printed bow-tie dipole, balanced gap feed",
+         "yagi": "Printed Yagi (reflector, driven dipole, directors), balanced gap feed",
+         "lpda": "Log-periodic dipole array, two layers, boom feed"}
 OPTIONS = {
     "patch": {"W": "patch width (default Balanis c/(2 f0) sqrt(2/(er+1)))",
               "margin": "ground plane beyond the patch (default lambda0/4)",
               "notch": "gap beside the inset feed strip (default Wf/3)"},
     "dipole": {"W": "strip width (default 2 mm)", "gap": "feed gap (default 1 mm)",
                "margin": "board beyond the dipole (default 5 mm)"},
+    "bowtie": {"W": "width at the ends (default half the length)", "We": "width at the feed gap (default 2 mm)",
+               "gap": "feed gap (default 1 mm)", "margin": "board beyond the antenna (default 5 mm)"},
+    "yagi": {"directors": "number of directors (default 1)", "W": "strip width (default 2 mm)",
+             "gap": "feed gap (default 1 mm)", "margin": "board beyond the elements (default 5 mm)"},
+    "lpda": {"f2": "highest frequency (default 2 f0; f0 is the lowest)", "tau": "length ratio (default 0.88)",
+             "sigma": "relative spacing (default 0.15)", "W": "width of the longest dipole (default 2.5 mm)",
+             "boom": "boom strip width (default: matched to the port impedance)",
+             "margin": "board beyond the dipoles (default 5 mm)"},
 }
-ALIASES = {"bowtie": "M19", "bow-tie": "M19", "yagi": "M19", "lpda": "M19", "log-periodic": "M19"}
+OPTION_KINDS = {"directors": Kind.INT, "tau": Kind.NUMBER, "sigma": Kind.NUMBER, "f2": Kind.FREQ}
+ALIASES = {"bow-tie": "bowtie", "bow tie": "bowtie", "log-periodic": "lpda", "logperiodic": "lpda", "lpd": "lpda"}
+ETYPES = {"patch": "PATCH", "dipole": "DIPOLE", "bowtie": "BOWTIE", "yagi": "YAGI", "lpda": "LPDA"}
 
 
 class AntennaError(ValueError):
@@ -56,7 +70,7 @@ def canonical_kind(text: str) -> str:
     if t in KINDS:
         return t
     if t in ALIASES:
-        raise AntennaError(f"'{text}' is planned for milestone M19 (bow-tie, Yagi, log-periodic)")
+        return ALIASES[t]
     raise AntennaError(f"unknown antenna type '{text}' (valid: {', '.join(KINDS)})")
 
 
@@ -67,7 +81,7 @@ def parse_options(kind: str, raw: dict[str, str]) -> dict[str, float]:
         key = next((o for o in valid if o.lower() == k.lower()), None)
         if key is None:
             raise AntennaError(f"unknown option '{k}' for {kind} (valid: {', '.join(valid)})")
-        out[key] = float(to_si(v, Kind.LENGTH))
+        out[key] = float(to_si(v, OPTION_KINDS.get(key, Kind.LENGTH)))
     return out
 
 
@@ -90,13 +104,16 @@ class AntennaDesign:
     rows: list[tuple[str, str]]          # table: quantity, value
     notes: list[str] = field(default_factory=list)
     tuned: list[dict] = field(default_factory=list)      # EM tuning history
+    scale: float = 1.0                   # Yagi: common factor of all lengths and spacings
 
     @property
     def etype(self) -> str:
-        return {"patch": "PATCH", "dipole": "DIPOLE"}[self.spec.kind]
+        return ETYPES[self.spec.kind]
 
     def sweep(self, start=None, stop=None, step=None) -> tuple[float, float, float]:
         f0 = self.spec.f0
+        if self.spec.kind == "lpda":                  # a band antenna: f0 ... f2
+            stop = stop or 1.25 * lpda_f2(self.spec)
         stop = stop or 1.5 * f0
         step = step or _nice_step(stop - (start or 0.5 * f0))
         start = start or max(step, math.floor(0.5 * f0 / step) * step)
@@ -268,6 +285,147 @@ def dipole_design(spec: AntennaSpec, sub: Substrate, length: float | None = None
     return AntennaDesign(spec, sub, f"Printed dipole {f0 / 1e9:g} GHz", {"L": l, "W": w, "Gap": gap}, None, em, rows)
 
 
+# ---- bow-tie -------------------------------------------------------------------------
+
+def bowtie_design(spec: AntennaSpec, sub: Substrate, length: float | None = None) -> AntennaDesign:
+    from scipy.optimize import brentq
+    f0, o = spec.f0, spec.options
+    s = sub.at(f0)
+    we, gap, margin = o.get("We") or 2e-3, o.get("gap") or 1e-3, o.get("margin") or 5e-3
+    wide = lambda l: o.get("W") or 0.5 * l                                                    # noqa: E731
+    lam = C0 / f0
+    x = lambda l: float(np.imag(bowtie_z(f0, l, wide(l), we, s))[0])                          # noqa: E731
+    try:
+        l_cf = brentq(x, 0.1 * lam, 0.55 * lam, xtol=1e-7)
+    except ValueError:
+        raise AntennaError("no resonant bow-tie with this width") from None
+    l = length or l_cf
+    w = wide(l)
+    if w > 2 * l:
+        raise AntennaError("the end width must not exceed twice the length")
+    z = complex(bowtie_z(f0, l, w, we, s)[0])
+    rows = [("length end to end", f"{l * 1e3:.3f} mm ({l * f0 / C0:.4f} lambda0)"),
+            ("width at the ends / feed", f"{w * 1e3:.3f} / {we * 1e3:.3f} mm "
+                                         f"(flare {2 * math.degrees(math.atan((w - we) / (l - gap))):.0f} deg)"),
+            ("model Zin at f0", f"{z.real:.1f} {z.imag:+.1f}j Ohm (port {spec.z0:g} Ohm)"),
+            ("board", f"{margin * 1e3:.1f} mm beyond the copper, no ground plane")]
+    if length is not None:
+        rows.insert(1, ("closed-form length", f"{l_cf * 1e3:.3f} mm"))
+    return AntennaDesign(spec, sub, f"Bow-tie antenna {f0 / 1e9:g} GHz", {"L": l, "W": w, "We": we, "Gap": gap}, None,
+                         {"Ground": "none", "BoardMargin": _mm(margin), "FarField": "on"}, rows)
+
+
+# ---- Yagi ------------------------------------------------------------------------------
+
+def yagi_design(spec: AntennaSpec, sub: Substrate, scale: float = 1.0) -> AntennaDesign:
+    """Lengths and spacings maximising the realised forward gain at f0 (coupled-dipole model, port Z);
+    `scale` multiplies them all (EM tuning)."""
+    from scipy.optimize import minimize
+    from ..circuit import wires
+    f0, o = spec.f0, spec.options
+    s = sub.at(f0)
+    w, gap, margin = o.get("W") or 2e-3, o.get("gap") or 1e-3, o.get("margin") or 5e-3
+    nd = int(o.get("directors", 1))
+    if not 0 <= nd <= 8:
+        raise AntennaError("directors must be 0..8")
+    lam = C0 / f0
+    ee = strip_eeff(w, s.h, s.er, f0)
+    ld0 = dipole_length(f0, w, float(ee[0]))
+
+    def arr(q):
+        lr, ld, lx, sr, sx = np.array(q) * np.array([ld0, ld0, ld0, lam, lam])
+        return [lr, ld] + [lx] * nd, [-sr, 0.0] + [(k + 1) * sx for k in range(nd)]
+
+    def perf(q):
+        ls, xs = arr(q)
+        z, i = wires.yagi_zin([f0], ls, xs, 1, w, ee)
+        d, fb = wires.directivity(f0, i[0], ls, xs, float(ee[0]))
+        g = abs((z[0] - spec.z0) / (z[0] + spec.z0))
+        return complex(z[0]), d, fb, 10 * math.log10(max(1 - g * g, 1e-9))
+    lo, hi = np.array([1.0, 0.85, 0.75, 0.12, 0.10]), np.array([1.25, 1.12, 1.0, 0.30, 0.32])
+
+    def cost(q):
+        z, d, fb, m = perf(np.clip(q, lo, hi))
+        return -(d + m) + 0.03 * max(0.0, 12 - fb) + 50 * float(np.sum(np.maximum(q - hi, 0) + np.maximum(lo - q, 0)))
+    best = min((minimize(cost, x0, method="Nelder-Mead", options={"maxiter": 250, "xatol": 1e-3, "fatol": 1e-3})
+                for x0 in ([1.08, 1.0, 0.92, 0.2, 0.15], [1.05, 0.97, 0.88, 0.25, 0.25])), key=lambda r: r.fun)
+    q = np.clip(best.x, lo, hi)
+    z, d, fb, m = perf(q)
+    ls, xs = arr(q)
+    ls, xs = [v * scale for v in ls], [v * scale for v in xs]
+    element = {"Ld": ls[1], "Lr": ls[0], "Lx": ls[2] if nd else ls[1], "Nd": nd, "Sr": -xs[0],
+               "Sx": xs[2] if nd else 0.15 * lam, "W": w, "Gap": gap}
+    rows = [("driven dipole, reflector", f"{ls[1] * 1e3:.3f} mm, {ls[0] * 1e3:.3f} mm at {-xs[0] * 1e3:.3f} mm"),
+            ("directors", f"{nd} x {ls[2] * 1e3:.3f} mm, spacing {xs[2] * 1e3:.3f} mm" if nd else "none"),
+            ("strip width, feed gap", f"{w * 1e3:.3f} mm, {gap * 1e3:.3f} mm"),
+            ("model Zin at f0", f"{z.real:.1f} {z.imag:+.1f}j Ohm (port {spec.z0:g} Ohm)"),
+            ("model directivity, front/back", f"{d:.1f} dBi, {fb:.1f} dB (free-space array; beam towards the directors, +x)"),
+            ("board", f"{(max(xs) - min(xs) + w + 2 * margin) * 1e3:.1f} x {(ls[0] + 2 * margin) * 1e3:.1f} mm, no ground plane")]
+    if scale != 1.0:
+        rows.insert(0, ("EM scale factor", f"{scale:.4f} on all lengths and spacings"))
+    dsg = AntennaDesign(spec, sub, f"Printed Yagi {f0 / 1e9:g} GHz, {nd + 2} elements", element, None,
+                        {"Ground": "none", "BoardMargin": _mm(margin), "FarField": "on"}, rows)
+    dsg.scale = scale
+    return dsg
+
+
+# ---- log-periodic dipole array ------------------------------------------------------------
+
+def lpda_f2(spec: AntennaSpec) -> float:
+    return spec.options.get("f2") or 2 * spec.f0
+
+
+def lpda_design(spec: AntennaSpec, sub: Substrate) -> AntennaDesign:
+    """Carrel's procedure (Balanis 11.4): longest dipole resonant at f0, active-region bandwidth, number of
+    dipoles; boom width matched over the band with the crossed-feeder model."""
+    from scipy.optimize import minimize_scalar
+    f1, f2, o = spec.f0, lpda_f2(spec), spec.options
+    if not 1.1 <= f2 / f1 <= 10:
+        raise AntennaError("lpda: f2 must be 1.1 ... 10 times f0")
+    tau, sig = o.get("tau", 0.88), o.get("sigma", 0.15)
+    if not (0.75 <= tau <= 0.97 and 0.04 <= sig <= 0.22):
+        raise AntennaError("lpda: tau must be 0.75..0.97 and sigma 0.04..0.22")
+    fm = math.sqrt(f1 * f2)
+    s = sub.at(fm)
+    w, margin = o.get("W") or 2.5e-3, o.get("margin") or 5e-3
+    l1 = dipole_length(f1, w, float(strip_eeff(w, s.h, s.er, f1)[0])) * 1.04
+    cot = 4 * sig / (1 - tau)
+    bar = 1.1 + 7.7 * (1 - tau) ** 2 * cot
+    n = max(4, math.ceil(1 + math.log(f2 / f1 * bar) / math.log(1 / tau)))
+    if n > 30:
+        raise AntennaError(f"lpda: {n} dipoles needed (at most 30): lower tau or the band")
+    f = np.linspace(f1, f2, 41)
+    base = {"L1": l1, "Tau": tau, "Sigma": sig, "N": n, "W": w, "Lead": 5e-3, "Stub": 0.0}
+
+    def refl(wb):
+        z, _ = lpda_model({**base, "Wb": wb}, s, f)
+        return np.abs((z - spec.z0) / (z + spec.z0))
+    wlo, whi = max(0.3e-3, 0.15 * s.h), min(6 * s.h, 0.25 * l1 * tau ** (n - 1))
+    if o.get("boom"):
+        wb = o["boom"]
+    else:
+        r = minimize_scalar(lambda u: float(np.mean(refl(math.exp(u)) ** 2)), bounds=(math.log(wlo), math.log(whi)),
+                            method="bounded", options={"xatol": 0.01})
+        wb = math.exp(r.x)
+    element = {**base, "Wb": wb}
+    ls, xs, ws = LPDA.elements(element)
+    g = refl(wb)
+    zb, eb = paired_strip(wb, s.h, s.er)
+    _, cur = lpda_model(element, s, np.array([fm]))
+    from ..circuit import wires
+    d, fb = wires.directivity(fm, cur[0], ls, [-x for x in xs], float(strip_eeff(w, s.h, s.er, fm)[0]))
+    rows = [("band", f"{f1 / 1e9:g}-{f2 / 1e9:g} GHz (active-region factor {bar:.2f})"),
+            ("tau, sigma, dipoles", f"{tau:g}, {sig:g}, {n}"),
+            ("dipole lengths", f"{ls[-1] * 1e3:.2f} ... {ls[0] * 1e3:.2f} mm (width {ws[-1] * 1e3:.2f} ... {ws[0] * 1e3:.2f} mm)"),
+            ("boom strips (top and bottom)", f"{wb * 1e3:.3f} mm wide, {zb:.1f} Ohm, eps_eff {eb:.2f}"),
+            ("model |S11| in the band", f"worst {20 * np.log10(g.max()):.1f} dB, mean {20 * np.log10(np.sqrt(np.mean(g ** 2))):.1f} dB"),
+            ("model directivity, front/back", f"{d:.1f} dBi, {fb:.1f} dB at {fm / 1e9:.3g} GHz (beam towards the feed, -x)"),
+            ("board", f"{(xs[-1] + ws[-1] / 2 + margin) * 1e3:.1f} x {(ls[-1] + 2 * margin) * 1e3:.1f} mm, no ground plane")]
+    ff = " ".join(f"{v / 1e6:.0f}MHz" for v in (f1, fm, f2))
+    return AntennaDesign(spec, sub, f"Log-periodic array {f1 / 1e9:g}-{f2 / 1e9:g} GHz, {n} dipoles", element, None,
+                         {"Ground": "none", "BoardMargin": _mm(margin), "FarField": ff}, rows)
+
+
 def synthesize(spec: AntennaSpec, sub: Substrate) -> AntennaDesign:
     if spec.f0 <= 0 or spec.z0 <= 0:
         raise AntennaError("f0 and Z0 must be positive")
@@ -275,6 +433,8 @@ def synthesize(spec: AntennaSpec, sub: Substrate) -> AntennaDesign:
         return patch_design(spec, sub)
     if spec.kind == "dipole":
         return dipole_design(spec, sub)
+    if spec.kind in ("bowtie", "yagi", "lpda"):
+        return {"bowtie": bowtie_design, "yagi": yagi_design, "lpda": lpda_design}[spec.kind](spec, sub)
     raise AntennaError(f"unknown antenna type '{spec.kind}'")
 
 
@@ -282,6 +442,12 @@ def redesign(d: AntennaDesign, **upd) -> AntennaDesign:
     """Same spec with a changed resonant length / inset (EM tuning); keeps the tuning history."""
     if d.spec.kind == "patch":
         nd = patch_design(d.spec, d.sub, length=upd.get("length"), inset=upd.get("inset"))
+    elif d.spec.kind == "bowtie":
+        nd = bowtie_design(d.spec, d.sub, length=upd.get("length"))
+    elif d.spec.kind == "yagi":
+        nd = yagi_design(d.spec, d.sub, scale=upd.get("scale", d.scale))
+    elif d.spec.kind == "lpda":
+        nd = lpda_design(d.spec, d.sub)
     else:
         nd = dipole_design(d.spec, d.sub, length=upd.get("length"))
     nd.tuned = list(d.tuned)
@@ -293,7 +459,7 @@ def redesign(d: AntennaDesign, **upd) -> AntennaDesign:
 def resonance(f: np.ndarray, z: np.ndarray, s11: np.ndarray, f0: float, kind: str) -> float:
     """Resonance nearest f0: dipole Im Z = 0 (rising, series resonance), patch |S11| minimum
     (parabolic refinement)."""
-    if kind == "dipole":
+    if kind in ("dipole", "bowtie", "yagi"):
         idx = np.where((np.imag(z[:-1]) < 0) & (np.imag(z[1:]) >= 0))[0]
         if len(idx):
             i = idx[int(np.argmin(np.abs(f[idx] - f0)))]
@@ -349,10 +515,16 @@ def em_tune(d: AntennaDesign, workdir: Path, runs: int = 4, tol: float = 0.005, 
             net, sd = simulate(design, layout, pl, run_dir, progress=progress)
         f, s11, z = net.f, net.s[:, 0, 0], net.z[:, 0, 0]
         f0 = d.spec.f0
+        if d.spec.kind == "lpda":                 # broadband: one run, no resonance to tune
+            b = (f >= f0) & (f <= lpda_f2(d.spec))
+            worst = float(20 * np.log10(np.max(np.abs(s11[b]))))
+            d.tuned.append({"run": k, "band": True, "worst_s11_db": worst})
+            progress(f"  run {k}: worst |S11| in the band {worst:.1f} dB")
+            break
         fr = resonance(f, z, s11, f0, d.spec.kind)
         k0 = int(np.argmin(np.abs(f - f0)))
         rec = {"run": k, "f_res": fr, "err": fr / f0 - 1, "s11_f0_db": float(20 * np.log10(abs(s11[k0]))),
-               "L": d.element["L"], "inset": d.element.get("Inset")}
+               "L": d.element.get("L", d.element.get("Ld")), "inset": d.element.get("Inset")}
         if d.spec.kind == "patch":
             zp = _deembed_feed(d, f, z)
             kr = int(np.argmin(np.abs(f - fr)))
@@ -373,6 +545,8 @@ def em_tune(d: AntennaDesign, workdir: Path, runs: int = 4, tol: float = 0.005, 
             r_edge = r_meas / max(c2, 1e-3)
             y_new = inset_for(r_edge, d.spec.z0, l_new)
             d = redesign(d, length=l_new, inset=y_new)
+        elif d.spec.kind == "yagi":
+            d = redesign(d, scale=d.scale * fr / f0)
         else:
             d = redesign(d, length=d.element["L"] * fr / f0)
     return d, net, run_dir
@@ -381,6 +555,8 @@ def em_tune(d: AntennaDesign, workdir: Path, runs: int = 4, tol: float = 0.005, 
 def tuning_text(d: AntennaDesign) -> str:
     if not d.tuned:
         return ""
+    if d.tuned[0].get("band"):
+        return f"EM run (openEMS): worst |S11| in the band {d.tuned[0]['worst_s11_db']:.1f} dB"
     lines = ["EM tuning (openEMS):", "  run  L [mm]    inset [mm]  resonance [GHz]  error    |S11(f0)| [dB]"]
     for r in d.tuned:
         ins = f"{r['inset'] * 1e3:10.3f}" if r.get("inset") is not None else "         -"

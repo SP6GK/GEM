@@ -17,6 +17,7 @@ def load(name):
 
 
 ANTENNAS = ("V23_patch_2g4", "V24_dipole_2g4", "V25_dipole_air")
+ANTENNAS_2 = {"V36_bowtie_2g4": (1.2e9, 3.6e9), "V37_yagi_2g4": (1.2e9, 3.6e9), "V38_lpda_1g5_3g": (0.75e9, 3.75e9)}
 MATCHES = ("V34_pa_input", "V35_pa_output")
 
 
@@ -32,7 +33,16 @@ def test_antenna_example_is_clean(name):
     assert (not em.losses) == (name == "V25_dipole_air")
 
 
-@pytest.mark.parametrize("name", sorted(p.name for p in EXAMPLES.iterdir() if p.is_dir() and p.name not in ANTENNAS + MATCHES))
+@pytest.mark.parametrize("name", ANTENNAS_2)
+def test_printed_antenna_example_is_clean(name):
+    """Bow-tie, Yagi and log-periodic examples (M21): no ground plane, far field on."""
+    d, diags = load(name)
+    assert [str(x) for x in diags if x.level in ("error", "warning")] == []
+    assert d.em_setup.ground == "none" and d.em_setup.far_field
+    assert (d.sweep.start, d.sweep.stop) == pytest.approx(ANTENNAS_2[name])
+
+
+@pytest.mark.parametrize("name", sorted(p.name for p in EXAMPLES.iterdir() if p.is_dir() and p.name not in (*ANTENNAS, *ANTENNAS_2, *MATCHES)))
 def test_example_is_clean(name):
     d, diags = load(name)
     assert [str(x) for x in diags if x.level in ("error", "warning")] == []
