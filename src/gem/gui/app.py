@@ -192,6 +192,7 @@ class App:
         tools.add_command(label="Coupler wizard…", command=self.open_coupler_wizard)
         tools.add_command(label="Antenna wizard…", command=self.open_antenna_wizard)
         tools.add_separator()
+        tools.add_command(label="Transistor matching…", command=self.open_match)
         tools.add_command(label="TX line calculator…", command=self.open_txline)
         menu.add_cascade(label="Tools", menu=tools)
         root.config(menu=menu)
@@ -235,6 +236,8 @@ class App:
             row=4, column=2, sticky="w", padx=2, pady=2)
         ttk.Button(f, text="Antenna wizard…", command=self.open_antenna_wizard).grid(
             row=4, column=3, sticky="w", padx=2, pady=2)
+        ttk.Button(f, text="Transistor matching…", command=self.open_match).grid(
+            row=5, column=2, columnspan=2, sticky="w", padx=2, pady=2)
         ttk.Button(f, text="TX line calculator…", command=self.open_txline).grid(
             row=5, column=1, sticky="w", padx=2, pady=2)
 
@@ -988,6 +991,11 @@ class App:
         from .coupler_wizard import CouplerWizard
         self.coupler_wizard = CouplerWizard(self.root, *self._wizard_hooks(),
                                             start_dir=str(self.sch.parent.parent) if self.sch else "")
+
+    def open_match(self):
+        from .match_wizard import MatchWindow
+        self.match = MatchWindow(self.root, *self._wizard_hooks(),
+                                 start_dir=str(self.sch.parent.parent) if self.sch else "")
 
     def open_txline(self):
         from .txline import TxLineWindow

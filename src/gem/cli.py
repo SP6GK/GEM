@@ -536,7 +536,7 @@ def cmd_antenna(args) -> int:
             print(f"{k}: {title}")
             for o, doc in A.OPTIONS[k].items():
                 print(f"    --opt {o}=...  {doc}")
-        print("planned (M19): bow-tie, Yagi, log-periodic")
+        print("planned (M21): bow-tie, Yagi, log-periodic")
         return 0
     try:
         kind = A.canonical_kind(args.type)
@@ -627,6 +627,43 @@ def cmd_txline(args) -> int:
         print(T.report(line, r, theta, length))
     except (T.TxError, ValueError) as e:
         print(f"gem txline: {e}", file=sys.stderr)
+        return 2
+    return 0
+
+
+def cmd_match(args) -> int:
+    """Transistor matching networks from a datasheet load-pull table (spec §18)."""
+    from .synth import loadpull as L
+    from .synth import matching as M
+    from .synth import mstrip
+    from .synth import report as R
+    from .units import Kind, to_si
+    if args.gui:
+        from .gui.match_wizard import run
+        return run()
+    mm = lambda t: float(to_si(t, Kind.LENGTH)) if t else None                      # noqa: E731
+    try:
+        if not args.table or not args.f:
+            raise M.MatchError("give --table FILE and --f (a frequency or a band f1-f2)")
+        sub = (R.substrate_from_schematic(Path(args.sub_from)) if args.sub_from
+               else R.substrate_from_text(args.sub or R.DEFAULT_SUB, args.sub_type))
+        band = [float(to_si(x.strip(), Kind.FREQ)) for x in args.f.split("-")]
+        spec = M.MatchSpec(L.parse_table(Path(args.table).read_text()), band[0], band[-1], sections=args.sections,
+                           style=args.style, mix=args.mix, z0=args.z0, vias=args.vias, via_d=mm(args.via_d),
+                           via_pitch=mm(args.via_pitch), via_rows=args.via_rows,
+                           ls=float(to_si(args.ls, Kind.IND)) if args.ls else None, lead_w=mm(args.lead_w), lead_l=mm(args.lead_l),
+                           bias=not args.no_bias, dc_block=None if args.no_dc_block else 100e-12, pkg=args.pkg,
+                           wmin=mm(args.wmin), wmax=mm(args.wmax))
+        sides = M.SIDES if args.side == "both" else (args.side,)
+        d = M.design(spec, sub, sides, progress=lambda m: print(m, file=sys.stderr, flush=True))
+        print(M.report(d))
+        if not args.no_write:
+            base = args.name or f"match_{spec.fc / 1e6:.0f}MHz"
+            for side, net in d.nets.items():
+                name = f"{base}_{side}"
+                print(f"wrote {net.write(Path(args.out or '.') / name, name)}")
+    except (ValueError, OSError, mstrip.SynthError) as e:
+        print(f"gem match: {e}", file=sys.stderr)
         return 2
     return 0
 
@@ -759,7 +796,7 @@ def main(argv: list[str] | None = None) -> int:
     an = sub.add_parser("antenna", help="antenna wizard: patch, dipole (open-board EM, far field)")
     an.add_argument("--list", action="store_true", help="list antenna types and options")
     an.add_argument("--gui", action="store_true", help="open the wizard window (same as Tools > Antenna wizard)")
-    an.add_argument("--type", default="patch", help="patch|dipole (bow-tie, Yagi, log-periodic: M19)")
+    an.add_argument("--type", default="patch", help="patch|dipole (bow-tie, Yagi, log-periodic: M21)")
     an.add_argument("--f0", help="design frequency, e.g. 2.4GHz")
     an.add_argument("--z0", type=float, default=50.0, help="port impedance [Ohm]")
     an.add_argument("--opt", action="append", metavar="'Key=value, ...'", help="options (see --list)")
@@ -791,6 +828,36 @@ def main(argv: list[str] | None = None) -> int:
     tx.add_argument("--e", help="electrical length [deg] -> physical length")
     tx.add_argument("--l", help="physical length -> electrical length (phase shift)")
     tx.set_defaults(func=cmd_txline)
+    mt = sub.add_parser("match", help="transistor matching networks from datasheet load-pull data")
+    mt.add_argument("--gui", action="store_true", help="open the tool window (Tools > Transistor matching)")
+    mt.add_argument("--table", metavar="FILE", help="load-pull table: 'f ; Zs ; Zl [; P W ; G dB ; eff %%]' per line, "
+                                                    "optional [power] / [efficiency] sections; f in MHz")
+    mt.add_argument("--f", help="frequency or band, e.g. 1840MHz or 1805MHz-1880MHz")
+    mt.add_argument("--sections", type=int, default=2, help="matching sections per side, 1..4 (default 2)")
+    mt.add_argument("--style", default="caps", choices=("caps", "stubs"),
+                    help="lines + shunt capacitors (default) or lines + open stubs only")
+    mt.add_argument("--mix", type=float, default=0.0, help="0 = maximum power load ... 1 = maximum efficiency load")
+    mt.add_argument("--side", default="both", choices=("both", "input", "output"))
+    mt.add_argument("--vias", type=int, default=0, help="number of source-to-ground vias (0: ideal source ground)")
+    mt.add_argument("--via-d", default="0.3mm", help="source via diameter")
+    mt.add_argument("--via-pitch", help="source via pitch (default 2 x diameter)")
+    mt.add_argument("--via-rows", type=int, help="via rows from the gate to the drain side (default: near-square field)")
+    mt.add_argument("--ls", help="known source inductance, e.g. 5pH (instead of the via estimate)")
+    mt.add_argument("--lead-w", help="width of the pad under the lead (default: width of the first section)")
+    mt.add_argument("--lead-l", default="2mm", help="length of the pad under the lead")
+    mt.add_argument("--wmin", help="narrowest section line (default: the Z0 line width)")
+    mt.add_argument("--wmax", default="12mm", help="widest section line")
+    mt.add_argument("--no-bias", action="store_true", help="no quarter-wave bias feed")
+    mt.add_argument("--no-dc-block", action="store_true", help="no series DC-block capacitor")
+    mt.add_argument("--pkg", default="0603", choices=("0402", "0603", "0805"), help="capacitor package")
+    mt.add_argument("--z0", type=float, default=50.0)
+    mt.add_argument("--sub", help="substrate parameters (default 'Er=4.4, H=1.6mm, T=35um, TanD=0.02')")
+    mt.add_argument("--sub-type", default="MSUB", choices=("MSUB", "MSUBW"))
+    mt.add_argument("--sub-from", metavar="SCH", help="take the substrate from a GEM schematic")
+    mt.add_argument("--name", help="base name of the schematics (<name>_input, <name>_output)")
+    mt.add_argument("-o", "--out", help="parent directory")
+    mt.add_argument("--no-write", action="store_true", help="only print the design")
+    mt.set_defaults(func=cmd_match)
     ls = sub.add_parser("list", help="element types and their parameters")
     ls.add_argument("types", nargs="*", help="only these types (e.g. MSUBW SP)")
     ls.set_defaults(func=cmd_list)

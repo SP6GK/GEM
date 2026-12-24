@@ -123,19 +123,23 @@ def test_branchline_and_wilkinson_centred_in_gem():
 
 
 def test_wilkinson_arms_tuned_on_the_circuit():
-    """Single-section Wilkinson (2-way and tree nodes): input match and isolation nulls within 2 % of
-    f0 in the GEM model (the closed form alone sat 3.5 % high, §13 Q13); multi-section stays closed form."""
+    """Single-section Wilkinson (2-way and tree nodes): input match null within 2 % of f0 in the GEM model
+    (the closed form alone sat 3.5 % high, §13 Q13), isolation null within 3 % and < -30 dB at f0 (the
+    resistor body's reactance, M22, moves the null and cannot be tuned out by the arms); multi-section stays
+    closed form."""
     f = np.linspace(1.7e9, 2.3e9, 241)
     for kw in (dict(), dict(coupling_db=6.0)):
         d = design(kind="wilkinson", **kw)
         assert any("arms tuned on the GEM model" in str(x) for x in d.diags)
         s = d.gem_response(f)
-        for i, j in ((0, 0), (1, 2)):
-            assert abs(f[np.argmin(np.abs(s[:, i, j]))] / F0 - 1) < 0.02, (kw, i, j)
+        for i, j, tol in ((0, 0, 0.02), (1, 2, 0.03)):
+            assert abs(f[np.argmin(np.abs(s[:, i, j]))] / F0 - 1) < tol, (kw, i, j)
+        assert db(s[int(np.argmin(np.abs(f - F0))), 1, 2]) < -30
     d = design(kind="wilkinson", n=4)
     assert sum("arms tuned" in str(x) for x in d.diags) == 1          # identical nodes: tuned once
     s = d.gem_response(f)
-    assert abs(f[np.argmin(np.abs(s[:, 0, 0]))] / F0 - 1) < 0.02
+    m = 20 * np.log10(np.abs(s[:, 0, 0]))                         # tree: a shallow null, 2.5 % low since the resistor body (M22)
+    assert abs(f[np.argmin(m)] / F0 - 1) < 0.03 and m[int(np.argmin(np.abs(f - F0)))] < -25
     assert not any("arms tuned" in str(x) for x in design(kind="wilkinson", sections=2, bw=0.6).diags)
 
 

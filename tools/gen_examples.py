@@ -570,6 +570,28 @@ def write_cpws():
         print("wrote", name)
 
 
+# ---- transistor matching (M22) -----------------------------------------------------------------------
+MATCH_TABLE = """
+[power]
+1810 ; 1.8 - j5.4 ; 3.0 - j1.2 ; 44 ; 19.1 ; 60.9
+1840 ; 1.6 - j5.8 ; 3.0 - j1.2 ; 44 ; 19.6 ; 62.6
+1880 ; 1.8 - j6.1 ; 2.9 - j1.6 ; 44 ; 19.1 ; 60.9
+"""
+
+
+def write_matches():
+    """V34 / V35: input and output network of a 20 W LDMOS stage, 1810-1880 MHz, RO4350B 0.508 mm."""
+    from gem.synth import loadpull as L
+    from gem.synth import matching as M
+    from gem.synth import report as R
+    sub = R.substrate_from_text("Er=3.66, H=0.508mm, T=35um, TanD=0.0037")
+    d = M.design(M.MatchSpec(L.parse_table(MATCH_TABLE), 1.81e9, 1.88e9, sections=2, vias=20, via_pitch=1e-3), sub)
+    print(M.report(d))
+    for name, side in (("V34_pa_input", "input"), ("V35_pa_output", "output")):
+        d.nets[side].write(ROOT / "examples" / name, name, "${KIPRJMOD}/../../kicad/gem_rf.kicad_sym", dated=False)
+        print("wrote", name)
+
+
 if __name__ == "__main__":
     import sys
     if "--couplers" in sys.argv:            # only the coupler-wizard cases
@@ -577,6 +599,9 @@ if __name__ == "__main__":
         sys.exit(0)
     if "--antennas" in sys.argv:            # only the antenna-wizard cases
         write_antennas()
+        sys.exit(0)
+    if "--match" in sys.argv:               # only the transistor matching cases
+        write_matches()
         sys.exit(0)
     if "--cpw" in sys.argv:                 # only the grounded-CPW cases
         write_cpws()

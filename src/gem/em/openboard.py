@@ -21,7 +21,7 @@ from shapely.geometry import Polygon
 
 from ..diagnostics import Diagnostic, error, info, warning
 from .openems import (AXIS, C0, MM, PML_CELLS, EMPlan, EMPort, _axis_edges, _gaps, _lumped_axis, _merge,
-                      _plan_dielectric, _plan_fields, _polys)
+                      _plan_dielectric, _plan_fields, _polys, smooth_lines)
 
 NF2FF_CELLS = 3             # recording box this many cells inside the PML
 FD_OVERSAMPLING = 4         # frequency-domain dumps sampled at 4x the Nyquist rate (as openEMS' TD probes)
@@ -221,11 +221,7 @@ def plan_open(design, layout, fast: bool = False, refine: float = 1.0) -> tuple[
             fixed[ax] += list(c + np.linspace(-r, r, nv + 1))
         d_min = min(d_min, 2 * r / nv)
     merge_tol = d_min / 4
-    from CSXCAD import ContinuousStructure
-    grid = ContinuousStructure().GetGrid()
-    grid.SetDeltaUnit(1e-3)
     lines = {}
-    from CSXCAD.SmoothMeshLines import SmoothMeshLines
     bl = {"x": (board[0], board[2]), "y": (board[1], board[3])}
     for a in "xy":
         merged = _merge([v for v in fixed[a] if lo[a] - 1e-9 <= v <= hi[a] + 1e-9], merge_tol)
@@ -234,9 +230,9 @@ def plan_open(design, layout, fast: bool = False, refine: float = 1.0) -> tuple[
                 merged = np.sort(np.append(merged, v))
         # substrate cells over the board, graded up to the air cell outside it
         inner = merged[(merged >= bl[a][0] - 1e-9) & (merged <= bl[a][1] + 1e-9)]
-        inner = np.asarray(SmoothMeshLines(inner, max_res, 1.4))
+        inner = smooth_lines(inner, max_res)
         outer = merged[(merged < bl[a][0] - 1e-9) | (merged > bl[a][1] + 1e-9)]
-        lines[a] = np.asarray(SmoothMeshLines(np.sort(np.concatenate([inner, outer])), max_res_air, 1.4))
+        lines[a] = smooth_lines(np.concatenate([inner, outer]), max_res_air)
 
     # z: substrate cells, graded down to the finest lateral cell at each copper plane
     nz = max(int(4 * refine), min(int(8 * refine), int(math.ceil(h / (2 * d)))))
@@ -258,9 +254,7 @@ def plan_open(design, layout, fast: bool = False, refine: float = 1.0) -> tuple[
     zlo = -air_z - PML_CELLS * max_res_air
     zhi = h + air_z + PML_CELLS * max_res_air
     zfix += [zlo, zhi]
-    grid.SetLines("z", _merge(zfix, d_min / 4))
-    grid.SmoothMeshLines("z", max_res_air, 1.4)
-    lines["z"] = np.array(grid.GetLines("z"))
+    lines["z"] = smooth_lines(_merge(zfix, d_min / 4), max_res_air)
 
     end_db = -20.0 if fast else em.end_crit_db
     pl = EMPlan(lines=lines, boundaries=["PML_8"] * 6, ports=ports, h=h, edge_res=d_min, max_res=max_res,

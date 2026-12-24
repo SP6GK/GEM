@@ -38,18 +38,25 @@ def series_element(freq: rf.Frequency, z: np.ndarray, name: str) -> rf.Network:
 
 
 def footprint(freq: rf.Frequency, z: np.ndarray, pw: float, pl: float, gap: float, s: Substrate,
-              name: str, gap_model: bool = True) -> rf.Network:
+              name: str, gap_model: bool = True, bw: float | None = None) -> rf.Network:
     """Pad line (pw, pl) - [component z || gap pi-network] - pad line.
 
-    gap_model=False ("ideal" set): the pads' mutual/fringing capacitance is left out.
+    gap_model=False ("ideal" set): the pads' mutual/fringing capacitance and the body are left out.
+    bw: body width; the body is a strip of this width across the gap: its line inductance is in series with z,
+    its line capacitance replaces the pads' open-end fringe (compared with openEMS in spec §6.5).
     """
+    yb = None
+    if gap_model and bw:
+        m = cm.mline_media(freq, bw, s)
+        z = z + 1j * np.imag(m.gamma * m.z0_characteristic) * gap
+        yb = 1j * np.imag(m.gamma / m.z0_characteristic) * gap / 2
     y = _y_series(z)
     if gap_model:
         from . import hammerstad as hm
         cs, c1, c2, _ = hm.gap_caps(freq, pw, pw, gap, s)
         jw = 2j * np.pi * freq.f
-        y[:, 0, 0] += jw * (c1 + cs)
-        y[:, 1, 1] += jw * (c2 + cs)
+        y[:, 0, 0] += jw * cs + (jw * c1 if yb is None else yb)
+        y[:, 1, 1] += jw * cs + (jw * c2 if yb is None else yb)
         y[:, 0, 1] += -jw * cs
         y[:, 1, 0] += -jw * cs
     core = rf.Network(frequency=freq, s=rf.network.y2s(y, Z_REF), z0=Z_REF, name=f"{name}_core")

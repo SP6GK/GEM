@@ -312,9 +312,6 @@ def plan(design: Design, layout: Layout, fast: bool = False,
         b = p.boundary
         fixed[a] += list(np.linspace(b, p.pos[AXIS[a]], int(math.ceil(p.ext / ext_cell)) + 1))
     lines = {}
-    from CSXCAD import ContinuousStructure
-    grid = ContinuousStructure().GetGrid()
-    grid.SetDeltaUnit(1e-3)
     for a in "xy":
         merged = _merge([v for v in fixed[a] if lo[a] - 1e-9 <= v <= hi[a] + 1e-9], merge_tol)
         for v in sorted(set(soft[a])):   # only where they do not create cells below d/2
@@ -322,9 +319,7 @@ def plan(design: Design, layout: Layout, fast: bool = False,
                 merged = np.sort(np.append(merged, v))
         merged = _fence_lines(merged, [(v.x if a == "x" else v.y) * MM for v in layout.vias if v.fence],
                               [v.drill / 2 * MM for v in layout.vias if v.fence])
-        grid.SetLines(a, merged)
-        grid.SmoothMeshLines(a, max_res, 1.4)
-        lines[a] = np.array(grid.GetLines(a))
+        lines[a] = smooth_lines(merged, max_res)
     nz = max(int(4 * refine), min(int(8 * refine), int(math.ceil(h / (2 * d)))))
     dz = h / nz
     if d_min < dz:                       # grade z down to the finest lateral cell at the copper plane
@@ -346,9 +341,7 @@ def plan(design: Design, layout: Layout, fast: bool = False,
     if (em.metal_model == "thick" or thick_auto) and s.t > 0:
         zfix.append(h + s.t * MM)            # top face of thick copper: keep it as its own cell
         ztol = min(ztol, s.t * MM / 2)
-    grid.SetLines("z", _merge(zfix, ztol))
-    grid.SmoothMeshLines("z", max_res_air, 1.4)
-    lines["z"] = np.array(grid.GetLines("z"))
+    lines["z"] = smooth_lines(_merge(zfix, ztol), max_res_air)
 
     def bc(axis, sign):
         return "PML_8" if (pml_all or port_side[(axis, sign)]) else "MUR"
@@ -437,6 +430,39 @@ def _lumped_axis(lp) -> int | None:
     return None
 
 
+def smooth_lines(lines, max_res: float, ratio: float = 2.0, grow: float = 1.4) -> np.ndarray:
+    """Mesh lines through all of `lines` with cells <= max_res and neighbouring cells within `ratio`;
+    cells that break this are filled with cells growing by `grow` from both ends (spec §8.3). openEMS' SmoothMeshLines only subdivides cells larger than max_res and leaves e.g. a
+    0.05 mm cell next to a 0.85 mm one, which put a narrow strip beside a wide one 15 % low in Z0 (M19b)."""
+    x = np.unique(np.asarray(lines, float))
+    if len(x) < 2:
+        return x
+    for _ in range(2000):
+        d = np.diff(x)
+        left, right = np.r_[np.inf, d[:-1]], np.r_[d[1:], np.inf]
+        lim = np.minimum(np.minimum(left, right) * ratio, max_res)
+        bad = np.where(d > lim * (1 + 1e-6))[0]
+        if not len(bad):
+            return x
+        i = bad[int(np.argmax(d[bad] / lim[bad]))]       # worst cell: fill it graded from both ends
+        a, sl, sr = x[i], min(left[i], max_res), min(right[i], max_res)
+        sl, sr = (min(sl, max_res) if np.isfinite(sl) else sr), (sr if np.isfinite(sr) else sl)
+        lo, hi, cl, cr = [], [], min(sl * grow, max_res), min(sr * grow, max_res)
+        while sum(lo) + sum(hi) < d[i]:
+            if cl <= cr:
+                lo.append(cl)
+                cl = min(cl * grow, max_res)
+            else:
+                hi.append(cr)
+                cr = min(cr * grow, max_res)
+        cells = np.array(lo + hi[::-1])
+        if len(cells) == 1:                                 # always make progress
+            cells = np.array([1.0, 1.0])
+        pts = a + np.cumsum(cells) * (d[i] / cells.sum())
+        x = np.unique(np.r_[x, pts[:-1]])
+    return x
+
+
 def _fence_lines(lines: np.ndarray, centres: list[float], radii: list[float]) -> np.ndarray:
     """A fence post (square PEC of the drill) needs one mesh line inside it per axis: add its centre line
     only where no line lies within its radius, so no new cell is smaller than that radius. (Face lines
@@ -468,8 +494,15 @@ def build(design: Design, layout: Layout, pl: EMPlan, excite: int):
     # Pulse spectrum 0.1*f_max .. f_max (-20 dB points). Keeping the DC content low matters:
     # static charge left on the structure is not absorbed by MUR boundaries and stalls
     # the energy end criterion (seen on V5 at -37 dB).
-    fdtd.SetGaussExcite(0.55 * pl.f_max, 0.45 * pl.f_max)
+    # Capacitors isolate conductors from ground (DC blocks, bias decoupling): low-frequency energy stays trapped
+    # there and stalled the end criterion (V35 -12 dB after 28 k steps); a DC-free pulse avoids charging them.
+    floating = any(lp.C for pe in layout.elements for lp in pe.geom.lumped)
+    fdtd.SetGaussExcite(0.55 * pl.f_max, 0.45 * pl.f_max, dc_free=floating)
     fdtd.SetBoundaryCond(pl.boundaries)
+    if any(v.fence for v in layout.vias):
+        # openEMS' default (Rennings) estimate has an outlier at the fence posts: V33 got 8.6e-15 s where
+        # the CFL bound (method 1) is 3.3e-14 s
+        fdtd.SetTimeStepMethod(1)
     csx = ContinuousStructure()
     fdtd.SetCSX(csx)
     grid = csx.GetGrid()
@@ -643,7 +676,7 @@ def simulate(design: Design, layout: Layout, pl: EMPlan, out_dir: Path, progress
         cwd = os.getcwd()
         try:
             with _redirect_fds(log):
-                fdtd.Run(str(sim_dir), cleanup=True, verbose=1)
+                fdtd.Run(str(sim_dir), cleanup=True, verbose=1, numThreads=int(os.environ.get("GEM_EM_THREADS", 0)))
         finally:
             os.chdir(cwd)
         conv = _convergence(log, pl)

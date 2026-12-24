@@ -23,7 +23,7 @@ from shapely.geometry import Point, Polygon, box
 
 from ..diagnostics import Diagnostic, error, warning
 from .openems import (AXIS, C0, MM, PML_CELLS, EMPlan, EMPort, _axis_edges, _fence_lines, _gaps, _lumped_axis,
-                      _merge, _polys)
+                      _merge, _polys, smooth_lines)
 
 
 def _mm(geom) -> list[Polygon]:
@@ -159,9 +159,6 @@ def plan_stackup(design, layout, fast: bool = False, refine: float = 1.0):
         a = p.axis
         fixed[a] += list(np.linspace(p.boundary, p.pos[AXIS[a]], int(math.ceil(p.ext / ext_cell)) + 1))
     merge_tol = min(d_min, via_cell) / 4
-    from CSXCAD import ContinuousStructure
-    grid = ContinuousStructure().GetGrid()
-    grid.SetDeltaUnit(1e-3)
     lines = {}
     for a in "xy":
         merged = _merge([v for v in fixed[a] if lo[a] - 1e-9 <= v <= hi[a] + 1e-9], merge_tol)
@@ -170,9 +167,7 @@ def plan_stackup(design, layout, fast: bool = False, refine: float = 1.0):
                 merged = np.sort(np.append(merged, v))
         merged = _fence_lines(merged, [(v.x if a == "x" else v.y) * MM for v in layout.vias if v.fence],
                               [v.drill / 2 * MM for v in layout.vias if v.fence])
-        grid.SetLines(a, merged)
-        grid.SmoothMeshLines(a, max_res, 1.4)
-        lines[a] = np.array(grid.GetLines(a))
+        lines[a] = smooth_lines(merged, max_res)
 
     # ---- z: copper faces (and centres), >= 4 cells per dielectric, graded to d_min at the copper
     trace_layers = sorted(k for k, g in layers.items() if g)
@@ -196,9 +191,7 @@ def plan_stackup(design, layout, fast: bool = False, refine: float = 1.0):
     zlo = zl[n] + t / 2 if bot_plane else zl[n] - t / 2 - air - PML_CELLS * max_res_air
     zhi = zl[1] - t / 2 if top_plane else zl[1] + t / 2 + air + PML_CELLS * max_res_air
     zfix = [z for z in zfix if zlo - 1e-9 <= z <= zhi + 1e-9] + [zlo, zhi]
-    grid.SetLines("z", _merge(zfix, min(d_min, t if t > 0 else d_min) / 4))
-    grid.SmoothMeshLines("z", max_res_air, 1.4)
-    lines["z"] = np.array(grid.GetLines("z"))
+    lines["z"] = smooth_lines(_merge(zfix, min(d_min, t if t > 0 else d_min) / 4), max_res_air)
 
     bnd = ["PML_8"] * 4 + ["PEC" if bot_plane else "PML_8", "PEC" if top_plane else "PML_8"]
     end_db = -20.0 if fast else em.end_crit_db
@@ -244,6 +237,10 @@ def build_stackup(design, layout, pl: EMPlan, excite: int):
     # and static charge left on them stalled the energy criterion at -31 dB (V27, M19)
     fdtd.SetGaussExcite(0.55 * pl.f_max, 0.45 * pl.f_max, dc_free=True)
     fdtd.SetBoundaryCond(pl.boundaries)
+    if any(v.fence for v in layout.vias):
+        # openEMS' default (Rennings) estimate has an outlier at the fence posts: V33 got 8.6e-15 s where
+        # the CFL bound (method 1) is 3.3e-14 s
+        fdtd.SetTimeStepMethod(1)
     csx = ContinuousStructure()
     fdtd.SetCSX(csx)
     grid = csx.GetGrid()

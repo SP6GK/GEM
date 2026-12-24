@@ -76,6 +76,12 @@ tell the user.
   (`openems._fence_lines`). Examples V31-V33: `tools/gen_examples.py --cpw`.
 - TX line calculator (M20b, spec §9.4): `gem.synth.txcalc`, CLI `.venv/bin/gem txline --type microstrip|stripline|cpwg
   (--z0 50 | --w 1mm) [--s] [--f 2GHz] [--e 90 | --l 10mm]`, GUI Tools > TX line calculator (`gem/gui/txline.py`).
+- Transistor matching (M22, spec §18): `gem.synth.loadpull` (datasheet table, interpolation, source-via inductance bounds),
+  `gem.synth.matching` (line + shunt C / line + stub networks, 1-4 sections, tuned on the GEM model); CLI
+  `.venv/bin/gem match --table FILE --f 1805MHz-1880MHz [--sections N] [--style stubs] [--vias N --via-d D | --ls L]`,
+  GUI `gem/gui/match_wizard.py`. Examples V34/V35: `tools/gen_examples.py --match`. `tools/source_vias.py`: EM check of
+  the via inductance. Zs/Zl are the impedances the board presents to the device.
+- EM threads per run: environment variable `GEM_EM_THREADS` (default all); use it to run cases side by side.
 - `report.lossless()` keeps Er(f) of an MSUBW only for direct circuit calls; through a netlist the
   MSUBW is rebuilt from its text (TanD=0 -> no dispersion). Check wizard designs on an MSUB with Er(f0).
 - Filter wizard (M11, spec §14): `gem.synth` (prototype, mstrip, chain, filter, lowpass/highpass/bandpass/bandstop,
@@ -102,6 +108,9 @@ tell the user.
 ## openEMS pitfalls (learned in M4)
 - `FDTD.Run()` chdirs into the sim dir and `cleanup=True` empties it: use absolute paths, keep logs outside.
 - MUR boundaries and DC content in the pulse stall the energy end criterion: default PML everywhere, pulse 0.1-1 f_max.
+- `SmoothMeshLines` does not limit the ratio of neighbouring cells below its max. cell: use `openems.smooth_lines`
+  (M19b; before, narrow strips next to wide ones were up to 15 % off in Z0).
+- Via fences make openEMS' default timestep 4x too small: designs with fence vias use `SetTimeStepMethod(1)` (CFL).
 - Tight gaps set the smallest cell and therefore the timestep: they dominate run time.
 - A passive MSL port is matched to its *line* impedance (PML), not to the PORT Z: build S
   with line-referenced waves and renormalise (fixed in M7). Validate any port change on a

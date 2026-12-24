@@ -17,6 +17,7 @@ def load(name):
 
 
 ANTENNAS = ("V23_patch_2g4", "V24_dipole_2g4", "V25_dipole_air")
+MATCHES = ("V34_pa_input", "V35_pa_output")
 
 
 @pytest.mark.parametrize("name", ANTENNAS)
@@ -31,13 +32,22 @@ def test_antenna_example_is_clean(name):
     assert (not em.losses) == (name == "V25_dipole_air")
 
 
-@pytest.mark.parametrize("name", sorted(p.name for p in EXAMPLES.iterdir() if p.is_dir() and p.name not in ANTENNAS))
+@pytest.mark.parametrize("name", sorted(p.name for p in EXAMPLES.iterdir() if p.is_dir() and p.name not in ANTENNAS + MATCHES))
 def test_example_is_clean(name):
     d, diags = load(name)
     assert [str(x) for x in diags if x.level in ("error", "warning")] == []
     assert d.substrates["SUB1"].er == 4.4
     assert (d.sweep.stop - d.sweep.start) / (d.sweep.points - 1) == pytest.approx(10e6)   # 10 MHz step
     assert d.sweep.stop in (3e9, 4e9, 4.5e9, 6e9)
+
+
+@pytest.mark.parametrize("name", MATCHES)
+def test_matching_example_is_clean(name):
+    """Transistor matching networks (M22): RO4350B, sweep to twice the band."""
+    d, diags = load(name)
+    assert [str(x) for x in diags if x.level in ("error", "warning")] == []
+    assert d.substrates["SUB1"].er == 3.66 and d.sweep.stop == pytest.approx(3.76e9)
+    assert sum(e.type == "C" for e in d.elements) == 4 and len(d.ports) == 2
 
 
 def test_v5_branchline_topology():

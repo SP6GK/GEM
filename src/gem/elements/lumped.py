@@ -12,9 +12,9 @@ x in [0, PL], gap x in [PL, PL+G], pad 2 x in [PL+G, 2PL+G]; pin 2 at the outer
 edge of pad 2. The component body (lumped element in EM) spans the gap with
 the package body width (at most the pad width).
 
-Circuit model (both sets): pad line (W, PL) - [component || gap pi-network] -
-pad line. The gap pi-network is the MGAP model of the pads ("ideal" set:
-none). Without a substrate or with Pkg=none the component is ideal
+Circuit model (both sets): pad line (W, PL) - [component in a strip of the body
+width across the gap || Cs of the pads' MGAP model] - pad line ("ideal" set: the
+component alone between the pad lines). Without a substrate or with Pkg=none the component is ideal
 (no pads) and cannot be laid out.
 """
 from __future__ import annotations
@@ -118,8 +118,8 @@ class _Lumped(ElementType):
         z = lm.series_impedance(freq, **cls.element_values(p))
         if subst is None or not cls.has_layout(p):
             return lm.series_element(freq, z, ctx.name)
-        pl, g, pw, _ = cls.footprint(p)
-        return lm.footprint(freq, z, pw, pl, g, subst, ctx.name, gap_model=ctx.hammerstad)
+        pl, g, pw, bw = cls.footprint(p)
+        return lm.footprint(freq, z, pw, pl, g, subst, ctx.name, gap_model=ctx.hammerstad, bw=bw)
 
 
 @register
