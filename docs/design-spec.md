@@ -759,7 +759,18 @@ layout's (V6: 0.0015 mm² from the via circle's polygon).
   \|S11\|²+\|S21\|² = 1.1. Examples V1–V12 have ≈50 Ω port lines and were
   affected only at the 0.01 dB level; the M6 gap sweep was redone.)
   Z_L per port is taken from runs where the port is passive (the excited
-  port reads ≈1.5 % high from the excitation near field). With `Excite` a
+  port reads ≈1.5 % high from the excitation near field), averaged with the
+  power that reaches the port as weight; the same line moves V and I of the
+  passive ports to the PORT location, while the excited port uses its own
+  measurement. (Fixed after M22: the runs had equal weights and each run used
+  its own line. A port that is isolated from the excited one measures noise:
+  in V12 at 1 GHz ports 2 and 3 read 35–80 Ω instead of 50.5 Ω, which gave a
+  spike of 0.29 in S. Only structures with three or more ports, several of them
+  excited, are affected: V12, V18 slightly (V5 to be confirmed). Moving the
+  excited port with the passive line as well was tried and rejected: strongly
+  reflecting networks became up to 4 % active (V35). The tee and cross tables
+  were re-evaluated: plane shifts change by ≤ 0.004·H, S by ≤ 0.003, so the
+  tables stay.) With `Excite` a
   subset of ports the matrix is incomplete and is returned referenced to the
   line impedances (warning). Residual \|S11\| of a straight line
   renormalised to its own Z_L: −42…−50 dB from 0.1·f_stop to 0.83·f_stop,
@@ -1228,7 +1239,7 @@ extremum with parabolic refinement; 300-point sweep.
 | V10 | taper pair: S11 peak / max, S21 phase @3 GHz (M6) | — | 1.187 GHz / −7.0 dB / −451.6° | 1.188 GHz / −7.1 dB / −460.0° | pass on S11; phase 1.9 % short (0.5 % from sheet vs 35 µm copper, 1.4 % unexplained: narrow-line εeff or taper staircase) |
 | V12 | Wilkinson (M7): isolation min / S11 @1 GHz / S21 @1 GHz | 0.952 GHz / −28.5 dB / −3.32 dB | 1.001 GHz / −22.6 dB / −3.28 dB | 0.979 GHz / −22.8 dB / −3.40 dB | pass (+2.3 %; arms are 1.57 mm lines, cf. V10 narrow-line phase bias); S21 = S31 and phase balance exact in EM (symmetric layout). S11 is flat (−21…−29 dB over 0.9–1.1 GHz, two shallow minima), so its minimum is not a stable metric; 13 min for 3 excitations, 0.39 Mcells |
 | V12 (M22) | as above, corrected mesh (§8.3), chip body in the circuit model (§6.5): isolation min | — | 1.011 GHz | 0.976 GHz | **not met** (+3.6 %, criterion 3 %): the body was missing before and hid part of the arm-length error |
-| V12 (M19b) | repeated on the mesh with the edge-cell fix (§8.3): isolation min; S11 / S21 @1 GHz | — | 1.011 GHz; −23.0 / −3.28 dB | 0.985 GHz; −18.1 / −3.37 dB | pass (+2.6 %, criterion 3 %); replaces the M22 row, whose mesh had wrong edge cells. S11 now 5 dB higher at 1 GHz in EM than in the circuit (\|ΔS11\| of that order is 0.05) |
+| V12 (M19b) | repeated on the mesh with the edge-cell fix (§8.3): isolation min; S11 / S21 @1 GHz | — | 1.011 GHz; −23.0 / −3.28 dB | 0.985 GHz; −26.2 / −3.38 dB | pass (+2.6 %, criterion 3 %); replaces the M22 row, whose mesh had wrong edge cells. S11 was first given as −18.1 dB: that was a one-point error of the port evaluation at 1 GHz (isolated port, §8.4), not of the design; corrected from the saved probe data |
 | V11 | 90° MCURVE R=6 mm (R/W≈2) S11 @1.5 / 3 GHz, S21 phase | ideal: −52.7 / −46.7 dB, −393.1° | M7 curve model: −31.3 / −26.9 dB, −390.7° | −29.9 / −29.0 dB, −393.4° (3× mesh; 1×: −29.2 / −27.8 dB) | S11 within 1.4 dB at 1.5 GHz, 2.1 dB at 3 GHz (outside the 0.5–2.5 GHz fit band): pass in band. Phase: the curve itself is 4 % shorter than its centreline in EM (3× mesh: kθ 0.974, extrapolated 0.961); the straight feeds are 0.5 % longer in EM than in the circuit (V1), which leaves the curve model ≈1° from EM at 3 GHz — the ideal model's 0.3° match was two errors cancelling |
 
 Mesh note (M6): staircased diagonal/curved edges converge slowly — at the
@@ -1800,7 +1811,7 @@ MSUBW, 2 GHz design; EM default mesh, port 1 excited, V18 also port 2).
 | V19 branch-line | S11 / S41 null; S21, S31 @f0; ∠S31−∠S21 | 2.02 / 2.01 GHz; −3.26, −3.57 dB; −90.0° | 1.99 / 1.99 GHz; −3.10, −3.76 dB; −90.0° | **pass** (−1.5 / −1.0 %; 0.2 dB) |
 | V20 rat-race | Δ (S41) null; S21, S31 @f0; phase; S11 @f0 | 2.00 GHz; −3.34, −3.26 dB; 0.0°; −29.9 dB | 1.96 GHz; −3.33, −3.24 dB; 1.4°; −35.3 dB | **pass** (−2.0 %; 0.02 dB) |
 | V18 Wilkinson | S11 / S32 null; S21, S31 @f0; S11, S32 @f0 | 1.99 / 1.97 GHz; −3.33 dB; −39.4, −30.9 dB | 1.83 / 1.87 GHz; −3.38 dB; −25.2, −28.6 dB | **fail**: nulls −8.0 / −5.1 % (mesh 1×; see the M16 analysis); split exact |
-| V18 (M19b), mesh with the edge-cell fix (§8.3) | S11 / S32 null; S21, S11 @f0 | 1.99 / 2.02 GHz; −3.33, −40.1 dB | 1.86 / 1.88 GHz; −3.38, −24.8 dB | still **fail**: nulls −6.6 / −6.5 %; EM moved by < 1 % against the previous mesh, so the 14 % wrong edge cells were not the cause |
+| V18 (M19b), mesh with the edge-cell fix (§8.3) | S11 / S32 null; S21, S11 @f0 | 1.99 / 2.02 GHz; −3.33, −40.1 dB | 1.83 / 1.89 GHz; −3.38, −24.7 dB | still **fail**: nulls −8.1 / −6.4 %; EM moved by ≤ 1 % against the previous mesh, so the 14 % wrong edge cells were not the cause (port evaluation as corrected in §8.4) |
 | V22 Wilkinson 1:4 | S11 null; S11, S_k1 @f0; phase spread | 1.97 GHz; −27.3 dB; −6.66 dB; 0° | 1.81 GHz; −18.5 dB; −6.67…−6.92 dB; 2.0° | split / phase pass; match null −8 % (as V18) |
 | V21 coupler 10 dB, C comp. | S31 @f0; S31 peak; S41 @f0; directivity @f0 / min 1.6–2.4 GHz | −10.02 dB; 2.16 GHz; −30.6 dB; 20.6 / 18.5 dB | −10.27 dB; 1.61 GHz; −30.0 dB; 19.7 / 18.8 dB | directivity **pass**; coupling at f0 0.25 dB low; coupling peak 25 % low in EM (§13 Q14) |
 

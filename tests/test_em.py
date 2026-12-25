@@ -6,7 +6,7 @@ from types import SimpleNamespace
 import numpy as np
 import pytest
 
-from gem.em.openems import _waves
+from gem.em.openems import _line_mean, _waves
 
 EXAMPLES = Path(__file__).resolve().parents[1] / "examples"
 
@@ -29,6 +29,20 @@ openems = pytest.importorskip("openEMS")
 
 
 @pytest.mark.skipif(shutil.which("kicad-cli") is None, reason="kicad-cli not installed")
+def test_line_mean_ignores_isolated_runs():
+    """A port isolated from the excited one measures noise as its line impedance (V12 at 1 GHz: 35-80 ohm)."""
+    f = np.ones(3)
+    excited = (False, 51.3 * f, 21j * f, 1.0 * f)
+    good = (True, 50.5 * f, 20j * f, 1e-1 * f)
+    isolated = (True, np.array([50.5, 80, 35]), np.array([20j, 35j, 5j]), np.array([1e-1, 1e-6, 1e-6]))
+    z, gamma = _line_mean([excited, good, isolated])
+    assert np.allclose(z, 50.5, rtol=1e-3) and np.allclose(gamma, 20j, rtol=1e-3)
+    z, _ = _line_mean([excited])                     # only its own run: nothing else to use
+    assert np.allclose(z, 51.3)
+    z, _ = _line_mean([excited, (True, 50.5 * f, 20j * f, 0 * f)])     # no signal at all: finite
+    assert np.all(np.isfinite(z))
+
+
 def test_v1_em_smoke(tmp_path):
     """Fast EM run of the 50 ohm line: port-line Z0/eps_eff and S21 phase vs the circuit model."""
     import warnings

@@ -128,6 +128,10 @@ tell the user.
 - A passive MSL port is matched to its *line* impedance (PML), not to the PORT Z: build S
   with line-referenced waves and renormalise (fixed in M7). Validate any port change on a
   non-50 Ω line between 50 Ω ports: |S11|²+|S21|² must be 1.
+- Port line data (Z, gamma) of a port isolated from the excited one is noise: average runs power-weighted
+  (`openems._line_mean`, spec §8.4), keep the excited port's own line for its own plane shift. One-point spikes in S
+  of a multi-port are the symptom. `simulate(..., reuse=True)` re-evaluates saved probe files in seconds, but only if
+  they were made with the present mesh: `docs/data/tee_em_runs` is still the M16 mesh, older than `tee_em.json`.
 - Via EM characterisation (M13, ~25 min at refine 2): `.venv/bin/python tools/via_sweep.py docs/data/via_em.json
   --via-cells 4 --refine 2`, then `--emit docs/data/via_em.json src/gem/circuit/via_table.py`. A via ending a
   line is a 1-port with |S11|~1: never de-embed with the excited port's own line measurement (biased, glitches

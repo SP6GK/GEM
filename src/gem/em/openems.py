@@ -16,6 +16,7 @@ import sys
 from contextlib import contextmanager
 from dataclasses import dataclass, field, replace
 from pathlib import Path
+from types import SimpleNamespace
 
 import numpy as np
 import skrf as rf
@@ -733,14 +734,24 @@ def _redirect_fds(path: Path):
             os.close(saved[1])
 
 
-def _vi_ref(port, ext_m: float):
-    """Voltage and current (into the structure) at the PORT reference plane from the probe data."""
+def _vi_ref(port, ext_m: float, line: tuple | None = None):
+    """Voltage and current (into the structure) at the PORT reference plane from the probe data. `line`:
+    (Z_line, gamma) of the port section, default as measured in this run."""
     shift = ext_m - port.measplane_shift * 1e-3        # metres from measurement plane to reference plane
-    gamma = 1j * port.beta                              # alpha + j beta of the port line
-    zl = port.Z_ref                                     # measured line impedance
+    zl, gamma = line if line is not None else (port.Z_ref, 1j * port.beta)      # gamma = alpha + j beta
     v, i = port.uf_tot, port.if_tot
     ch, sh = np.cosh(gamma * shift), np.sinh(gamma * shift)
     return v * ch - i * zl * sh, i * ch - v / zl * sh
+
+
+def _line_mean(runs: list[tuple]) -> tuple[np.ndarray, np.ndarray]:
+    """(Z_line, gamma) of a port from its runs (passive?, Z_line, gamma, power at the port). Runs where the port
+    was passive are preferred (the excited port reads ~1.5 % high). They are weighted with the power that reaches
+    the port: an isolated port, or a port behind a notch, measures noise (Wilkinson V12: 35-80 ohm for 50.5 ohm)."""
+    pick = [r for r in runs if r[0]] or runs
+    w = np.array([r[3] for r in pick]) + 1e-300
+    w = w / w.sum(axis=0)
+    return tuple(sum(wk * r[q] for wk, r in zip(w, pick)) for q in (1, 2))
 
 
 def _waves(port, ext_m: float, z0):
@@ -777,7 +788,8 @@ def simulate(design: Design, layout: Layout, pl: EMPlan, out_dir: Path, progress
     # impedance, not to the PORT Z. S is therefore computed with each port's measured line
     # impedance as reference (a = 0 at passive ports) and renormalised to the PORT Z at the end.
     vi: dict[int, dict[int, tuple]] = {}       # excitation j -> port number -> (v, i) at the reference plane
-    zmeas: dict[int, list] = {p.number: [] for p in pl.ports}   # (passive?, Z_line, gamma) per run
+    zmeas: dict[int, list] = {p.number: [] for p in pl.ports}   # (passive?, Z_line, gamma, power) per run
+    probes: dict[int, dict[int, SimpleNamespace]] = {}          # excitation j -> port number -> probe spectra
     field_inc: dict[int, np.ndarray] = {}      # excited port -> incident power wave at pl.field_f
     for j in excite:
         sim_dir = out_dir / f"port_{j}"
@@ -795,13 +807,16 @@ def simulate(design: Design, layout: Layout, pl: EMPlan, out_dir: Path, progress
         conv = _convergence(log, pl)
         if conv:
             diags.append(warning(None, f"EM port {j}: {conv}"))
-        vi[j] = {}
+        probes[j] = {}
         for p, op in zip(pl.ports, ports):
             op.CalcPort(str(sim_dir), f)
-            vi[j][p.number] = _vi_ref(op, p.ext * 1e-3)
+            probes[j][p.number] = SimpleNamespace(uf_tot=np.array(op.uf_tot), if_tot=np.array(op.if_tot),
+                                                  Z_ref=np.array(op.Z_ref), beta=np.array(op.beta),
+                                                  measplane_shift=op.measplane_shift)
             if port_raw is not None and p.number == j:
                 port_raw[j] = (np.array(op.uf_tot), np.array(op.if_tot), p.ext * 1e-3 - op.measplane_shift * 1e-3)
-            zmeas[p.number].append((p.number != j, np.array(op.Z_ref), 1j * np.array(op.beta)))
+            zmeas[p.number].append((p.number != j, np.array(op.Z_ref), 1j * np.array(op.beta),
+                                    np.abs(op.uf_tot * op.if_tot)))
         if j == excite[0]:
             k = int(np.argmin(abs(f - (f[0] + f[-1]) / 2)))
             for p, op in zip(pl.ports, ports):
@@ -818,12 +833,13 @@ def simulate(design: Design, layout: Layout, pl: EMPlan, out_dir: Path, progress
     if pl.field_f:
         from .fields import write_meta
         diags.append(info(None, f"EM fields: {write_meta(out_dir, pl, layout, field_inc)}"))
-    # line impedance per port: prefer runs where the port was passive (the excited port reads ~1.5 % high)
-    zline, lines_out = {}, {}
-    for num, runs in zmeas.items():
-        pick = [r for r in runs if r[0]] or runs
-        zline[num] = np.mean([np.real(r[1]) for r in pick], axis=0)
-        lines_out[num] = (np.mean([r[1] for r in pick], axis=0), np.mean([r[2] for r in pick], axis=0))
+    lines_out = {num: _line_mean(runs) for num, runs in zmeas.items()}
+    zline = {num: np.real(z) for num, (z, _) in lines_out.items()}
+    ext = {p.number: p.ext * 1e-3 for p in pl.ports}
+    # the excited port is moved with its own measured line (using the passive one makes strongly reflecting ports
+    # up to 4 % active, V35); its own measurement always has signal, that of an isolated passive port has not
+    for j, ops in probes.items():
+        vi[j] = {num: _vi_ref(op, ext[num], None if num == j else lines_out[num]) for num, op in ops.items()}
     if port_lines is not None:
         port_lines.update(lines_out)
     for j in excite:
