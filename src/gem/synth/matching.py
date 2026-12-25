@@ -2,7 +2,8 @@
 
 Input and output networks between the device leads and Z0, synthesised over a band:
 
-* "caps"  - N sections of microstrip line + shunt chip capacitor (to a via), default;
+* "lines" - N sections of microstrip line in cascade, rectangular blocks without shunt elements (D42);
+* "caps"  - N sections of microstrip line + shunt chip capacitor (to a via);
 * "stubs" - N sections of microstrip line + shunt open stub (lines and stubs only).
 
 Order from the device: lead pad line - [bias feed tee] - section 1..N - (step) - Z0 line [DC block].
@@ -29,10 +30,11 @@ from .chain import Board, Part, schematic, to_design
 
 C0 = 299_792_458.0
 SIDES = ("input", "output")
-STYLES = {"caps": "microstrip lines + shunt capacitors", "stubs": "microstrip lines + open stubs"}
+STYLES = {"lines": "microstrip lines only", "caps": "microstrip lines + shunt capacitors",
+          "stubs": "microstrip lines + open stubs"}
 C_ESL = 0.3e-9                  # H, chip capacitor series inductance (0603, typical)
 STEP_MAX = 5.0                   # largest width ratio of a step the synthesis aims for
-STEP_EM = 17.5                   # largest one checked against EM (V13, spec §11)
+STEP_EM = 17.5                   # largest one checked against EM (V13, spec §11); limit of the line-only networks
 STEP_GAP = 0.35                 # line between a shunt tee and a width step, in line widths (step touching: +0.2 nH)
 CAP_W = {"0402": 0.62e-3, "0603": 0.95e-3, "0805": 1.45e-3}      # pad width (gem.elements.lumped)
 
@@ -47,7 +49,8 @@ class MatchSpec:
     f1: float
     f2: float                       # = f1: single frequency
     sections: int = 2
-    style: str = "caps"
+    sections_out: int | None = None  # output network (None: as `sections`)
+    style: str = "lines"
     mix: float = 0.0                # 0 maximum power load ... 1 maximum efficiency load
     z0: float = 50.0
     vias: int = 0                   # source vias (0: source ideally grounded, e.g. soldered to a carrier)
@@ -71,6 +74,20 @@ class MatchSpec:
     def fc(self) -> float:
         return 0.5 * (self.f1 + self.f2)
 
+    def count(self, side: str) -> int:
+        return self.sections_out if side == "output" and self.sections_out is not None else self.sections
+
+    @property
+    def step_max(self) -> float:
+        """Largest width step aimed for: line-only networks need the wide steps, that is how they transform."""
+        return STEP_EM if self.style == "lines" else STEP_MAX
+
+    @property
+    def length_weight(self) -> float:
+        """Mismatch |Gamma| that one wavelength of board is worth when candidates are compared: many line-only
+        networks of very different length match equally well."""
+        return 0.1 if self.style == "lines" else 0.02
+
 
 @dataclass
 class Network:
@@ -79,7 +96,7 @@ class Network:
     sub: Substrate
     w: list[float]
     l: list[float]
-    x: list[float]                  # shunt capacitance [F] or stub length [m] per section
+    x: list[float]                  # shunt capacitance [F] or stub length [m] per section (lines: empty)
     ws: float                       # stub width (stubs) or capacitor pad width (caps)
     target: np.ndarray              # (F,) wanted impedance at the lead, source vias included
     f: np.ndarray = None
@@ -120,9 +137,12 @@ class Network:
             out.append(Part("MTEE", {"W1": cur, "W2": cur, "W3": wb, "Flip": 1},
                             hang={"3": [Part("MLIN", {"W": wb, "L": lb}), Part("MSTEP", {"W1": wb, "W2": pw}),
                                         *cap(47e-12, pw)]}))
-        for k, (w, ln, x) in enumerate(zip(self.w, self.l, self.x)):
+        for k, (w, ln) in enumerate(zip(self.w, self.l)):
             go(w)
             out.append(Part("MLIN", {"W": w, "L": ln}))
+            if s.style == "lines":
+                continue
+            x = self.x[k]
             sh = cap(x, self.ws) if s.style == "caps" else [Part("MLIN", {"W": self.ws, "L": x}),
                                                              Part("MOPEN", {"W": self.ws}, pin_out=None)]
             out.append(Part("MTEE", {"W1": w, "W2": w, "W3": self.ws}, hang={"3": sh}))
@@ -157,6 +177,12 @@ class Network:
                      sweep_value=f"Start={step / 1e6:g}MHz, Stop={stop / 1e6:g}MHz, Step={step / 1e6:g}MHz",
                      z1=s.z0, z2=s.z0, lines=lines)
 
+    def lead_text(self) -> str:
+        """Label of the device port: a lead with the impedance the board presents there, not a 50 ohm port."""
+        k = len(self.f) // 2
+        z, (lead, sym) = self.z[k], (("gate", "Zs") if self.side == "input" else ("drain", "Zl"))
+        return f"{lead}: {sym} = {z.real:.1f} {'-' if z.imag < 0 else '+'} j{abs(z.imag):.1f} Ω\n({self.f[k] / 1e6:g} MHz)"
+
     def simulate(self, f: np.ndarray, model: str = "hammerstad"):
         """skrf network (P1 lead, P2 = Z0) of the GEM circuit model."""
         from ..circuit.engine import simulate
@@ -182,7 +208,7 @@ class Network:
         self.loss_db = -10 * np.log10(np.abs(s[:, 1, 0]) ** 2 / (1 - np.abs(g) ** 2))
         return self
 
-    def port_return_loss(self) -> np.ndarray:
+    def port_s11(self) -> np.ndarray:
         """|S| at the Z0 port with the device end terminated in the conjugate of the target (lossy model)."""
         s = self.simulate(self.f).s
         zt = np.conj(self.target)
@@ -244,6 +270,9 @@ class _Fast:
             z = z + 1j * self.om * C_ESL + 1 / (1j * self.om * s.dc_block)
         z = self.lines(z, one * self.w50, one * 3e-3)
         for k in reversed(range(n)):
+            if s.style == "lines":
+                z = self.lines(z, w[:, k], ln[:, k])
+                continue
             if s.style == "caps":
                 zs = 1 / (1j * self.om * x[:, k, None]) + 1j * self.om * (C_ESL + self.lvia)
                 zs = self.lines(zs, one * self.ws, one * 1.0e-3)
@@ -264,11 +293,13 @@ def _search(fm: _Fast, target: np.ndarray, n: int, keep: int, seed: int = 1):
     from scipy.optimize import least_squares
     s = fm.spec
     rng = np.random.default_rng(seed)
-    lmin = max(1.5e-3, fm.ws * 1.2)
+    lines = s.style == "lines"
+    lmin = 1.5e-3 if lines else max(1.5e-3, fm.ws * 1.2)
     xlo, xhi = (0.3e-12, 60e-12) if s.style == "caps" else (1e-3, 0.23 * fm.lam)
-    lo = np.r_[np.full(n, math.log(fm.wmin)), np.full(n, math.log(lmin)), np.full(n, math.log(xlo))]
-    hi = np.r_[np.full(n, math.log(fm.wmax)), np.full(n, math.log(max(0.24 * fm.lam, 2 * lmin))),
-               np.full(n, math.log(xhi))]
+    nx = 0 if lines else n                     # line-only sections may have to turn the impedance by more than 90 deg
+    lo = np.r_[np.full(n, math.log(fm.wmin)), np.full(n, math.log(lmin)), np.full(nx, math.log(xlo))]
+    hi = np.r_[np.full(n, math.log(fm.wmax)), np.full(n, math.log(max((0.45 if lines else 0.24) * fm.lam, 2 * lmin))),
+               np.full(nx, math.log(xhi))]
     split = lambda p: (np.exp(p[..., :n]), np.exp(p[..., n:2 * n]), np.exp(p[..., 2 * n:]))    # noqa: E731
 
     def gam(p):
@@ -276,7 +307,7 @@ def _search(fm: _Fast, target: np.ndarray, n: int, keep: int, seed: int = 1):
         return (z - target) / (z + np.conj(target))
     pool = []
     for _ in range(6):
-        p = lo + (hi - lo) * rng.random((8000, 3 * n))
+        p = lo + (hi - lo) * rng.random((8000, len(lo)))
         g = np.max(np.abs(gam(p)), axis=1)
         i = np.argsort(g)[:8]
         pool += [p[j] for j in i]
@@ -285,7 +316,7 @@ def _search(fm: _Fast, target: np.ndarray, n: int, keep: int, seed: int = 1):
     def steps(q):
         """Excess of the width steps (section to section, last to the Z0 line) over the step model's range."""
         lw = np.r_[q[:n], math.log(fm.w50)]
-        return np.maximum(np.abs(np.diff(lw)) - math.log(STEP_MAX * 0.98), 0.0)
+        return np.maximum(np.abs(np.diff(lw)) - math.log(s.step_max * 0.98), 0.0)
 
     def res(q):
         g = gam(q[None])[0]
@@ -298,7 +329,7 @@ def _search(fm: _Fast, target: np.ndarray, n: int, keep: int, seed: int = 1):
         g = float(np.max(np.abs(gam(r.x[None])[0])))
         size = float(np.exp(r.x[n:2 * n]).sum())
         if all(np.max(np.abs(r.x - o[2])) > 0.15 for o in found):
-            found.append((g + 0.02 * size / fm.lam + 0.1 * float(steps(r.x).sum()), g, r.x))
+            found.append((g + s.length_weight * size / fm.lam + 0.1 * float(steps(r.x).sum()), g, r.x))
     found.sort(key=lambda t: t[0])
     return [split(t[2]) for t in found[:keep]]
 
@@ -315,21 +346,23 @@ def _polish(net: Network, fm: _Fast, snap: bool = True) -> Network:
     """Tune lengths and capacitors on the GEM model; capacitors to E24, lengths once more."""
     from scipy.optimize import least_squares
     n = len(net.w)
-    caps = net.spec.style == "caps"
-    lmin = max(1.0e-3, 0.2 * net.ws)
+    style, step_max = net.spec.style, net.spec.step_max
+    caps, lines = style == "caps", style == "lines"
+    lmin = 1.0e-3 if lines else max(1.0e-3, 0.2 * net.ws)
 
     def run(free_x):
         """Lengths and shunt elements (free_x) or lengths and widths (capacitors fixed at E24)."""
         lo = np.log(np.full(n, lmin))
-        hi = np.log(np.full(n, 0.4 * fm.lam))
+        hi = np.log(np.full(n, (0.5 if lines else 0.4) * fm.lam))
         if free_x:
             second = np.array(net.x)
             lo = np.r_[lo, np.log(second / 3)]
             hi = np.r_[hi, np.log(np.minimum(second * 3, np.inf if caps else 0.24 * fm.lam))]
         else:
             second = np.array(net.w)
-            lo = np.r_[lo, np.log(np.maximum(second / 1.4, fm.wmin * 0.999))]
-            hi = np.r_[hi, np.log(np.minimum(second * 1.4, fm.wmax * 1.001))]
+            k = 2.5 if lines else 1.4
+            lo = np.r_[lo, np.log(np.maximum(second / k, fm.wmin * 0.999))]
+            hi = np.r_[hi, np.log(np.minimum(second * k, fm.wmax * 1.001))]
         p0 = np.log(np.r_[net.l, second])
 
         def put(p):
@@ -346,13 +379,13 @@ def _polish(net: Network, fm: _Fast, snap: bool = True) -> Network:
             g = (net.z - net.target) / (net.z + np.conj(net.target))
             a = np.abs(g)
             g = g * (0.3 + a / (a.max() + 1e-9))
-            r = np.array([math.log(max(u, v) / min(u, v) / STEP_MAX) for u, v in zip(net.w, net.w[1:] + [fm.w50])])
+            r = np.array([math.log(max(u, v) / min(u, v) / step_max) for u, v in zip(net.w, net.w[1:] + [fm.w50])])
             return np.r_[g.real, g.imag, 0.3 * np.maximum(r + 0.02, 0)]
         # 1 % steps: the netlist rounds dimensions to 1 um, 0.1 % of a short line; 8 evaluations did not converge
         r = least_squares(res, np.clip(p0, lo + 1e-6, hi - 1e-6), bounds=(lo, hi), diff_step=1e-2, max_nfev=25)
         put(r.x)
         net.evaluate()
-    run(True)
+    run(not lines)
     if caps and snap:
         net.x = [e24(c) for c in net.x]
         run(False)
@@ -390,7 +423,7 @@ class MatchDesign:
                 out["p_hi"] = self.t.p_w * 10 ** (-(k0 * ml + o.loss_db) / 10)
                 out["p_lo"] = self.t.p_w * 10 ** (-(k1 * ml + o.loss_db) / 10)
         if i is not None:
-            out["rl_db"] = -20 * np.log10(np.maximum(i.port_return_loss(), 1e-6))
+            out["s11_db"] = 20 * np.log10(np.maximum(i.port_s11(), 1e-6))
             out["in_loss_db"], out["in_mismatch_db"] = i.loss_db, LP.loss_db(i.gamma)
         if self.t.gain_db is not None and self.dgain is not None and o is not None and i is not None:
             out["gain_db"] = (self.t.gain_db + self.dgain - i.loss_db - out["in_mismatch_db"] - o.loss_db
@@ -401,7 +434,7 @@ class MatchDesign:
 def design(spec: MatchSpec, sub: Substrate, sides=SIDES, progress=lambda m: None, starts: int = 2) -> MatchDesign:
     if spec.style not in STYLES:
         raise MatchError(f"style '{spec.style}' must be one of {', '.join(STYLES)}")
-    if not 1 <= spec.sections <= 4:
+    if not all(1 <= spec.count(side) <= 4 for side in SIDES):
         raise MatchError("sections must be 1..4")
     if spec.f1 <= 0 or spec.f2 < spec.f1 or spec.f2 / spec.f1 > 2:
         raise MatchError("band: need 0 < f1 <= f2 <= 2 f1")
@@ -438,9 +471,9 @@ def design(spec: MatchSpec, sub: Substrate, sides=SIDES, progress=lambda m: None
     nets = {}
     for side in sides:
         target = zs if side == "input" else zl
-        progress(f"{side}: searching {spec.sections}-section networks ...")
-        best = None
-        for k, (w, ln, x) in enumerate(_search(fm, target, spec.sections, starts), 1):
+        progress(f"{side}: searching {spec.count(side)}-section networks ...")
+        best, low = None, 0.0
+        for k, (w, ln, x) in enumerate(_search(fm, target, spec.count(side), starts), 1):
             net = Network(side, spec, sub, list(w), list(ln), list(x), fm.ws, target, f=f)
             progress(f"{side}: tuning start {k} on the GEM model ...")
             try:
@@ -450,8 +483,9 @@ def design(spec: MatchSpec, sub: Substrate, sides=SIDES, progress=lambda m: None
             except (MatchError, mstrip.SynthError) as e:
                 notes.append(("warning", f"{side}: a start failed: {e}"))
                 continue
-            if best is None or net.worst < best.worst:
-                best = net
+            cost = net.worst + (spec.length_weight * sum(net.l) / fm.lam if spec.style == "lines" else 0.0)
+            if best is None or cost < low:
+                best, low = net, cost
             if best.worst < 0.03:
                 break
         if best is None:
@@ -474,9 +508,10 @@ def report(d: MatchDesign) -> str:
     fz = lambda z: f"{z.real:.2f}{z.imag:+.2f}j"                                             # noqa: E731
     for side, n in d.nets.items():
         out.append(f"{side} network ({len(n.w)} section(s), {STYLES[s.style]}), from the device:")
-        for k, (w, ln, x) in enumerate(zip(n.w, n.l, n.x), 1):
-            sh = (f"C {x * 1e12:.3g} pF" if s.style == "caps" else f"stub {n.ws * 1e3:.2f} x {x * 1e3:.2f} mm")
-            out.append(f"  {k}: line W {w * 1e3:.3f} mm, L {ln * 1e3:.3f} mm; shunt {sh}")
+        for k, (w, ln) in enumerate(zip(n.w, n.l)):
+            sh = ("" if s.style == "lines" else f"; shunt C {n.x[k] * 1e12:.3g} pF" if s.style == "caps" else
+                  f"; shunt stub {n.ws * 1e3:.2f} x {n.x[k] * 1e3:.2f} mm")
+            out.append(f"  {k + 1}: line W {w * 1e3:.3f} mm, L {ln * 1e3:.3f} mm{sh}")
         out.append("    f [MHz]   target [ohm]    presented [ohm]  |G|    mismatch  network loss [dB]")
         for k, f in enumerate(d.t.f):
             out.append(f"  {f / 1e6:9.1f}  {fz(n.target[k]):>13s}  {fz(n.z[k]):>15s}  {n.gamma[k]:.3f}  "
@@ -484,10 +519,10 @@ def report(d: MatchDesign) -> str:
     out.append("estimates over the band (not a nonlinear simulation):")
     rng = lambda a: f"{np.min(a):.1f} ... {np.max(a):.1f}"                                    # noqa: E731
     if "p_lo" in p:
-        out.append(f"  output power at the 50 ohm port: {np.min(p['p_lo']):.0f} ... {np.max(p['p_hi']):.0f} W "
+        out.append(f"  output power at the {s.z0:g} ohm port: {np.min(p['p_lo']):.0f} ... {np.max(p['p_hi']):.0f} W "
                    f"(table {rng(d.t.p_w)} W; drop = {d.t.k_drop[0]:.1f}-{d.t.k_drop[1]:.1f} x mismatch loss)")
-    if "rl_db" in p:
-        out.append(f"  input return loss: {rng(p['rl_db'])} dB (if the gate impedance is the conjugate of Zs)")
+    if "s11_db" in p:
+        out.append(f"  input return loss (S11 at the {s.z0:g} ohm port): {rng(p['s11_db'])} dB (if the gate impedance is the conjugate of Zs)")
     if "gain_db" in p:
         out.append(f"  gain: {rng(p['gain_db'])} dB (table {rng(d.t.gain_db)} dB, incl. vias, losses, mismatch)")
     out += [f"  {lv}: {m}" for lv, m in d.notes]

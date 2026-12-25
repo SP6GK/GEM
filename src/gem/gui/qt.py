@@ -62,6 +62,13 @@ QTabWidget::pane {{ border: 1px solid {BORDER}; top: -1px; }}
 QTabBar::tab {{ background: {BG}; color: {MUTED}; padding: 5px 12px; border: none; border-bottom: 2px solid transparent; }}
 QTabBar::tab:selected {{ color: {TEXT}; border-bottom: 2px solid {ACCENT}; }}
 QTabBar::tab:hover {{ color: {TEXT}; }}
+QTableWidget {{ background: {FIELD}; border: 1px solid {BORDER}; gridline-color: {BORDER};
+    selection-background-color: #6b3a1e; selection-color: white; }}
+QTableWidget:focus {{ border: 1px solid {ACCENT}; }}
+QTableWidget QLineEdit {{ border: 1px solid {ACCENT}; border-radius: 0; padding: 0 2px; }}
+QHeaderView, QTableCornerButton::section {{ background: {PANEL}; border: none; }}
+QHeaderView::section {{ background: {BUTTON}; color: {TEXT}; border: none; border-right: 1px solid {BORDER};
+    border-bottom: 1px solid {BORDER}; padding: 3px 5px; }}
 QProgressBar {{ background: {FIELD}; border: 1px solid {BORDER}; border-radius: 3px; max-height: 9px; }}
 QProgressBar::chunk {{ background: {ACCENT}; border-radius: 2px; }}
 QScrollArea {{ border: none; }}
@@ -414,6 +421,122 @@ class TextBox(QtWidgets.QPlainTextEdit):
             self.appendHtml(f'<span style="color:{col}; white-space:pre-wrap">{html.escape(ln) or "&nbsp;"}</span>')
         sb = self.verticalScrollBar()
         sb.setValue(sb.maximum())
+
+
+class Grid(QtWidgets.QTableWidget):
+    """Spreadsheet of text cells: type, Tab / Enter to move (a new row after the last one), Delete, copy and paste of
+    blocks (Excel, LibreOffice, text with ';'). `check(column, text)` returns why a cell is wrong; it turns red."""
+
+    def __init__(self, columns, check=None, split=None, rows: int = 4, visible: int = 6, wide=()):
+        super().__init__(rows, len(columns))
+        self._check, self._split = check, split or (lambda ln: ln.split("\t"))
+        self.setHorizontalHeaderLabels(list(columns))
+        h = self.horizontalHeader()
+        h.setSectionResizeMode(QtWidgets.QHeaderView.Stretch)
+        h.setHighlightSections(False)
+        fm = self.fontMetrics()
+        for c, text in enumerate(columns):
+            if c not in wide:                                # short numbers: as wide as the heading
+                h.setSectionResizeMode(c, QtWidgets.QHeaderView.Fixed)
+                self.setColumnWidth(c, fm.horizontalAdvance(text) + 16)
+        v = self.verticalHeader()
+        v.setDefaultSectionSize(fm.height() + 8)
+        v.setSectionResizeMode(QtWidgets.QHeaderView.Fixed)
+        self.setFixedHeight(h.sizeHint().height() + visible * v.defaultSectionSize() + 6)
+        self.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+        self.itemChanged.connect(self._mark)
+
+    # ---- content
+    def get(self) -> list[list[str]]:
+        """Cell texts of all rows, empty ones included."""
+        return [[self.text(r, c) for c in range(self.columnCount())] for r in range(self.rowCount())]
+
+    def text(self, r: int, c: int) -> str:
+        it = self.item(r, c)
+        return it.text().strip() if it else ""
+
+    def set(self, rows: list[list[str]], spare: int = 1) -> None:
+        self.clearContents()
+        self.setRowCount(max(len(rows) + spare, 2))
+        self.put(0, 0, rows)
+        self.setCurrentCell(0, 0)
+
+    def put(self, r0: int, c0: int, rows: list[list[str]]) -> None:
+        self.setRowCount(max(self.rowCount(), r0 + len(rows)))
+        for r, row in enumerate(rows, r0):
+            for c, text in enumerate(row, c0):
+                if c < self.columnCount():
+                    self.setItem(r, c, QtWidgets.QTableWidgetItem(text.strip()))
+
+    def _mark(self, it) -> None:
+        bad = self._check(it.column(), it.text()) if self._check else ""
+        b = self.blockSignals(True)
+        it.setBackground(QtGui.QBrush(QtGui.QColor("#5c2323")) if bad else QtGui.QBrush())
+        it.setToolTip(bad)
+        self.blockSignals(b)
+
+    # ---- rows
+    def add_row(self) -> None:
+        """Empty row below the current one."""
+        r = self.currentRow() + 1 if self.currentRow() >= 0 else self.rowCount()
+        self.insertRow(r)
+        self.setCurrentCell(r, 0)
+        self.setFocus()
+
+    def remove_rows(self) -> None:
+        """Remove the rows of the selection."""
+        rows = sorted({i.row() for i in self.selectedIndexes()} or {self.currentRow()} - {-1}, reverse=True)
+        for r in rows:
+            self.removeRow(r)
+        if not self.rowCount():
+            self.insertRow(0)
+        if rows:
+            self.setCurrentCell(min(rows[-1], self.rowCount() - 1), max(self.currentColumn(), 0))
+
+    # ---- keyboard and clipboard
+    def copy(self) -> None:
+        idx = self.selectedIndexes()
+        if idx:
+            rs, cs = sorted({i.row() for i in idx}), sorted({i.column() for i in idx})
+            QtWidgets.QApplication.clipboard().setText("\n".join("\t".join(self.text(r, c) for c in cs) for r in rs))
+
+    def paste(self) -> None:
+        lines = [ln for ln in QtWidgets.QApplication.clipboard().text().splitlines() if ln.strip()]
+        if lines:
+            rows = [ln.split("\t") if "\t" in ln else self._split(ln) for ln in lines]
+            self.put(max(self.currentRow(), 0), max(self.currentColumn(), 0), rows)
+
+    def keyPressEvent(self, e):
+        if e.matches(QtGui.QKeySequence.Copy):
+            self.copy()
+        elif e.matches(QtGui.QKeySequence.Paste):
+            self.paste()
+        elif e.key() in (Qt.Key_Delete, Qt.Key_Backspace):
+            for i in self.selectedIndexes():
+                self.setItem(i.row(), i.column(), None)
+        elif e.key() in (Qt.Key_Return, Qt.Key_Enter):
+            if self.state() != QtWidgets.QAbstractItemView.EditingState:      # else closeEditor moves on
+                self._down()
+        else:
+            super().keyPressEvent(e)
+
+    def _down(self) -> None:
+        r, c = self.currentRow() + 1, max(self.currentColumn(), 0)
+        if r >= self.rowCount():
+            self.insertRow(r)
+        self.setCurrentCell(r, c)
+
+    def closeEditor(self, editor, hint):
+        super().closeEditor(editor, hint)
+        if hint == QtWidgets.QAbstractItemDelegate.SubmitModelCache:         # Enter: next row, as in a spreadsheet
+            self._down()
+
+    def moveCursor(self, action, modifiers):
+        last = (self.rowCount() - 1, self.columnCount() - 1)
+        if action == QtWidgets.QAbstractItemView.MoveNext and (self.currentRow(), self.currentColumn()) == last:
+            self.insertRow(self.rowCount())                                  # Tab in the last cell: a new row
+            return self.model().index(self.rowCount() - 1, 0)
+        return super().moveCursor(action, modifiers)
 
 
 class Plot(QtWidgets.QWidget):

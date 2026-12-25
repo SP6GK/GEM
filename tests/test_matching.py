@@ -117,7 +117,8 @@ def test_source_via_correction_against_a_circuit():
 def designs():
     t, sub = L.parse_table(TABLE), substrate_from_text(RO)
     spec = dict(table=t, f1=1.81e9, f2=1.88e9, points=5)
-    return {"caps": M.design(M.MatchSpec(**spec, sections=2, vias=20), sub, ("output",), starts=1),
+    return {"caps": M.design(M.MatchSpec(**spec, sections=2, vias=20, style="caps"), sub, ("output",), starts=1),
+            "lines": M.design(M.MatchSpec(**spec, sections=2, sections_out=1, vias=20), sub),
             "stubs": M.design(M.MatchSpec(**spec, sections=2, style="stubs"), sub, ("input",), starts=1)}
 
 
@@ -131,6 +132,23 @@ def test_networks_present_the_targets(designs):
     assert not any(p.etype == "C" and abs(p.params["C"] - 47e-12) > 1e-15 and abs(p.params["C"] - 100e-12) > 1e-15
                    for p in _walk(i.parts()))                       # only bias decoupling and the DC block
     assert "output power" in M.report(designs["caps"])
+
+
+def test_line_only_networks(designs):
+    """Default style (D42): rectangular sections in cascade, own section count per side, no shunt elements."""
+    d = designs["lines"]
+    i, o = d.nets["input"], d.nets["output"]
+    assert (len(i.w), len(o.w), i.x, o.x) == (2, 1, [], [])
+    assert i.worst < 0.16 and o.worst < 0.12
+    assert i.w[0] > 3 * i.w[1] > 3 * M.mstrip.width(50, d.sub, 1.84e9)        # wide block, narrower one, Z0 line
+    assert sum(i.l) < 30e-3                                                     # shortest of the equally good networks
+    kinds = [p.etype for p in _walk(o.parts())]
+    assert kinds.count("MTEE") == 1 and "MOPEN" not in kinds and kinds.count("C") == 2     # bias feed and DC block only
+    assert "shunt" not in M.report(d) and np.all(d.performance()["s11_db"] < -10)
+    assert o.lead_text().startswith("drain: Zl = 3") and i.lead_text().startswith("gate: Zs = 2")
+    # single frequency: a line has two degrees of freedom, enough for any reachable impedance
+    s = M.MatchSpec(d.spec.table, 1.84e9, 1.84e9, sections=1)
+    assert M.design(s, d.sub, ("output",), starts=1).nets["output"].worst < 0.02
 
 
 def _walk(parts):
@@ -166,15 +184,98 @@ def test_window_fields_and_run(gui):
     from gem.gui import match_wizard as W
     w = W.MatchWindow()
     v = {k: x.get() for k, x in w.v.items()}
-    s = W.parse_spec(v, W.EXAMPLE)
-    assert (s.f1, s.f2, s.vias, s.via_d, s.style) == (1.81e9, 1.88e9, 20, 0.3e-3, "caps") and s.wmin is None
-    assert W.parse_spec({**v, "f2": ""}, W.EXAMPLE).f2 == 1.81e9
+    t = w.table()
+    s = W.parse_spec(v, t)
+    assert (s.f1, s.f2, s.vias, s.via_d, s.style) == (1.81e9, 1.88e9, 20, 0.3e-3, "lines") and s.wmin is None
+    assert (s.count("input"), s.count("output")) == (2, 1)
+    assert W.parse_spec({**v, "f2": ""}, t).f2 == 1.81e9
     with pytest.raises(ValueError, match="number of vias"):
-        W.parse_spec({**v, "vias": "many"}, W.EXAMPLE)
+        W.parse_spec({**v, "vias": "many"}, t)
     w.v["f2"].set("")                                  # single frequency, one section: quick
     w.v["sections"].set("1")
+    w.v["style"].set("Lines + shunt capacitors")
     w.run()
     assert gui.wait(lambda: not w.busy, 100)
     assert w.design is not None and "output network" in w.txt.get()
     assert all(p.fig.axes for p in w.plots.values())
+    w.close()
+
+
+def test_match_plots_and_lead_labels(gui, designs):
+    """Return loss negative on its own axis, power in a plot of its own, no 50 ohm label at the device lead."""
+    from matplotlib.figure import Figure
+    from gem.gui import match_wizard as W
+    from gem.layout.placer import place
+    from gem.layout.preview import draw
+    d = designs["lines"]
+    fig = Figure(figsize=(9, 6))
+    W.draw_match(fig, d)
+    ax = {a.get_ylabel(): a for a in fig.axes}
+    assert {"loss [dB]", "gain [dB]", "return loss [dB]", "output power [W]"} <= set(ax)
+    assert max(ax["return loss [dB]"].lines[0].get_ydata()) < 0 and ax["return loss [dB]"].get_ylim()[1] == 0
+    n = d.nets["output"]
+    fig = Figure()
+    draw(fig, place(M.to_design(n.parts(), n.board("o"))[0])[0], [], {1: n.lead_text()})
+    texts = [t.get_text() for t in fig.axes[0].texts]
+    assert any(t.startswith("drain") for t in texts) and not any(t.startswith("P1") for t in texts)
+    assert any(t.startswith("P2\n50") for t in texts)
+
+
+def test_load_pull_grid(gui, tmp_path, monkeypatch):
+    """Spreadsheet entry: keyboard, rows, block paste, marked errors, file round trip."""
+    from PySide6 import QtWidgets
+    from PySide6.QtCore import Qt
+    from PySide6.QtTest import QTest
+    from gem.gui import match_wizard as W
+    w = W.MatchWindow()
+    g = w.grids["power"]
+    assert [r.f for r in w.table().rows["power"]] == [1.81e9, 1.84e9, 1.88e9] and w.table().goals == list(L.GOALS)
+    f = tmp_path / "t.txt"
+    monkeypatch.setattr(W.qt, "save_file", lambda *a, **k: str(f))
+    monkeypatch.setattr(W.qt, "open_file", lambda *a, **k: str(f))
+    before = w.table()
+    w.save_table()
+    assert L.parse_table(f.read_text()) == before
+    w.grids["efficiency"].set([])
+    assert w.table().goals == ["power"]
+    w.load_table()
+    assert w.table() == before
+    # rows and paste (comma decimals from a spreadsheet; text rows with semicolons)
+    n = g.rowCount()
+    g.setCurrentCell(0, 0)
+    g.add_row()
+    assert g.rowCount() == n + 1 and g.currentRow() == 1 and g.text(2, 0) == "1840"
+    g.remove_rows()
+    assert g.rowCount() == n and g.text(1, 0) == "1840"
+    g.setCurrentCell(3, 0)
+    QtWidgets.QApplication.clipboard().setText("2110\t8,2 - j7\t2.7 - j2.3\t43,5\n2170 ; 8.7 - j6.8 ; 2.6 - j2.5\n")
+    g.paste()
+    r = w.table().rows["power"][3:]
+    assert [x.f for x in r] == [2.11e9, 2.17e9] and r[0].zs == 8.2 - 7j and r[0].p == 43.5 and r[1].p is None
+    # errors: red cell with the reason, message with table and row
+    g.item(1, 1).setText("1.6 j5")
+    assert "cannot read impedance" in g.item(1, 1).toolTip()
+    with pytest.raises(ValueError, match="Max. power load table, row 2, Zs"):
+        w.table()
+    w.run()
+    assert not w.busy and "row 2" in w.msg.get()
+    g.item(1, 1).setText("1.6 - j5.8")
+    assert not g.item(1, 1).toolTip()
+    # typing: Enter goes down, Tab in the last cell appends a row, Delete clears
+    g.set([["1", "1", "1"]], spare=1)
+    w.show()
+    g.setFocus()
+    g.setCurrentCell(0, 0)
+    QTest.keyClicks(g, "7")
+    QTest.keyClicks(g.focusWidget() or g, "00")
+    ed = g.findChild(QtWidgets.QLineEdit)
+    QTest.keyClick(ed, Qt.Key_Return)
+    QtWidgets.QApplication.processEvents()                      # Qt commits the editor from the event loop
+    assert g.text(0, 0) == "700" and g.currentRow() == 1
+    g.setCurrentCell(1, 5)
+    QTest.keyClick(g, Qt.Key_Tab)
+    assert g.rowCount() == 3 and (g.currentRow(), g.currentColumn()) == (2, 0)
+    g.setCurrentCell(0, 0)
+    QTest.keyClick(g, Qt.Key_Delete)
+    assert g.text(0, 0) == ""
     w.close()

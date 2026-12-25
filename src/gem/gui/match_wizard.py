@@ -1,4 +1,4 @@
-"""Transistor matching window (spec §18.6): load-pull table, band, network options, source vias and substrate
+"""Transistor matching window (spec §18.6): load-pull table (spreadsheet grid), band, network options, source vias and substrate
 on the left; Smith chart (targets vs presented), estimates over the band, design table and layout on the
 right. The design runs in a worker thread (about half a minute)."""
 from __future__ import annotations
@@ -11,13 +11,13 @@ from ..synth import loadpull as L
 from ..synth import matching as M
 from ..units import Kind, UnitError, to_si
 from . import qt
-from .qt import Busy, Combo, Group, TextBox, Var, button, check, entry
+from .qt import Busy, Combo, Group, Var, button, check, entry
 from .toolwindow import ToolWindow
 
 SUB_START = {"Er": "3.66", "H": "0.508mm", "T": "35um", "TanD": "0.0037", "Fref": "1GHz"}
-STYLES = {"Lines + shunt capacitors": "caps", "Lines + open stubs only": "stubs"}
-EXAMPLE = """# f [MHz] ; Zs ; Zl ; P [W] ; Gain [dB] ; eff [%]      (last three optional)
-# Zs, Zl: impedance the board presents to gate / drain
+STYLES = {"Lines only (rectangular sections)": "lines", "Lines + shunt capacitors": "caps", "Lines + open stubs": "stubs"}
+GOAL_TABS = {"power": "Max. power load", "efficiency": "Max. efficiency load (optional)"}
+EXAMPLE = """
 [power]
 1810 ; 1.8 - j5.4 ; 3.0 - j1.2 ; 44 ; 19.1 ; 60.9
 1840 ; 1.6 - j5.8 ; 3.0 - j1.2 ; 44 ; 19.6 ; 62.6
@@ -28,7 +28,7 @@ EXAMPLE = """# f [MHz] ; Zs ; Zl ; P [W] ; Gain [dB] ; eff [%]      (last three 
 1880 ; 1.8 - j6.1 ; 1.8 - j0.2 ; 32 ; 21.6 ; 70.7
 """
 FIELDS = (("f1", "Band from", "1810MHz", "= to: single frequency"), ("f2", "to", "1880MHz", ""),
-          ("sections", "Sections", "2", "1..4 per side"), ("z0", "Z0 [Ω]", "50", ""),
+          ("sections", "Sections, input", "2", "1..4"), ("sections_out", "Sections, output", "1", "1..4"), ("z0", "Z0 [Ω]", "50", ""),
           ("wmin", "Min. line width", "", "blank: Z0 line width"), ("wmax", "Max. line width", "12mm", ""),
           ("lead_w", "Lead pad width", "", "blank: as section 1"), ("lead_l", "Lead pad length", "2mm", ""))
 VIAS = (("vias", "Number of vias", "20", "0: source ideally grounded"), ("via_d", "Diameter", "0.3mm", ""),
@@ -36,7 +36,7 @@ VIAS = (("vias", "Number of vias", "20", "0: source ideally grounded"), ("via_d"
         ("ls", "or inductance", "", "known value, e.g. 5pH (overrides the vias)"))
 
 
-def parse_spec(v: dict[str, str], table: str) -> M.MatchSpec:
+def parse_spec(v: dict[str, str], table: L.Table) -> M.MatchSpec:
     """Field texts -> MatchSpec (ValueError with a readable message)."""
     def q(key, k, what, opt=False):
         t = v[key].strip()
@@ -53,8 +53,8 @@ def parse_spec(v: dict[str, str], table: str) -> M.MatchSpec:
         except ValueError:
             raise ValueError(f"{what}: '{v[key]}' is not a whole number") from None
     f1 = q("f1", Kind.FREQ, "band")
-    return M.MatchSpec(L.parse_table(table), f1, q("f2", Kind.FREQ, "band", True) or f1, sections=n("sections", "sections"),
-                       style=STYLES[v["style"]], mix=float(v["mix"]) / 100, z0=q("z0", Kind.RES, "Z0"),
+    return M.MatchSpec(table, f1, q("f2", Kind.FREQ, "band", True) or f1, sections=n("sections", "input sections"),
+                       sections_out=n("sections_out", "output sections"), style=STYLES[v["style"]], mix=float(v["mix"]) / 100, z0=q("z0", Kind.RES, "Z0"),
                        vias=n("vias", "number of vias"), via_d=q("via_d", Kind.LENGTH, "via diameter"),
                        via_rows=n("via_rows", "via rows") if v["via_rows"].strip() else None,
                        ls=q("ls", Kind.IND, "source inductance", True), via_pitch=q("via_pitch", Kind.LENGTH, "via pitch", True),
@@ -85,8 +85,18 @@ class MatchWindow(ToolWindow):
         self.v = v = {k: Var(d) for k, _, d, _ in FIELDS + VIAS}
         v |= {"style": Var(next(iter(STYLES))), "mix": Var("0"), "bias": Var("1"), "dc": Var("1"), "pkg": Var("0603")}
         a = Group("Load-pull table (datasheet)")
-        self.txt_table = a.wide(TextBox(EXAMPLE, read_only=False, lines=13))
-        a.wide(qt.box(button("Load…", self.load_table), button("Save…", self.save_table)))
+        self.grids = {g: qt.Grid(L.COLUMNS, L.cell_error, L.split_cells, wide=(1, 2)) for g in L.GOALS}
+        self.goal_tabs = a.wide(qt.tab_widget())
+        for g, title in GOAL_TABS.items():
+            self.goal_tabs.addTab(self.grids[g], title)
+        self.goal_tabs.setFixedHeight(self.goal_tabs.tabBar().sizeHint().height() + self.grids["power"].height() + 2)
+        self.set_table(EXAMPLE)
+        a.wide(qt.label("Zs, Zl: impedance the board presents to gate / drain, e.g. 1.8 - j5.4. P, gain and efficiency are "
+                        "optional. Blocks can be pasted from a spreadsheet.", muted=True, wrap=True))
+        grid = lambda: self.goal_tabs.currentWidget()                                     # noqa: E731
+        a.wide(qt.box(button("Add row", lambda: grid().add_row()), button("Remove row", lambda: grid().remove_rows()),
+                      button("Clear", lambda: grid().set([]), tip="empty this table"), None,
+                      button("Load…", self.load_table), button("Save…", self.save_table), stretch=False))
         b = Group("Match")
         for k, text, _, hint in FIELDS:
             b.row(text, entry(v[k]), hint)
@@ -112,22 +122,35 @@ class MatchWindow(ToolWindow):
         self.pb = d.wide(Busy())
         return [a, b, c, self.substrate_group(), d]
 
+    # ---- load-pull table
+    def set_table(self, text: str):
+        cells = L.split_table(text)
+        for g, grid in self.grids.items():
+            grid.set([c for _, c in cells.get(g, [])])
+
+    def table(self) -> L.Table:
+        return L.build_table({g: [(f"{GOAL_TABS[g].split(' (')[0]} table, row {k}", c) for k, c in enumerate(grid.get(), 1)]
+                              for g, grid in self.grids.items()})
+
     # ---- actions
     def load_table(self):
         p = qt.open_file(self, "Load-pull table", self.start_dir)
         if p:
-            self.txt_table.set(Path(p).read_text())
+            try:
+                self.set_table(Path(p).read_text())
+            except (OSError, ValueError) as e:
+                qt.error(self, self.TITLE, f"{p}: {e}")
 
     def save_table(self):
         p = qt.save_file(self, "Save load-pull table", self.start_dir, suffix=".txt")
         if p:
-            Path(p).write_text(self.txt_table.get())
+            Path(p).write_text(L.table_text({g: grid.get() for g, grid in self.grids.items()}))
 
     def run(self):
         if self.busy:
             return
         try:
-            spec = parse_spec({k: x.get() for k, x in self.v.items()}, self.txt_table.get())
+            spec = parse_spec({k: x.get() for k, x in self.v.items()}, self.table())
             sub = self.substrate()
         except ValueError as e:
             self.show_msgs([("error", str(e))])
@@ -174,7 +197,7 @@ class MatchWindow(ToolWindow):
             des, _ = M.to_design(n.parts(), n.board(side))
             lay, diags = place(des)
             if lay is not None:
-                draw(p.fig, lay, diags)
+                draw(p.fig, lay, diags, {1: n.lead_text()})
             p.canvas.draw_idle()
 
     def export(self, open_it: bool):
@@ -197,9 +220,15 @@ class MatchWindow(ToolWindow):
 
 
 def draw_match(fig, d: M.MatchDesign) -> None:
-    """Smith chart (normalised to 10 ohm: power-device impedances) and the mismatch over the band."""
+    """Smith chart (normalised to 10 ohm: power-device impedances) and, over the band, one plot each for the losses,
+    for gain with the input return loss (right axis, negative dB), and for the output power."""
+    from ..trace_colors import trace_color
     from .smith import draw_grid
-    ax = fig.add_subplot(121)
+    p, f = d.performance(), d.t.f / 1e6
+    mk = "o-" if len(f) == 1 else "-"
+    kinds = ["loss"] + ["gain"] * ("gain_db" in p or "s11_db" in p) + ["power"] * ("p_lo" in p)
+    gs = fig.add_gridspec(len(kinds), 2, width_ratios=(1, 1.25))
+    ax = fig.add_subplot(gs[:, 0])
     draw_grid(ax, "#3f464c", "#7a828a")
     zn = 10.0
     g = lambda z: (z - zn) / (z + zn)                                                     # noqa: E731
@@ -207,29 +236,56 @@ def draw_match(fig, d: M.MatchDesign) -> None:
         t, z = g(n.target), g(n.z)
         ax.plot(t.real, t.imag, "o--", color=col, mfc="none", ms=6, lw=1, label=f"{side}: target")
         ax.plot(z.real, z.imag, "x-", color=col, ms=5, lw=1.4, label=f"{side}: network")
-    ax.set_title("board impedance at the leads (10 Ω chart)", fontsize=9)
-    ax.legend(fontsize=7, loc="lower left")
-    ax2 = fig.add_subplot(222)
-    p = d.performance()
-    f = d.t.f / 1e6
-    mk = "o-" if len(f) == 1 else "-"
-    for (side, n), col in zip(d.nets.items(), ("C0", "C1")):
-        ax2.plot(f, L.loss_db(n.gamma), mk, color=col, label=f"{side} mismatch")
-        ax2.plot(f, n.loss_db, marker="s" if len(f) == 1 else None, color=col, ls=":", label=f"{side} network loss")
-    ax2.set_ylabel("dB")
-    ax2.legend(fontsize=7)
-    ax3 = fig.add_subplot(224, sharex=ax2)
-    if "p_lo" in p:
-        ax3.fill_between(f, p["p_lo"], p["p_hi"], alpha=0.35, label="output power estimate [W]")
-        ax3.plot(f, d.t.p_w, "--", color="0.6", label="table [W]")
-    if "rl_db" in p:
-        ax3.plot(f, p["rl_db"], mk, label="input return loss [dB]")
-    if "gain_db" in p:
-        ax3.plot(f, p["gain_db"], mk, label="gain estimate [dB]")
-    ax3.set_xlabel("f [MHz]")
-    ax3.legend(fontsize=7)
-    for a in (ax2, ax3):
+    ax.set_title("impedance at the leads (10 Ω chart)", fontsize=9)
+    ax.legend(fontsize=7, loc="upper center", bbox_to_anchor=(0.5, -0.04), ncol=2, frameon=False)
+
+    def legend(a, *more):                          # above the axes, never over a curve
+        h = [x for b in (a, *more) for x in b.get_legend_handles_labels()[0]]
+        a.legend(h, [x.get_label() for x in h], fontsize=7, ncol=2, loc="lower center",
+                 bbox_to_anchor=(0.5, 1.0), frameon=False, columnspacing=1.2, handlelength=1.6)
+    first = None
+    for k, kind in enumerate(kinds):
+        a = fig.add_subplot(gs[k, 1], sharex=first)
+        first = first or a
         a.grid(True, alpha=0.4)
+        if kind == "loss":
+            for (side, n), col in zip(d.nets.items(), ("C0", "C1")):
+                a.plot(f, L.loss_db(n.gamma), mk, color=col, label=f"{side} mismatch")
+                a.plot(f, n.loss_db, marker="s" if len(f) == 1 else None, color=col, ls=":", label=f"{side} network loss")
+            a.set_ylabel("loss [dB]")
+            a.set_ylim(bottom=0)
+            legend(a)
+        elif kind == "gain":
+            twin = []
+            if "gain_db" in p:
+                col = trace_color(1, 0)
+                a.plot(f, p["gain_db"], mk, color=col, label="gain estimate")
+                a.set_ylabel("gain [dB]", color=col)
+                a.set_ylim(np.floor(p["gain_db"].min() - 1), np.ceil(p["gain_db"].max() + 1))
+            else:
+                a.set_yticks([])
+            if "s11_db" in p:
+                col, b = trace_color(0, 0), a.twinx()
+                b.plot(f, p["s11_db"], mk, color=col, label="input return loss (right)")
+                b.set_ylabel("return loss [dB]", color=col)
+                b.set_ylim(min(-30.0, 10 * np.floor(p["s11_db"].min() / 10)), 0)
+                twin = [b]
+            legend(a, *twin)
+        else:
+            lo, hi, t = p["p_lo"], p["p_hi"], d.t.p_w
+            if len(f) == 1:
+                a.errorbar(f, (lo + hi) / 2, yerr=(hi - lo) / 2, fmt="o", capsize=4, color="C2", label="estimate")
+            else:
+                a.fill_between(f, lo, hi, color="C2", alpha=0.45, lw=1, label="estimate (range)")
+            a.plot(f, t, "s" if len(f) == 1 else "--", color="0.6", label="load-pull table")
+            pad = max(0.1 * float(t.max()), 1.0)
+            a.set_ylim(max(min(float(lo.min()), float(t.min())) - pad, 0), max(float(hi.max()), float(t.max())) + pad)
+            a.set_ylabel("output power [W]")
+            legend(a)
+        if k < len(kinds) - 1:
+            a.tick_params(labelbottom=False)
+        else:
+            a.set_xlabel("f [MHz]")
     fig.tight_layout()
 
 

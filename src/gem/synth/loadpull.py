@@ -64,8 +64,39 @@ class Table:
         return self.rows[self.goals[0]]
 
 
-def parse_table(text: str) -> Table:
-    out: dict[str, list[Row]] = {}
+COLUMNS = ("f [MHz]", "Zs [Ω]", "Zl [Ω]", "P [W]", "Gain [dB]", "Eff. [%]")      # the first three are required
+
+
+def _number(text: str) -> float | None:
+    t = text.strip()
+    return None if t in ("", "-") else float(t.replace(",", "."))
+
+
+def cell_error(col: int, text: str) -> str:
+    """Why a cell cannot be read ('' = fine; empty cells are judged with their row)."""
+    if not text.strip():
+        return ""
+    try:
+        if col == 0:
+            if float(to_si(text.strip(), Kind.FREQ)) <= 0:
+                return "the frequency must be positive"
+        elif col <= 2:
+            if parse_z(text).real <= 0:
+                return "the real part must be positive"
+        else:
+            _number(text)
+    except ValueError as e:
+        return str(e) if col <= 2 else f"'{text.strip()}' is not a number"
+    return ""
+
+
+def split_cells(line: str) -> list[str]:
+    return [x.strip() for x in (line.split(";") if ";" in line else re.split(r"\t|\s{2,}", line))]
+
+
+def split_table(text: str) -> dict[str, list[tuple[str, list[str]]]]:
+    """Table text -> goal -> (place for messages, cells) per row, cells not interpreted yet."""
+    out: dict[str, list[tuple[str, list[str]]]] = {}
     goal = "power"
     for n, raw in enumerate(text.splitlines(), 1):
         ln = raw.split("#")[0].strip()
@@ -77,22 +108,48 @@ def parse_table(text: str) -> Table:
             if goal is None:
                 raise LoadPullError(f"line {n}: unknown section '{key}' (use [power] or [efficiency])")
             continue
-        c = [x.strip() for x in (ln.split(";") if ";" in ln else re.split(r"\t+|\s{2,}", ln))]
-        if len(c) < 3:
-            raise LoadPullError(f"line {n}: need at least f ; Zs ; Zl")
-        try:
+        out.setdefault(goal, []).append((f"line {n}", split_cells(ln)))
+    return out
+
+
+def build_table(cells: dict[str, list[tuple[str, list[str]]]]) -> Table:
+    """Table from the cells of split_table or of the GUI grid; rows without any entry are skipped."""
+    out: dict[str, list[Row]] = {}
+    for goal, rows in cells.items():
+        for where, c in rows:
+            if not any(x.strip() for x in c):
+                continue
+            if len(c) < 3 or not all(x.strip() for x in c[:3]):
+                raise LoadPullError(f"{where}: need at least f, Zs and Zl")
+            for k, x in enumerate(c[:6]):
+                if e := cell_error(k, x):
+                    raise LoadPullError(f"{where}, {COLUMNS[k].split(' [')[0]}: {e}")
             f = float(to_si(c[0], Kind.FREQ))
-            r = Row(f, parse_z(c[1]), parse_z(c[2]), *[float(x) if x not in ("", "-") else None for x in c[3:6]])
-        except ValueError as e:
-            raise LoadPullError(f"line {n}: {e}") from None
-        if r.zs.real <= 0 or r.zl.real <= 0:
-            raise LoadPullError(f"line {n}: the real parts of Zs and Zl must be positive")
-        if any(abs(q.f - f) < 1 for q in out.get(goal, [])):
-            raise LoadPullError(f"line {n}: {f / 1e6:g} MHz appears twice in [{goal}]")
-        out.setdefault(goal, []).append(r)
+            if any(abs(q.f - f) < 1 for q in out.get(goal, [])):
+                raise LoadPullError(f"{where}: {f / 1e6:g} MHz appears twice in [{goal}]")
+            out.setdefault(goal, []).append(Row(f, parse_z(c[1]), parse_z(c[2]), *[_number(x) for x in c[3:6]]))
     if not out:
         raise LoadPullError("the load-pull table is empty")
     return Table({g: sorted(r, key=lambda q: q.f) for g, r in out.items()})
+
+
+def parse_table(text: str) -> Table:
+    return build_table(split_table(text))
+
+
+def table_text(cells: dict[str, list[list[str]]]) -> str:
+    """Text file of the cells (goal -> rows), readable by parse_table and `gem match --table`."""
+    out = ["# " + " ; ".join(COLUMNS), "# Zs, Zl: impedance the board presents to gate / drain"]
+    for g in GOALS:
+        rows = [r for r in cells.get(g, []) if any(x.strip() for x in r)]
+        if rows:
+            out.append(f"[{g}]")
+        for r in rows:
+            r = [x.strip() for x in r]
+            while len(r) > 3 and not r[-1]:
+                r.pop()
+            out.append(" ; ".join(r))
+    return "\n".join(out) + "\n"
 
 
 # ---- interpolation ------------------------------------------------------------------------------------

@@ -648,6 +648,7 @@ def cmd_match(args) -> int:
                else R.substrate_from_text(args.sub or R.DEFAULT_SUB, args.sub_type))
         band = [float(to_si(x.strip(), Kind.FREQ)) for x in args.f.split("-")]
         spec = M.MatchSpec(L.parse_table(Path(args.table).read_text()), band[0], band[-1], sections=args.sections,
+                           sections_out=args.sections_out,
                            style=args.style, mix=args.mix, z0=args.z0, vias=args.vias, via_d=mm(args.via_d),
                            via_pitch=mm(args.via_pitch), via_rows=args.via_rows,
                            ls=float(to_si(args.ls, Kind.IND)) if args.ls else None, lead_w=mm(args.lead_w), lead_l=mm(args.lead_l),
@@ -833,8 +834,9 @@ def main(argv: list[str] | None = None) -> int:
                                                     "optional [power] / [efficiency] sections; f in MHz")
     mt.add_argument("--f", help="frequency or band, e.g. 1840MHz or 1805MHz-1880MHz")
     mt.add_argument("--sections", type=int, default=2, help="matching sections per side, 1..4 (default 2)")
-    mt.add_argument("--style", default="caps", choices=("caps", "stubs"),
-                    help="lines + shunt capacitors (default) or lines + open stubs only")
+    mt.add_argument("--sections-out", type=int, help="sections of the output network (default: as --sections)")
+    mt.add_argument("--style", default="lines", choices=("lines", "caps", "stubs"),
+                    help="lines only = rectangular sections in cascade (default), lines + shunt capacitors, or lines + open stubs")
     mt.add_argument("--mix", type=float, default=0.0, help="0 = maximum power load ... 1 = maximum efficiency load")
     mt.add_argument("--side", default="both", choices=("both", "input", "output"))
     mt.add_argument("--vias", type=int, default=0, help="number of source-to-ground vias (0: ideal source ground)")

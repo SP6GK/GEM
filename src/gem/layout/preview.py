@@ -76,8 +76,9 @@ def render(layout: Layout, diags: list[Diagnostic], out_dir: Path, show: bool) -
     return paths
 
 
-def draw(fig, layout: Layout, diags: list[Diagnostic]) -> None:
-    """Layout preview on a matplotlib Figure (no pyplot: usable inside the GUI)."""
+def draw(fig, layout: Layout, diags: list[Diagnostic], port_text: dict[int, str] | None = None) -> None:
+    """Layout preview on a matplotlib Figure (no pyplot: usable inside the GUI). `port_text`: port number -> label
+    instead of its number and reference impedance (a device lead, for example)."""
     from matplotlib.patches import Circle
 
     x0, y0, x1, y1 = (v * MM for v in layout.bbox)
@@ -152,8 +153,9 @@ def draw(fig, layout: Layout, diags: list[Diagnostic]) -> None:
         ax.plot([px - nx * h, px + nx * h], [py - ny * h, py + ny * h], color=PORT_COLOR, lw=2.5, zorder=7)
         ax.annotate("", xy=(px, py), xytext=(px + hx * alen, py + hy * alen),
                     arrowprops=dict(arrowstyle="-|>", color=PORT_COLOR, lw=1.5), zorder=7)
-        ax.annotate(f"P{p.number}\n{p.z0:g} Ω", (px + hx * alen * 1.35, py + hy * alen * 1.35),
-                    fontsize=8, color=PORT_COLOR, ha="center", va="center", zorder=7)
+        own = (port_text or {}).get(p.number)           # long text: along the reference plane
+        ax.annotate(own or f"P{p.number}\n{p.z0:g} Ω", (px + hx * alen * 1.35, py + hy * alen * 1.35), fontsize=8,
+                    color=PORT_COLOR, ha="center", va="center", rotation=90 if own and abs(hx) > 0.7 else 0, zorder=7)
 
     pad = 0.12 * span
     ax.set_xlim(x0 - pad, x1 + pad)
