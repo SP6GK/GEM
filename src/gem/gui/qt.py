@@ -589,9 +589,35 @@ def folder(parent, title: str, start: str = "") -> str:
     return QtWidgets.QFileDialog.getExistingDirectory(parent, title, start)
 
 
-def run_window(make) -> int:
+def splash_screen() -> QtWidgets.QSplashScreen:
+    """The logo on a dark card, shown while the main window is built."""
+    app = application()
+    dpr, w, h, m = app.primaryScreen().devicePixelRatio(), 440, 340, 24
+    card = QtGui.QPixmap(round(w * dpr), round(h * dpr))
+    card.setDevicePixelRatio(dpr)
+    card.fill(QtGui.QColor(BG))
+    logo = QtGui.QPixmap(str(ASSETS / "logo.png")).scaled(round((w - 2 * m) * dpr), round((h - 2 * m - 24) * dpr),
+                                                          Qt.KeepAspectRatio, Qt.SmoothTransformation)
+    logo.setDevicePixelRatio(dpr)
+    p = QtGui.QPainter(card)
+    p.drawPixmap(round((w - logo.width() / dpr) / 2), m, logo)
+    p.setPen(QtGui.QPen(QtGui.QColor(ACCENT), 2))
+    p.drawRect(1, 1, w - 2, h - 2)
+    p.end()
+    s = QtWidgets.QSplashScreen(card)
+    s.showMessage("loading …", Qt.AlignHCenter | Qt.AlignBottom, QtGui.QColor(TEXT))
+    return s
+
+
+def run_window(make, splash: bool = False) -> int:
     """Stand-alone window: make() returns it; runs until it is closed."""
     app = application()
+    s = splash_screen() if splash else None
+    if s:
+        s.show()
+        app.processEvents()
     w = make()
     w.show()
+    if s:
+        s.finish(w)
     return app.exec()

@@ -1,5 +1,5 @@
-"""TX line calculator window (spec §17): line type and substrate on the right, width <-> impedance and
-electrical <-> physical length, results and a cross-section sketch on the left. Computation runs
+"""TX line calculator window (spec §17): line type and substrate on the left, width <-> impedance and
+electrical <-> physical length, results and a cross-section sketch on the right. Computation runs
 in a worker thread (the 2D field solver takes 0.3-3 s per cross-section, cached afterwards)."""
 from __future__ import annotations
 
@@ -66,8 +66,8 @@ class TxLineWindow(QtWidgets.QWidget):
         self.plot = Plot(toolbar=False)
         lay = QtWidgets.QHBoxLayout(self)
         lay.setContentsMargins(6, 6, 6, 6)
-        lay.addWidget(qt.splitter(qt.splitter(self.txt, self.plot, vertical=True, sizes=(170, 510), stretch=(0, 1)),
-                                  qt.scroll_panel(*self._panel(), width=430), sizes=(740, 440), stretch=(1, 0)))
+        results = qt.splitter(self.txt, self.plot, vertical=True, sizes=(170, 510), stretch=(0, 1))
+        lay.addWidget(qt.splitter(qt.scroll_panel(*self._panel(), width=430), results, sizes=(440, 740), stretch=(0, 1)))
         self._timer = QtCore.QTimer(self, interval=100)
         self._timer.timeout.connect(self._poll)
         self._timer.start()

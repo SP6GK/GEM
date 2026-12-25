@@ -1,6 +1,6 @@
-"""Coupler / divider wizard window (spec §15.6): type, split and options, substrate on the right;
+"""Coupler / divider wizard window (spec §15.6): type, split and options, substrate on the left;
 response (ideal / GEM circuit model, magnitudes and output phase differences), element table,
-KiCad schematic preview and layout on the left. Export writes a GEM schematic and can open it
+KiCad schematic preview and layout on the right. Export writes a GEM schematic and can open it
 in the main window. Same structure as the filter wizard (no limit-mask mode)."""
 from __future__ import annotations
 

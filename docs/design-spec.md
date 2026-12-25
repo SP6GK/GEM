@@ -66,7 +66,7 @@ substrate (§11).
 | D38 | Transistor matching tool (M22) | From a datasheet load-pull table (f, Zs, Zl, optional P, G, efficiency) typed by the user, a substrate and a **band** (single frequency = special case): input and output networks from **microstrip lines + shunt chip capacitors** (default) or **lines and stubs only** (option), with selectable **multi-section** matching. **Source-to-ground vias** are accounted for: number and diameter are inputs, their inductance is part of the design (user decisions 2026-12-23) |
 | D39 | Milestone order | M19b (EM tables, stripline and CPWG discontinuities) first, then M22 (matching tool), then M21 (antennas part 2) (user 2026-12-23) |
 | D40 | CPWG step geometry (M19b) | The narrow side's side grounds are pulled back by its own slot width, so the end face of the wide strip has a slot in front of it; no taper. Butting the sections shorted the wide strip to the ground whenever W_wide/2 ≥ W_narrow/2 + S (user 2026-12-24) |
-| D41 | GUI toolkit | Qt (PySide6-Essentials, LGPL) replaces tkinter: dark theme, orange accent, plot left and control groups right (user 2026-12-24). A deliberate exception to "no heavy frameworks"; only `gem/gui/` imports it, the CLI and the engines do not |
+| D41 | GUI toolkit | Qt (PySide6-Essentials, LGPL) replaces tkinter: dark theme, orange accent (user 2026-12-24); settings column left, plots right in every window, logo only as icon, splash screen and in documentation (user 2026-12-25). A deliberate exception to "no heavy frameworks"; only `gem/gui/` imports it, the CLI and the engines do not |
 | D23 | Via model (M13) | EM-characterised: Goldfarb–Pucel × k(W/H, D/H) of the line attached to the via, from an openEMS table (§9.1); EM mesher refines the drill and pad (ViaCells, §8.3) (user 2026-11-29) |
 | D22 | Hairpin U-turns (M12) | Curved (one 180° `MCURVE`, EM-characterised) instead of two square `MBEND`s: the Gupta square-corner model has no length and decides a hairpin's centre frequency (V14 +4.1 % vs EM; centreline model −8.7 %). An EM-characterised MBEND table is planned together with the MSTEP table (user 2026-11-29; §13 Q8, Q11) |
 | D18 | Run options (M8) | Any SP/EMSETUP/substrate/element parameter can be overridden without editing the schematic (`--set 'TARGET: Key=value'`, shortcut flags); same parser and validation as the schematic; the API (`gem.options`) is shared with the planned GUI |
@@ -180,7 +180,7 @@ db,phase,smith,gd` (gd = group delay), `--funit MHz|GHz`, `--plot-fmin/--plot-fm
 
 ### 4.5 GUI (`gem gui`, M10)
 Qt window (PySide6, D41; `gem/gui/`; toolkit layer and theme `gui/qt.py`, common base of the wizard windows
-`gui/toolwindow.py`, logo and icons `gui/assets/`). The GUI never simulates in its own process: it
+`gui/toolwindow.py`, icon, splash logo `gui/assets/`). The GUI never simulates in its own process: it
 runs `python -m gem.cli check|layout|mesh|sim` as a child process with
 `--no-show --out <dir>` and the overrides of §4.4, shows its output in the
 Log tab, and loads what it writes (`circuit.sNp`, `em.sNp`, `layout.png`,
@@ -188,8 +188,9 @@ Log tab, and loads what it writes (`circuit.sNp`, `em.sNp`, `layout.png`,
 the child, openEMS included) and keeps openEMS out of the GUI
 process. The schematic is loaded in-process (thread) only to read its values.
 
-Top bar: logo, files, simulation mode, Run / Stop / Check / Layout / Mesh, progress and status, tool windows.
-Left: the result tabs with the marker readout below. Right: control groups on two pages, "Simulation" and "Display".
+Top bar: files, simulation mode, Run / Stop / Check / Layout / Mesh, progress and status, tool windows.
+Left: the settings column with two pages, "Simulation" and "Display". Right: the result tabs with the marker readout
+below. The tool windows are arranged the same way. The logo is the window icon and the splash screen at start only.
 
 Top bar and page "Simulation":
 - **Files:** schematic (`File…`, or `Folder…` = folder with one schematic or

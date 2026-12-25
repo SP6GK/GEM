@@ -1,6 +1,6 @@
-"""Antenna wizard window (spec §16.5): type, f0, Z0, options and substrate on the right; closed-form
+"""Antenna wizard window (spec §16.5): type, f0, Z0, options and substrate on the left; closed-form
 model response (|S11|, Zin), design table, layout, far-field pattern and schematic preview on the
-left. "Tune with EM" runs the openEMS tuning loop (gem.synth.antenna.em_tune) in a worker thread;
+right. "Tune with EM" runs the openEMS tuning loop (gem.synth.antenna.em_tune) in a worker thread;
 export writes the GEM schematic and, after tuning, the last EM run as its EM result."""
 from __future__ import annotations
 

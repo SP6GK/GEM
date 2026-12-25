@@ -1,5 +1,7 @@
 # GEM
 
+<img src="src/gem/gui/assets/logo.png" alt="GEM" width="240">
+
 Draw a microstrip circuit in KiCad, then simulate it as a circuit and with
 openEMS (FDTD EM). Default band DC–3 GHz. Licence: GPLv3.
 
@@ -84,13 +86,13 @@ gem gui [design.kicad_sch]
 ```
 Choose the schematic (file or folder) and the output folder, adjust the
 sweep, substrate, EM and footprint settings (fields read from the schematic;
-changed ones are passed as overrides), then Check / Layout / Mesh preview /
-Start. Tabs show |S| dB, phase, Smith chart, group delay, layout, mesh, the
-schematic and the log; markers M1–M4 with max/min search and delta mode sit
-below the plots (click a plot to place the active marker).
+changed ones are passed as overrides) in the column on the left, then Run, Check,
+Layout or Mesh in the top bar. Tabs on the right show |S| dB, phase, Smith chart, group delay, layout, mesh, the
+schematic, 3D fields, radiation patterns and the log. Traces and markers M1–M4 with max/min
+search and delta mode are on the *Display* page (click a plot to place the active marker).
 
 ## Filter wizard
-*Tools → Filter wizard…* (or the **Filter wizard…** button, or `gem filter --gui`)
+The **Filter…** button in the top bar (or `gem filter --gui`)
 designs distributed microstrip filters and writes them as a GEM schematic:
 - lowpass: stepped impedance, open stubs, radial stubs
 - highpass: λ/4 shorted stubs
@@ -125,7 +127,7 @@ gem filter --type lp --impl stubs --fc 1.5GHz -n 5 --opt "Zh=120, Zs=25" --sub "
 ```
 
 ## Coupler wizard
-*Tools → Coupler wizard…* (or the **Coupler wizard…** button, or `gem coupler --gui`)
+The **Coupler…** button in the top bar (or `gem coupler --gui`)
 designs microstrip dividers and couplers and writes them as a GEM schematic:
 - Wilkinson divider: 1–4 sections (equal split, chosen bandwidth), unequal split for one
   section; chip isolation resistors (0603 default, nearest E24 value in the table)

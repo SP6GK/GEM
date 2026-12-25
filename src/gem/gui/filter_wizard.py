@@ -1,6 +1,6 @@
 """Filter wizard window (spec §14.6): specification, implementation options and substrate on the
-right; response (lumped / ideal / GEM circuit model), element table, KiCad schematic preview and
-layout on the left. Export writes a GEM schematic and can open it in the main window.
+left; response (lumped / ideal / GEM circuit model), element table, KiCad schematic preview and
+layout on the right. Export writes a GEM schematic and can open it in the main window.
 
 Limit-mask mode (§14.8): the user enters limits; *Find filter* searches topology (unless one is
 chosen), approximation and order; the response plot shows the mask with the chosen candidate's

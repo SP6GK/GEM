@@ -18,7 +18,7 @@ import time
 from pathlib import Path
 
 import numpy as np
-from PySide6 import QtCore, QtGui, QtWidgets
+from PySide6 import QtCore, QtWidgets
 
 from ..units import Kind, UnitError, to_si
 from . import markers as mk
@@ -65,13 +65,13 @@ class App(QtWidgets.QMainWindow):
         self.side = side
         self._build_tabs()
         self.txt_mk = TextBox(NO_MARKERS, lines=4)
-        left = qt.splitter(self.nb, self.txt_mk, vertical=True, sizes=(760, 100), stretch=(1, 0))
+        results = qt.splitter(self.nb, self.txt_mk, vertical=True, sizes=(760, 100), stretch=(1, 0))
         root = QtWidgets.QWidget()
         lay = QtWidgets.QVBoxLayout(root)
         lay.setContentsMargins(8, 6, 8, 8)
         lay.setSpacing(6)
         lay.addWidget(self._top_bar())
-        lay.addWidget(qt.splitter(left, side, sizes=(1090, 450), stretch=(1, 0)), 1)
+        lay.addWidget(qt.splitter(side, results, sizes=(450, 1090), stretch=(0, 1)), 1)
         self.setCentralWidget(root)
 
         self.var_sch.set(initial or cfg.get("schematic", ""))
@@ -89,12 +89,6 @@ class App(QtWidgets.QMainWindow):
     # ---------------------------------------------------------------- top bar
     def _top_bar(self):
         self.var_sch, self.var_out, self.var_mode = Var(""), Var(""), Var("Circuit")
-        logo = QtWidgets.QLabel()
-        pix = QtGui.QPixmap(str(qt.ASSETS / "logo.png"))
-        dpr = self.devicePixelRatioF()
-        pix = pix.scaledToHeight(round(62 * dpr), QtCore.Qt.SmoothTransformation)
-        pix.setDevicePixelRatio(dpr)
-        logo.setPixmap(pix)
         e_out = entry(self.var_out)
         e_out.setPlaceholderText("blank: <name>.gem next to the schematic")
         e_sch = entry(self.var_sch)
@@ -121,9 +115,9 @@ class App(QtWidgets.QMainWindow):
         run = qt.box(Combo(self.var_mode, MODES), self.btns["sim"], self.btn_stop, self.btns["check"], self.btns["layout"],
                      self.btns["mesh"], self.pbar, self.lbl_status, qt.label("Tools", muted=True), *tools, stretch=False)
         run.layout().setStretchFactor(self.lbl_status, 1)
-        return qt.box(logo, qt.box(files, run, vertical=True, stretch=False), stretch=False)
+        return qt.box(files, run, vertical=True, stretch=False)
 
-    # ---------------------------------------------------------------- right side: simulation
+    # ---------------------------------------------------------------- settings: simulation
     def _simulation_page(self):
         s = Group("Frequency sweep (from SP; edit to override)")
         self.var_fstart, self.var_fstop, self.var_count = (Var("", self._sweep_info) for _ in range(3))
@@ -182,7 +176,7 @@ class App(QtWidgets.QMainWindow):
         self.txt_extra = xo.wide(TextBox(read_only=False, lines=3))
         return [s, b, em, lf, xo]
 
-    # ---------------------------------------------------------------- right side: display
+    # ---------------------------------------------------------------- settings: display
     def _display_page(self):
         tr = Group("Traces")
         self.trace_grid = QtWidgets.QGridLayout()
@@ -228,7 +222,7 @@ class App(QtWidgets.QMainWindow):
                        button("Clear", self.clear_markers), stretch=False))
         return [tr, po, mf]
 
-    # ---------------------------------------------------------------- left side: results
+    # ---------------------------------------------------------------- results
     def _build_tabs(self):
         self.nb = qt.tab_widget()
         self.tabs: dict[str, Plot] = {}
@@ -842,4 +836,4 @@ class App(QtWidgets.QMainWindow):
 
 
 def run(initial: str | None = None) -> int:
-    return qt.run_window(lambda: App(initial))
+    return qt.run_window(lambda: App(initial), splash=True)

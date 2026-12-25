@@ -1,6 +1,6 @@
 """Transistor matching window (spec §18.6): load-pull table, band, network options, source vias and substrate
-on the right; Smith chart (targets vs presented), estimates over the band, design table and layout on the
-left. The design runs in a worker thread (about half a minute)."""
+on the left; Smith chart (targets vs presented), estimates over the band, design table and layout on the
+right. The design runs in a worker thread (about half a minute)."""
 from __future__ import annotations
 
 from pathlib import Path

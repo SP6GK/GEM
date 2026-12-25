@@ -1,5 +1,5 @@
-"""Common base of the tool windows (filter, coupler, antenna wizard; spec §4.5): result tabs and messages on the
-left, a scrolling column of settings on the right; delayed synthesis in a worker thread, substrate fields,
+"""Common base of the tool windows (filter, coupler, antenna wizard; spec §4.5): a scrolling column of
+settings on the left, result tabs and messages on the right; delayed synthesis in a worker thread, substrate fields,
 layout and schematic previews, export folder. A window implements `synthesize` and the `_on_<message>` handlers.
 """
 from __future__ import annotations
@@ -56,12 +56,12 @@ class ToolWindow(QtWidgets.QWidget):
         self.msg = TextBox(mono=False, wrap=True)
         mg = Group("Messages")
         mg.wide(self.msg)
-        left = qt.splitter(self.nb, mg, vertical=True, sizes=(720, 170), stretch=(5, 1))
+        results = qt.splitter(self.nb, mg, vertical=True, sizes=(720, 170), stretch=(5, 1))
         self.build_tabs()
         panel = qt.scroll_panel(*self.build_panel(), width=440)
         lay = QtWidgets.QHBoxLayout(self)
         lay.setContentsMargins(6, 6, 6, 6)
-        lay.addWidget(qt.splitter(left, panel, sizes=(930, 460), stretch=(1, 0)))
+        lay.addWidget(qt.splitter(panel, results, sizes=(460, 930), stretch=(0, 1)))
         self._poll_timer = QtCore.QTimer(self, interval=120)
         self._poll_timer.timeout.connect(self._poll)
         self._poll_timer.start()
