@@ -266,6 +266,17 @@ def test_new_wizard_types_design_and_export(kind, opts, tmp_path):
         assert A.redesign(d, scale=1.02).element["Ld"] == pytest.approx(1.02 * d.element["Ld"], rel=1e-6)
 
 
+@pytest.mark.parametrize("l,w,er,h,f_em,r_em", [
+    (41.459, 9.5, 4.4, 1.6, 2.258e9, 43.6), (36.54, 18.27, 4.4, 1.6, 2.256e9, 35.1), (28.038, 30.0, 4.4, 1.6, 2.372e9, 23.0),
+    (34.387, 17.193, 4.4, 1.6, 2.382e9, 34.8), (22.883, 17.0, 3.55, 0.8, 3.539e9, 34.4)])       # the last two: not fitted
+def test_bowtie_model_vs_em(l, w, er, h, f_em, r_em):
+    from gem.elements.antenna import bowtie_z
+    f = np.linspace(0.8 * f_em, 1.2 * f_em, 401)
+    z = bowtie_z(f, l * 1e-3, w * 1e-3, 2e-3, Substrate("S", er, h * 1e-3, 35e-6, 0.0, 5.8e7))
+    i = np.where((z.imag[:-1] < 0) & (z.imag[1:] >= 0))[0][0]
+    assert f[i] == pytest.approx(f_em, rel=0.02) and z.real[i] == pytest.approx(r_em, rel=0.2)
+
+
 # ---- EM (fast) --------------------------------------------------------------------------
 
 def test_free_space_dipole_em_fast(tmp_path):
@@ -292,3 +303,17 @@ def test_free_space_dipole_em_fast(tmp_path):
     assert s["efficiency"] == pytest.approx(1.0, abs=0.08)
     assert s["hpbw_yz"] == pytest.approx(78, abs=4)
     assert math.isnan(s["hpbw_xz"])                          # omnidirectional plane
+
+
+@pytest.mark.parametrize("f0,er,h,tand,ls,xs,f_em,r_em", [
+    (2.4e9, 4.4, 1.6, 0.02, [45.171, 41.484, 39.687, 39.687], [-33.664, 0, 31.258, 62.516], 2.386e9, 27.5),
+    (3.5e9, 3.55, 0.8, 0.0027, [33.901, 31.405, 29.382], [-24.214, 0, 20.217], 3.415e9, 27.3)])
+def test_yagi_model_vs_em(f0, er, h, tand, ls, xs, f_em, r_em):
+    """Two Yagis not used to fit the board factors of the array model (spec §16.7)."""
+    from gem.circuit import wires as W
+    from gem.elements.antenna import slab_loss, strip_eeff
+    f = np.linspace(0.9 * f0, 1.05 * f0, 301)
+    loss = slab_loss(Substrate("S", er, h * 1e-3, 35e-6, tand, 5.8e7))
+    z, _ = W.yagi_zin(f, np.array(ls) * 1e-3, np.array(xs) * 1e-3, 1, 2e-3, strip_eeff(2e-3, h * 1e-3, er, f), loss)
+    i = np.where((z.imag[:-1] < 0) & (z.imag[1:] >= 0))[0][0]
+    assert f[i] == pytest.approx(f_em, rel=0.02) and z.real[i] == pytest.approx(r_em, rel=0.3)

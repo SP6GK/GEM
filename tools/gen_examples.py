@@ -385,7 +385,7 @@ def antenna_cases_2():
         antenna("V37_yagi_2g4", "V37 check: 4-element printed Yagi, Zin, gain and front/back, coupled-dipole "
                 "model vs EM (antenna wizard).", FR4, kind="yagi", f0=2.4e9, options={"directors": 2}),
         antenna("V38_lpda_1g5_3g", "V38 check: log-periodic array on two layers, match and gain over the band vs "
-                "EM (antenna wizard).", FR4, kind="lpda", f0=1.5e9, options={"f2": 3e9}),
+                "EM (antenna wizard).", FR4, kind="lpda", f0=1.5e9, options={"f2": 3e9, "boom": 2.391e-3}),
     ]
 
 

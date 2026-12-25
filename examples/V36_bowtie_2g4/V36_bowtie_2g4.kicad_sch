@@ -112,7 +112,7 @@
   (symbol (lib_id "gem_rf:BOWTIE") (at 45.72 109.22 0) (unit 1) (exclude_from_sim yes) (in_bom no) (on_board no) (dnp no)
     (uuid "3ce9726c-490a-5c05-a67a-b89baf068608")
     (property "Reference" "ANT1" (at 49.53 105.41 0) (effects (font (size 1.27 1.27))))
-    (property "Value" "L=36.54mm, W=18.27mm, We=2mm" (at 49.53 116.078 0) (effects (font (size 1.0 1.0))))
+    (property "Value" "L=34.387mm, W=17.193mm, We=2mm" (at 49.53 116.078 0) (effects (font (size 1.0 1.0))))
     (property "Footprint" "" (at 45.72 109.22 0) (effects (font (size 1.27 1.27)) hide))
     (property "Datasheet" "" (at 45.72 109.22 0) (effects (font (size 1.27 1.27)) hide))
     (pin "1" (uuid "38b6f952-7d6b-59dd-b18f-cd3f46e5bd20"))

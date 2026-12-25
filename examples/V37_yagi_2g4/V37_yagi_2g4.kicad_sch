@@ -116,7 +116,7 @@
   (symbol (lib_id "gem_rf:YAGI") (at 66.04 109.22 0) (unit 1) (exclude_from_sim yes) (in_bom no) (on_board no) (dnp no)
     (uuid "06052ed4-9e82-5869-ac8e-156ee066250f")
     (property "Reference" "ANT1" (at 72.39 105.41 0) (effects (font (size 1.27 1.27))))
-    (property "Value" "Ld=44.712mm, Lr=46.954mm, Lx=43.483mm, Nd=2, Sr=37.463mm, Sx=33.86mm, W=2mm" (at 72.39 116.078 0) (effects (font (size 1.0 1.0))))
+    (property "Value" "Ld=41.484mm, Lr=45.171mm, Lx=39.687mm, Nd=2, Sr=33.664mm, Sx=31.258mm, W=2mm" (at 72.39 116.078 0) (effects (font (size 1.0 1.0))))
     (property "Footprint" "" (at 66.04 109.22 0) (effects (font (size 1.27 1.27)) hide))
     (property "Datasheet" "" (at 66.04 109.22 0) (effects (font (size 1.27 1.27)) hide))
     (pin "1" (uuid "434f1809-cdaf-57a7-85cc-f79c094fd6ef"))

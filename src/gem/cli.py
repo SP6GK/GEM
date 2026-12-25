@@ -717,7 +717,7 @@ def main(argv: list[str] | None = None) -> int:
     mode.add_argument("--both", action="store_true", help="circuit and EM, overlaid")
     sm.add_argument("--no-show", action="store_true", help="do not open windows (PNG files still written)")
     sm.add_argument("--yes", action="store_true", help="run EM without asking for confirmation")
-    sm.add_argument("--fast", action="store_true", help="EM smoke mode: coarse mesh, -20 dB end criterion")
+    sm.add_argument("--fast", action="store_true", help="EM smoke mode: coarse mesh, -20 dB end criterion (antennas -30 dB)")
     sm.add_argument("--show-mesh", action="store_true", help="also show the EM mesh preview window")
     pg = sm.add_argument_group("plots")
     pg.add_argument("--traces", help="S-parameters to plot, e.g. 'S11,S21,S32' or 'all' (default S_i1 and S22)")

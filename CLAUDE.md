@@ -65,6 +65,10 @@ tell the user.
   Wizard `gem.synth.antenna`, CLI `.venv/bin/gem antenna --type patch|dipole --f0 2.4GHz [--tune-em]`,
   GUI `gem/gui/antenna_wizard.py`. Examples V23–V25: `tools/gen_examples.py --antennas`.
   Patch EM run ~5 min (0.8 Mcells), dipole ~20 s. FD dumps need `over_sampling=4` (bare Nyquist is wrong near f_max).
+- Antennas part 2 (M21, spec §16.7): `BOWTIE`, `YAGI`, `LPDA` in `gem/elements/antenna.py`, coupled dipoles in
+  `gem.circuit.wires` (board factors `ARRAY_LOADING`/`ARRAY_COUPLING` fitted to EM, loss from TanD). A wide board lowers
+  a dipole's resonance by 3 %: judge element models with the board they will sit on. Examples V36–V38; EM runs ~4 min
+  (bow-tie), ~20 min (Yagi), ~1 h (log-periodic, 1.7 Mcells) with 3-4 threads on a loaded machine.
 - Stripline / multi-layer (M19, spec §5.2, §6.7, §8.9, §9.3): `STACKUP` symbol -> `gem.stackup.Stackup`
   (Substrate.stackup); 2D cross-section solver `gem.circuit.cross2d` (FD Laplace; disk cache ~/.cache/gem/cross2d,
   bump SOLVER_VERSION when _solve changes); elements S* in `gem/elements/stripline.py` (geometry = M* on `Layer`;

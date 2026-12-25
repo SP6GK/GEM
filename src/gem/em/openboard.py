@@ -249,7 +249,8 @@ def plan_open(design, layout, fast: bool = False, refine: float = 1.0) -> tuple[
     if any(x.level == "error" for x in diags):
         return None, diags
 
-    end_db = -20.0 if fast else em.end_crit_db
+    # -20 dB ends while the antenna still radiates: efficiency 0.85-0.95 depending on machine speed (true: 0.98)
+    end_db = -30.0 if fast else em.end_crit_db
     pl = EMPlan(lines=lines, boundaries=["PML_8"] * 6, ports=ports, h=h, edge_res=d_min, max_res=max_res,
                 ext_cell=max_res, f=sw.freqs(), f_max=f_max, kappa=0.0, end_criteria=10 ** (end_db / 10),
                 max_timesteps=int(em.max_timesteps), epsilon=s.er, open=True, ground=ground, board=board,

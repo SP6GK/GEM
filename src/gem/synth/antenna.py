@@ -28,7 +28,7 @@ from typing import Any, Callable
 import numpy as np
 
 from ..design import Substrate
-from ..elements.antenna import (LPDA, bowtie_z, dipole_z, lpda_model, paired_strip, patch_dl, patch_edge_r, patch_eeff,
+from ..elements.antenna import (LPDA, slab_loss, bowtie_z, dipole_z, lpda_model, paired_strip, patch_dl, patch_edge_r, patch_eeff,
                                 strip_eeff)
 from . import mstrip
 from .chain import Board, Chains, Part, Row, fmt_value, schematic, to_design
@@ -318,7 +318,8 @@ def bowtie_design(spec: AntennaSpec, sub: Substrate, length: float | None = None
 # ---- Yagi ------------------------------------------------------------------------------
 
 def yagi_design(spec: AntennaSpec, sub: Substrate, scale: float = 1.0) -> AntennaDesign:
-    """Lengths and spacings maximising the realised forward gain at f0 (coupled-dipole model, port Z);
+    """Lengths and spacings maximising the realised forward gain at f0 (coupled-dipole model, port Z), with
+    penalties below 12 dB front-to-back and above -15 dB |S11|;
     `scale` multiplies them all (EM tuning)."""
     from scipy.optimize import minimize
     from ..circuit import wires
@@ -338,7 +339,7 @@ def yagi_design(spec: AntennaSpec, sub: Substrate, scale: float = 1.0) -> Antenn
 
     def perf(q):
         ls, xs = arr(q)
-        z, i = wires.yagi_zin([f0], ls, xs, 1, w, ee)
+        z, i = wires.yagi_zin([f0], ls, xs, 1, w, ee, slab_loss(s))
         d, fb = wires.directivity(f0, i[0], ls, xs, float(ee[0]))
         g = abs((z[0] - spec.z0) / (z[0] + spec.z0))
         return complex(z[0]), d, fb, 10 * math.log10(max(1 - g * g, 1e-9))
@@ -346,7 +347,8 @@ def yagi_design(spec: AntennaSpec, sub: Substrate, scale: float = 1.0) -> Antenn
 
     def cost(q):
         z, d, fb, m = perf(np.clip(q, lo, hi))
-        return -(d + m) + 0.03 * max(0.0, 12 - fb) + 50 * float(np.sum(np.maximum(q - hi, 0) + np.maximum(lo - q, 0)))
+        s11 = 10 * math.log10(max(1 - 10 ** (m / 10), 1e-6))
+        return -(d + m) + 0.03 * max(0.0, 12 - fb) + 0.1 * max(0.0, s11 + 15) + 50 * float(np.sum(np.maximum(q - hi, 0) + np.maximum(lo - q, 0)))
     best = min((minimize(cost, x0, method="Nelder-Mead", options={"maxiter": 250, "xatol": 1e-3, "fatol": 1e-3})
                 for x0 in ([1.08, 1.0, 0.92, 0.2, 0.15], [1.05, 0.97, 0.88, 0.25, 0.25])), key=lambda r: r.fun)
     q = np.clip(best.x, lo, hi)

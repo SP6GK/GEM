@@ -156,6 +156,11 @@ def strip_eeff(w: float, h: float, er: float, f) -> np.ndarray:
     return 1 + (er - 1) * np.minimum(q, 0.5)
 
 
+def slab_loss(subst) -> float:
+    """TanD er / (er - 1): times (eps_eff - 1) / eps_eff it is the loss tangent of a partly filled line."""
+    return subst.tand * subst.er / (subst.er - 1) if subst is not None and subst.er > 1 else 0.0
+
+
 def dipole_z(f, length: float, a: float, eeff=1.0, eta: float = ETA0) -> np.ndarray:
     """Input impedance of a centre-fed thin dipole (induced EMF, Balanis 8-60a/b, 8-61), total
     length `length`, radius a, wavenumber k0 sqrt(eeff) (eeff scalar or per f). The wave impedance
@@ -261,13 +266,18 @@ class BOWTIE(_Antenna):
 
 
 def bowtie_z(f, length: float, w: float, we: float, subst) -> np.ndarray:
-    """Dipole of the mean strip width; the current's path along the slanted edge and the wide end add length."""
+    """Equivalent dipole of the mean strip width: the flare loads the ends, which adds length and, as the
+    current flows over the physical length only, lowers the resistance (both fitted, spec §16.7)."""
     wm = (w + we) / 2
     ee = strip_eeff(wm, subst.h, subst.er, f) if subst is not None else 1.0
-    return dipole_z(f, length + BOW_END * w, wm / 4, ee)
+    c, p, q = BOW_FIT
+    le = length * (1 + c * (max(w - we, 0.0) / length) ** p)
+    z = dipole_z(f, le, wm / 4, ee)
+    return z.real * (length / le) ** q + 1j * z.imag
 
 
-BOW_END = 0.5                   # added length per end width (fitted to openEMS, spec §16.3)
+# extension c L ((W - We)/L)^p, resistance factor (L/Le)^q: openEMS, W/L 0.23, 0.50, 1.07 (2.4 GHz, 1.6 mm FR4)
+BOW_FIT = (0.56, 0.64, 1.25)
 
 
 # ---- arrays of printed dipoles -------------------------------------------------------------------------------
@@ -328,7 +338,7 @@ class YAGI(_Antenna):
         from ..circuit import wires
         ls, xs, drv = cls.elements(p)
         ee = strip_eeff(p["W"], subst.h, subst.er, freq.f) if subst is not None else np.ones(len(freq.f))
-        z, _ = wires.yagi_zin(freq.f, ls, xs, drv, p["W"], ee)
+        z, _ = wires.yagi_zin(freq.f, ls, xs, drv, p["W"], ee, slab_loss(subst))
         ctx.note("YAGI: coupled thin dipoles (induced EMF) - an estimate; EM is the reference")
         return cm.one_port(freq, z, ctx.name)
 
@@ -415,7 +425,8 @@ def lpda_model(p, subst, f):
     wm = float(np.exp(np.mean(np.log(ws))))
     h, er = (subst.h, subst.er) if subst is not None else (1e-3, 1.0)
     z0, eb = paired_strip(p["Wb"], h, er)
-    g = 1j * 2 * PI * np.asarray(f, float) * math.sqrt(eb) / C0
-    zin, cur = wires.lpda_zin(f, ls, xs, wm, strip_eeff(wm, h, er, f), z0, g)
+    loss = slab_loss(subst)
+    g = 2 * PI * np.asarray(f, float) * math.sqrt(eb) / C0 * (1j + loss * (eb - 1) / eb / 2)
+    zin, cur = wires.lpda_zin(f, ls, xs, wm, strip_eeff(wm, h, er, f), z0, g, loss=loss)
     t = np.tanh(g * xs[0])
     return z0 * (zin + z0 * t) / (z0 + zin * t), cur
