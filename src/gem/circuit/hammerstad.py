@@ -31,6 +31,7 @@ from . import models as cm
 from .models import C0, ETA0, Z_REF
 
 EPS0 = 8.8541878128e-12
+MU0 = 4e-7 * math.pi
 
 TINY = 1e-30
 
@@ -196,25 +197,57 @@ def gap(freq: rf.Frequency, w: float, sgap: float, s: Substrate, name: str) -> r
 
 # ---- step ---------------------------------------------------------------------
 
-STEP_R_MAX_C, STEP_R_MAX_L = 3.5, 5.0      # Gupta fit ranges of W_wide/W_narrow
+STEP_R_MAX_C, STEP_R_MAX_L = 3.5, 5.0      # Gupta fit ranges of W_wide/W_narrow (used without the EM table)
+
+
+def step_excess(w1: float, w2: float, s: Substrate) -> tuple[float, float, list[str]] | None:
+    """EM-characterised (L [H], C [F], notes) of a width step (gem.circuit.step_table; tools/step_sweep.py).
+
+    Linear in W/H and Er (as the parallel-plate part of C is); a cell on the diagonal W1 = W2 is split into two triangles, so that equal
+    widths give exactly zero. Inputs outside the table are clamped (note). None without a table."""
+    try:
+        from . import step_table as st
+    except ImportError:
+        return None
+    notes, lo, hi = [], min(w1, w2) / s.h, max(w1, w2) / s.h
+    if lo == hi:
+        return 0.0, 0.0, notes
+
+    def locate(v, axis, what, tol):
+        if v < axis[0] * (1 - tol) or v > axis[-1] * (1 + tol):
+            notes.append(f"MSTEP model: {what}={v:.3g} outside the EM table {axis[0]:g}..{axis[-1]:g}, clamped")
+        v = min(max(v, axis[0]), axis[-1])
+        i = min(max(int(np.searchsorted(axis, v)) - 1, 0), len(axis) - 2)
+        return i, (v - axis[i]) / (axis[i + 1] - axis[i])
+
+    (i, a), (j, b) = locate(lo, st.U, "W/H", 0.02), locate(hi, st.U, "W/H", 0.02)
+    k, c = locate(s.er, st.ER, "Er", 0.02)
+
+    def value(tab):
+        def plane(g):
+            if i == j:                                   # a <= b: between (i, i), (i, i+1) and (i+1, i+1)
+                return g[i][i] * (1 - b) + g[i][i + 1] * (b - a) + g[i + 1][i + 1] * a
+            return ((g[i][j] * (1 - b) + g[i][j + 1] * b) * (1 - a) + (g[i + 1][j] * (1 - b) + g[i + 1][j + 1] * b) * a)
+        return plane(tab[k]) * (1 - c) + plane(tab[k + 1]) * c
+    return value(st.L) * MU0 * s.h, value(st.C) * EPS0 * s.h, notes
 
 
 def step_lc(freq: rf.Frequency, w1: float, w2: float, s: Substrate):
-    """(L1, C, L2) of a width step; C and the total L are clamped at >= 0
-    (the Gupta fits go negative for W_wide/W_narrow below ~1.3).
-
-    Above the fitted ratios (C: 3.5, L: 5) the ratio terms are held at the
-    range end (M8, interim until an EM-characterised step table, spec §13 Q8):
-    C = sqrt(W1 W2) g(min(r, 3.5)), L = H h(min(r, 5)).
+    """(L1, C, L2) of a width step: total L and C from the EM table, L split by the per-unit-length L of the
+    two lines. Without the table the Gupta fits, clamped at >= 0 and held at the ends of their ratio ranges.
     """
-    r = max(w1, w2) / min(w1, w2)
-    rc, rl = min(r, STEP_R_MAX_C), min(r, STEP_R_MAX_L)
-    t1 = math.log10(s.er)
-    c = max(0.0, math.sqrt(w1 * w2) * (rc * (10.1 * t1 + 2.33) - 12.6 * t1 - 3.17) * 1e-12)
-    ls = max(0.0, s.h * ((rl - 1) * (40.5 + 0.2 * (rl - 1)) - 75 * math.log10(rl)) * 1e-9)
     z1, e1 = line_props(freq, w1, s)
     z2, e2 = line_props(freq, w2, s)
     lw1, lw2 = z1 * np.sqrt(e1) / C0, z2 * np.sqrt(e2) / C0       # per-unit-length L
+    em = step_excess(w1, w2, s)
+    if em is not None:
+        ls, c = em[0], em[1]
+    else:
+        r = max(w1, w2) / min(w1, w2)
+        rc, rl = min(r, STEP_R_MAX_C), min(r, STEP_R_MAX_L)
+        t1 = math.log10(s.er)
+        c = max(0.0, math.sqrt(w1 * w2) * (rc * (10.1 * t1 + 2.33) - 12.6 * t1 - 3.17) * 1e-12)
+        ls = max(0.0, s.h * ((rl - 1) * (40.5 + 0.2 * (rl - 1)) - 75 * math.log10(rl)) * 1e-9)
     return ls * lw1 / (lw1 + lw2), c, ls * lw2 / (lw1 + lw2)
 
 
@@ -260,9 +293,8 @@ def bend90(freq: rf.Frequency, w: float, s: Substrate, miter: float, name: str) 
 
 # ---- T-junction (Hammerstad) --------------------------------------------------
 
-def tee_core(freq: rf.Frequency, wa: float, wb: float, w2: float, s: Substrate, kb: float = 1.0):
-    """Hammerstad tee: (S core, La, Lb, L2 arrays). Main arm a = pin 1, b = pin 2, branch = pin 3.
-    kb scales the junction susceptance (EM characterisation, tools/tee_sweep.py)."""
+def tee_core(freq: rf.Frequency, wa: float, wb: float, w2: float, s: Substrate):
+    """Hammerstad tee: (S core, La, Lb, L2 arrays). Main arm a = pin 1, b = pin 2, branch = pin 3."""
     f = freq.f
     zla, era = line_props(freq, wa, s)
     zlb, erb = line_props(freq, wb, s)
@@ -287,7 +319,7 @@ def tee_core(freq: rf.Frequency, wa: float, wb: float, w2: float, s: Substrate, 
     tb2 = np.maximum(1 - np.pi * (f / fpb) ** 2 * ((zlb / zl2) ** 2 / 12 + (0.5 - d2 / db_) ** 2), TINY)
     bt = (5.5 * (er + 2) / er * 0.5 * (da * da_ / (ta2 * lda) + db * db_ / (tb2 * ldb)) / (d2_ * zl2)
           * (1 + 0.9 * np.log(r) + 4.5 * r * q - 4.4 * np.exp(-1.3 * r) - 20 * (zl2 / ETA0) ** 2))
-    jb = 1j * kb * bt * Z_REF
+    jb = 1j * bt * Z_REF
     n1 = ta2 * (1 + 1 / tb2 + jb)
     n2 = tb2 * (1 + 1 / ta2 + jb)
     n3 = 1 / ta2 + 1 / tb2 + jb
@@ -301,11 +333,24 @@ def tee_core(freq: rf.Frequency, wa: float, wb: float, w2: float, s: Substrate, 
     return S, la, lb, l2
 
 
-def tee(freq: rf.Frequency, wa: float, wb: float, w2: float, s: Substrate, name: str,
-        corr: tuple[float, float, float, float] = (0.0, 0.0, 0.0, 1.0)) -> rf.Network:
-    """corr = (dLa, dLb, dL2 [m], kb): reference-plane shifts and susceptance scale (EM table)."""
-    S, la, lb, l2 = tee_core(freq, wa, wb, w2, s, corr[3])
-    la, lb, l2 = la + corr[0], lb + corr[1], l2 + corr[2]
+def tee_junction(freq: rf.Frequency, wa: float, wb: float, w2: float, s: Substrate, corr=None):
+    """(S core referenced to Z_REF, La, Lb, L2 arrays): the Hammerstad tee with the EM-characterised corrections
+    corr = (dLa, dLb, dL2, M) of tee_factors: reference-plane shifts and a mutual inductance between the branch
+    and each main arm (the current turning the corner takes a shorter path than Hammerstad's junction has)."""
+    da, db, d2, m = tee_factors(wa, wb, w2, s.h)[0] if corr is None else corr
+    S, la, lb, l2 = tee_core(freq, wa, wb, w2, s)
+    if m:
+        i = np.eye(3)
+        c = S * (1 - 1e-7)                                   # an ideal node has no admittance matrix
+        y = np.linalg.solve(i + c, i - c)
+        z = 1j * 2 * np.pi * freq.f[:, None, None] * m / Z_REF * np.array([[0, 0, 1], [0, 0, 1], [1, 1, 0]])
+        y = np.linalg.solve(i + y @ z, y)
+        S = np.linalg.solve(i + y, i - y)
+    return S, la + da, lb + db, l2 + d2
+
+
+def tee(freq: rf.Frequency, wa: float, wb: float, w2: float, s: Substrate, name: str, corr=None) -> rf.Network:
+    S, la, lb, l2 = tee_junction(freq, wa, wb, w2, s, corr)
     core = rf.Network(frequency=freq, s=S, z0=Z_REF, name=f"{name}_core")
     lines = [_var_line(freq, wa, la, s, f"{name}_a"), _var_line(freq, wb, lb, s, f"{name}_b"),
              _var_line(freq, w2, l2, s, f"{name}_2")]
@@ -545,34 +590,30 @@ def curve(freq: rf.Frequency, w: float, radius: float, angle_deg: float, s: Subs
 # ---- via at a line end (M13) -----------------------------------------------------------
 
 def tee_factors(w1: float, w2: float, w3: float, h: float) -> tuple[tuple[float, float, float, float], list[str]]:
-    """EM-characterised MTEE corrections (dLa, dLb, dL2 [m], kb) for main widths w1 (pin 1), w2 (pin 2)
-    and branch w3 on height h (gem.circuit.tee_table: openEMS, Er 4.4; trilinear in ln(W/H)).
+    """EM-characterised MTEE corrections (dLa, dLb, dL2 [m], M [H]) for main widths w1 (pin 1), w2 (pin 2)
+    and branch w3 on height h (gem.circuit.tee_table: openEMS, Er 4.4; linear in W/H). Main lines wider than the
+    table add the change from U[-1] to their width found on tees with equal main lines (table W), each arm its own.
     Inputs outside the table are clamped (note). No table: no correction."""
     try:
         from . import tee_table as tt
     except ImportError:
-        return (0.0, 0.0, 0.0, 1.0), []
-    notes = []
-    xs = [math.log(v) for v in tt.U]
-    idx = []
-    for w, what in ((w1, "W1/H"), (w2, "W2/H"), (w3, "W3/H")):
-        u = w / h
-        if u < tt.U[0] or u > tt.U[-1]:
-            notes.append(f"MTEE model: {what}={u:.3g} outside the EM table {tt.U[0]:g}..{tt.U[-1]:g}, clamped")
-        lu = math.log(min(max(u, tt.U[0]), tt.U[-1]))
-        i = min(max(int(np.searchsorted(xs, lu)) - 1, 0), len(xs) - 2)
-        idx.append((i, (lu - xs[i]) / (xs[i + 1] - xs[i])))
-
-    def interp(t):
-        v = 0.0
-        for a in (0, 1):
-            for b in (0, 1):
-                for c in (0, 1):
-                    wgt = ((idx[0][1] if a else 1 - idx[0][1]) * (idx[1][1] if b else 1 - idx[1][1])
-                           * (idx[2][1] if c else 1 - idx[2][1]))
-                    v += wgt * t[idx[0][0] + a][idx[1][0] + b][idx[2][0] + c]
-        return v
-    return (interp(tt.DA) * h, interp(tt.DB) * h, interp(tt.D2) * h, 1.0), notes
+        return (0.0, 0.0, 0.0, 0.0), []
+    def along(axis, data, u):                    # linear in u, first index of data; clamped at the ends
+        u = min(max(u, axis[0]), axis[-1])
+        i = min(max(int(np.searchsorted(axis, u)) - 1, 0), len(axis) - 2)
+        k = (u - axis[i]) / (axis[i + 1] - axis[i])
+        return data[i] * (1 - k) + data[i + 1] * k
+    notes, us = [], [w / h for w in (w1, w2, w3)]
+    for u, what, top in zip(us, ("W1/H", "W2/H", "W3/H"), (tt.UW[-1], tt.UW[-1], tt.U[-1])):
+        if u < tt.U[0] * 0.98 or u > top * 1.02:
+            notes.append(f"MTEE model: {what}={u:.3g} outside the EM table {tt.U[0]:g}..{top:g}, clamped")
+    data = np.asarray(tt.P)
+    for u in us:
+        data = along(tt.U, data, u)
+    wide = np.array([along(tt.U, row, us[2]) for row in np.asarray(tt.W)])      # [UW][main shift, branch shift, M]
+    ga, gb = (along(tt.UW, wide, u) - wide[0] for u in us[:2])                  # zero up to W/H = U[-1]
+    da, db, d2, m = (float(v) for v in data + np.array([ga[0], gb[0], *(ga[1:] + gb[1:]) / 2]))
+    return (da * h, db * h, d2 * h, m * MU0 * h), notes
 
 
 def via_factors(w: float | None, d: float, h: float) -> tuple[float, list[str]]:

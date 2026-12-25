@@ -443,11 +443,11 @@ def _limits(d: FilterDesign) -> None:
     if bad:
         r, ref = max(bad)
         d.diags.append(warning(ref, f"MTEE width ratio {r:.1f} (and {len(bad) - 1} more > {TEE_RATIO_EM:g}) lies "
-                                    f"beyond the EM-validated range: the tee model put V15 (ratio 18) 5.8 % "
-                                    f"high in cutoff, ratio 8.3 within 0.6 % - raise the stub Z or lower Zh"))
+                                    f"beyond the largest ratio checked against EM (18, within 2 % in cutoff) - "
+                                    f"raise the stub Z or lower Zh, or check in EM"))
 
 
-TEE_RATIO_EM = 8.5     # largest MTEE width ratio checked against EM (spec §14.7)
+TEE_RATIO_EM = 18.0    # largest MTEE width ratio checked against EM (spec §14.7)
 
 
 def deg(theta: float) -> str:

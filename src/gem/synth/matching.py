@@ -31,7 +31,8 @@ C0 = 299_792_458.0
 SIDES = ("input", "output")
 STYLES = {"caps": "microstrip lines + shunt capacitors", "stubs": "microstrip lines + open stubs"}
 C_ESL = 0.3e-9                  # H, chip capacitor series inductance (0603, typical)
-STEP_MAX = 5.0                   # width ratio the MSTEP model covers
+STEP_MAX = 5.0                   # largest width ratio of a step the synthesis aims for
+STEP_EM = 17.5                   # largest one checked against EM (V13, spec §11)
 STEP_GAP = 0.35                 # line between a shunt tee and a width step, in line widths (step touching: +0.2 nH)
 CAP_W = {"0402": 0.62e-3, "0603": 0.95e-3, "0805": 1.45e-3}      # pad width (gem.elements.lumped)
 
@@ -347,7 +348,8 @@ def _polish(net: Network, fm: _Fast, snap: bool = True) -> Network:
             g = g * (0.3 + a / (a.max() + 1e-9))
             r = np.array([math.log(max(u, v) / min(u, v) / STEP_MAX) for u, v in zip(net.w, net.w[1:] + [fm.w50])])
             return np.r_[g.real, g.imag, 0.3 * np.maximum(r + 0.02, 0)]
-        r = least_squares(res, np.clip(p0, lo + 1e-6, hi - 1e-6), bounds=(lo, hi), diff_step=1e-3, max_nfev=8)
+        # 1 % steps: the netlist rounds dimensions to 1 um, 0.1 % of a short line; 8 evaluations did not converge
+        r = least_squares(res, np.clip(p0, lo + 1e-6, hi - 1e-6), bounds=(lo, hi), diff_step=1e-2, max_nfev=25)
         put(r.x)
         net.evaluate()
     run(True)
@@ -458,8 +460,8 @@ def design(spec: MatchSpec, sub: Substrate, sides=SIDES, progress=lambda m: None
             notes.append(("warning", f"{side}: worst mismatch {best.worst:.2f} over the band - try more sections or a "
                           f"narrower band"))
         r = [max(a, b) / min(a, b) for a, b in zip(best.w, best.w[1:] + [fm.w50])]
-        if max(r) > STEP_MAX:
-            notes.append(("warning", f"{side}: width step ratio {max(r):.1f} is beyond the MSTEP model's range (5): "
+        if max(r) > STEP_EM:
+            notes.append(("warning", f"{side}: width step ratio {max(r):.1f} is beyond the largest one checked against EM (17): "
                           f"check this network in EM"))
         nets[side] = best
     return MatchDesign(spec, sub, t, ls, zs, zl, dg, nets, notes)

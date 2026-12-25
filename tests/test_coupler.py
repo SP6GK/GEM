@@ -121,8 +121,9 @@ def test_branchline_and_wilkinson_centred_in_gem():
 
 
 def test_wilkinson_arms_tuned_on_the_circuit():
-    """Single-section Wilkinson (2-way and tree nodes): input match null within 2 % of f0 in the GEM model
-    (the closed form alone sat 3.5 % high, §13 Q13), isolation null within 3 % and < -30 dB at f0 (the
+    """Single-section Wilkinson (2-way and tree nodes): match and isolation centred together (minimax over +-5 %),
+    so the match null alone may sit up to 2.5 % off f0 in the GEM model; both < -30 dB at f0 (6 dB split: match < -25;
+    the closed form alone sat 3.5 % high, §13 Q13), isolation null within 3.5 % (the
     resistor body's reactance, M22, moves the null and cannot be tuned out by the arms); multi-section stays
     closed form."""
     f = np.linspace(1.7e9, 2.3e9, 241)
@@ -130,14 +131,15 @@ def test_wilkinson_arms_tuned_on_the_circuit():
         d = design(kind="wilkinson", **kw)
         assert any("arms tuned on the GEM model" in str(x) for x in d.diags)
         s = d.gem_response(f)
-        for i, j, tol in ((0, 0, 0.02), (1, 2, 0.03)):
+        for i, j, tol in ((0, 0, 0.025), (1, 2, 0.035)):
             assert abs(f[np.argmin(np.abs(s[:, i, j]))] / F0 - 1) < tol, (kw, i, j)
         assert db(s[int(np.argmin(np.abs(f - F0))), 1, 2]) < -30
+        assert db(s[int(np.argmin(np.abs(f - F0))), 0, 0]) < (-25 if kw else -30)
     d = design(kind="wilkinson", n=4)
     assert sum("arms tuned" in str(x) for x in d.diags) == 1          # identical nodes: tuned once
     s = d.gem_response(f)
-    m = 20 * np.log10(np.abs(s[:, 0, 0]))                         # tree: a shallow null, 2.5 % low since the resistor body (M22)
-    assert abs(f[np.argmin(m)] / F0 - 1) < 0.03 and m[int(np.argmin(np.abs(f - F0)))] < -25
+    m = 20 * np.log10(np.abs(s[:, 0, 0]))                         # tree: a shallow null, 3 % low (resistor body M22, tee table M16b)
+    assert abs(f[np.argmin(m)] / F0 - 1) < 0.035 and m[int(np.argmin(np.abs(f - F0)))] < -25
     assert not any("arms tuned" in str(x) for x in design(kind="wilkinson", sections=2, bw=0.6).diags)
 
 
@@ -305,15 +307,47 @@ def test_touchstone_with_unequal_reference(tmp_path):
 
 
 def test_tee_table_lookup():
-    """EM MTEE plane shifts: table nodes reproduced, pins 1/2 mirror, clamping noted (M16)."""
+    """EM MTEE corrections: table nodes reproduced, pins 1/2 mirror, clamping noted (M16, spec 9.1)."""
     from gem.circuit import hammerstad as hm
     from gem.circuit import tee_table as tt
     h = 1.6e-3
     c, notes = hm.tee_factors(1.0 * h, 1.9 * h, 0.5 * h, h)
     i, j, k = tt.U.index(1.0), tt.U.index(1.9), tt.U.index(0.5)
-    assert c[:3] == pytest.approx((tt.DA[i][j][k] * h, tt.DB[i][j][k] * h, tt.D2[i][j][k] * h)) and not notes
+    p = tt.P[i][j][k]
+    assert c == pytest.approx((p[0] * h, p[1] * h, p[2] * h, p[3] * hm.MU0 * h)) and not notes
     m, _ = hm.tee_factors(1.9 * h, 1.0 * h, 0.5 * h, h)
-    assert m[:3] == pytest.approx((c[1], c[0], c[2]))
-    assert c[0] > 0.05 * h and c[3] == 1.0                       # arm into a wider output: electrically longer
-    _, notes = hm.tee_factors(0.2 * h, 1.0 * h, 6 * h, h)
+    assert m == pytest.approx((c[1], c[0], c[2], c[3]))
+    assert c[0] > 0.05 * h                                       # arm into a wider output: electrically longer
+    _, notes = hm.tee_factors(0.1 * h, 1.0 * h, 9 * h, h)
     assert len(notes) == 2 and "clamped" in notes[0]
+
+
+def test_tee_table_wide_main_lines():
+    """Beyond the table: main lines up to W/H 24 from the tees with equal wide main lines, continuous at the edge."""
+    from gem.circuit import hammerstad as hm
+    from gem.circuit import tee_table as tt
+    h, top = 0.508e-3, tt.U[-1]
+    for i, u in enumerate(tt.UW):
+        c, notes = hm.tee_factors(u * h, u * h, tt.U[2] * h, h)
+        w = tt.W[i][2]
+        assert c == pytest.approx((w[0] * h, w[0] * h, w[1] * h, w[2] * hm.MU0 * h), abs=2e-4 * h) and not notes
+    a, b = (np.array(hm.tee_factors(u * h, 2 * h, h, h)[0]) for u in (top, top * 1.0001))
+    assert np.allclose(a, b, atol=1e-4 * h)
+    (p, q, *_), (r, s, *_) = hm.tee_factors(20 * h, 2 * h, h, h)[0], hm.tee_factors(2 * h, 20 * h, h, h)[0]
+    assert (p, q) == pytest.approx((s, r))
+    assert hm.tee_factors(30 * h, 30 * h, h, h)[1]
+
+
+def test_tee_mutual_inductance_is_reciprocal_and_lossless():
+    import skrf as rf
+    from gem.circuit import hammerstad as hm
+    from gem.design import Substrate
+    s = Substrate("S", 4.4, 1.6e-3, 0.0, 0.0, 5.8e7)
+    f = rf.Frequency(1, 3000, 31, "MHz")
+    a, *_ = hm.tee_junction(f, 1e-3, 1e-3, 5e-3, s, (0, 0, 0, 0))
+    b, *_ = hm.tee_junction(f, 1e-3, 1e-3, 5e-3, s, (0, 0, 0, 0.1 * hm.MU0 * 1.6e-3))
+    assert np.allclose(b, b.transpose(0, 2, 1), atol=1e-6)
+    assert np.allclose(b @ b.conj().transpose(0, 2, 1), np.eye(3), atol=1e-5)
+    assert np.allclose(a[0], b[0], atol=1e-3) and abs(b[-1] - a[-1]).max() > 0.02     # nothing at DC
+
+

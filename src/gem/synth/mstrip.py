@@ -176,30 +176,27 @@ def gap_shunt_c(w: float, s: float, sub: Substrate, f: float) -> tuple[float, fl
 
 @_quiet
 def step_lc(w1: float, w2: float, sub: Substrate, f: float) -> tuple[float, float, float]:
-    """(L1, C, L2) of an MSTEP (Gupta, clamped like the circuit model)."""
+    """(L1, C, L2) of an MSTEP (as the circuit model has it)."""
     l1, c, l2 = hm.step_lc(_freq(f), w1, w2, sub.at(f))
     return float(np.ravel(l1)[0]), float(c), float(np.ravel(l2)[0])
 
 
 @_quiet
 def tee_arms(wa: float, wb: float, w3: float, sub: Substrate, f: float) -> tuple[float, float, float]:
-    """Arm lengths (la, lb, l2) of the Hammerstad MTEE model at f: the junction's electrical
+    """Arm lengths (la, lb, l2) of the MTEE model at f: the junction's electrical
     extent along the main line (pin 1 / pin 2 side) and into the branch, as the circuit model
     places its reference planes. A wide branch on a narrow line gives la << W3/2."""
-    c, _ = hm.tee_factors(wa, wb, w3, sub.h)
-    _, la, lb, l2 = hm.tee_core(_freq(f), wa, wb, w3, sub.at(f), c[3])
-    return float(np.ravel(la)[0]) + c[0], float(np.ravel(lb)[0]) + c[1], float(np.ravel(l2)[0]) + c[2]
+    _, la, lb, l2 = hm.tee_junction(_freq(f), wa, wb, w3, sub.at(f))
+    return float(np.ravel(la)[0]), float(np.ravel(lb)[0]), float(np.ravel(l2)[0])
 
 
 @_quiet
 def tee_shunt_b(wa: float, wb: float, w3: float, y_pin3: complex, sub: Substrate, f: float) -> float:
     """Shunt susceptance the MTEE model presents on the main line (between its reference planes
-    la/lb) when its branch pin is loaded by y_pin3: includes the branch arm l2, the junction
-    susceptance and the turns ratios of the Hammerstad core (ABCD C element)."""
+    la/lb) when its branch pin is loaded by y_pin3: includes the branch arm l2, the junction's
+    own susceptance (ABCD C element)."""
     from ..circuit.models import Z_REF
-    c, _ = hm.tee_factors(wa, wb, w3, sub.h)
-    S, _, _, l2 = hm.tee_core(_freq(f), wa, wb, w3, sub.at(f), c[3])
-    l2 = l2 + c[2]
+    S, _, _, l2 = hm.tee_junction(_freq(f), wa, wb, w3, sub.at(f))
     S = S[0]
     z3, _ = line(w3, sub, f)
     t = math.tan(beta(w3, sub, f) * float(np.ravel(l2)[0]))

@@ -124,10 +124,39 @@ def test_step_mirror_and_values():
     a, b = hm.step(f, 5.19e-3, W50, FR4, "a"), hm.step(f, W50, 5.19e-3, FR4, "b")
     assert a.s[0, 0, 0] == pytest.approx(b.s[0, 1, 1]) and a.s[0, 1, 0] == pytest.approx(b.s[0, 1, 0])
     l1, c, l2 = hm.step_lc(f, 5.19e-3, W50, FR4)
+    assert l2[0] > l1[0] > 0 and c > 0               # narrow side carries more of the inductance
+
+
+def test_step_gupta_without_table(monkeypatch):
+    monkeypatch.setattr(hm, "step_excess", lambda *a: None)
+    _, c, _ = hm.step_lc(fr(2e9), 5.19e-3, W50, FR4)
     # hand calculation, Gupta: C/sqrt(W1 W2) = r(10.1 log er + 2.33) - 12.6 log er - 3.17 [pF/m]
     r, t = 5.19 / 3.02, math.log10(4.4)
     assert c == pytest.approx(math.sqrt(5.19e-3 * 3.02e-3) * (r * (10.1 * t + 2.33) - 12.6 * t - 3.17) * 1e-12)
-    assert l2[0] > l1[0] > 0                         # narrow side carries more of the inductance
+
+
+def test_step_table_lookup():
+    """Nodes reproduced, symmetric, zero for equal widths between nodes too, clamping noted (spec 9.1)."""
+    from gem.circuit import step_table as st
+    h = FR4.h
+    s = type(FR4)("S", 4.4, h, 0.0, 0.0, 5.8e7)
+    i, j, k = st.U.index(0.5), st.U.index(4.0), st.ER.index(4.4)
+    l, c, notes = hm.step_excess(0.5 * h, 4.0 * h, s)
+    assert (l, c) == pytest.approx((st.L[k][i][j] * hm.MU0 * h, st.C[k][i][j] * hm.EPS0 * h)) and not notes
+    assert hm.step_excess(4.0 * h, 0.5 * h, s)[:2] == pytest.approx((l, c))
+    assert hm.step_excess(0.7 * h, 0.7 * h, s)[:2] == (0.0, 0.0)
+    a, b, _ = hm.step_excess(0.7 * h, 0.701 * h, s)          # continuous towards the straight line
+    assert abs(a) < 1e-3 * l and abs(b) < 1e-3 * c
+    assert "clamped" in hm.step_excess(0.1 * h, 1.0 * h, s)[2][0]
+
+
+@pytest.mark.parametrize("u1, u2, er, l, c", [(0.4, 6.9375, 4.4, 0.1503, 15.17), (1.875, 6.9375, 4.4, 0.0885, 10.51),
+                                              (0.3, 3.0, 4.4, 0.0695, 4.83), (0.4, 6.9375, 3.3, 0.1510, 12.09)])
+def test_step_table_against_em_between_nodes(u1, u2, er, l, c):
+    """EM cases that are not in the table (tools/step_sweep.py; L in mu0 H, C in eps0 H)."""
+    s = type(FR4)("S", er, 1.6e-3, 0.0, 0.0, 5.8e7)
+    le, ce, _ = hm.step_excess(u1 * s.h, u2 * s.h, s)
+    assert le / (hm.MU0 * s.h) == pytest.approx(l, rel=0.03) and ce / (hm.EPS0 * s.h) == pytest.approx(c, rel=0.04)
 
 
 # ---- 90° bends -----------------------------------------------------------------
@@ -316,15 +345,29 @@ class TestExamplesVsEM:
             k = (f >= lo) & (f <= hi)
             assert peak(f[k], s[k, 1, 0], "min") == pytest.approx(ref, rel=0.015)
 
-    def test_v13_clamped_steps(self):
-        """V13 steps (ratios 3.7 and 17) are outside the Gupta fits, which are held at their range
-        ends (spec §13 Q8). EM cutoff 2.77 GHz; clamped model 2.87 GHz (unclamped was 2.51)."""
+    def test_v13_stepped_impedance(self):
+        """V13 steps have width ratios 3.7 and 17: EM-characterised step table (spec 9.1). Mesh-converged EM cutoff
+        2.709 GHz with zero-thickness copper; the Gupta fits held at their range ends gave 2.87 GHz."""
         from gem.kicad import load_schematic
         d, _ = load_schematic(EXAMPLES / "V13_lpf_6g" / "V13_lpf_6g.kicad_sch")
+        for s in d.substrates.values():
+            s.t = 1e-7
         net, notes = simulate(d, model="hammerstad")
-        assert sum("outside the Gupta fits" in str(n) for n in notes) == 6
+        assert not any("clamped" in str(n) for n in notes)
         f, s = net.f / 1e9, net.s_db
-        assert f[np.where(s[:, 1, 0] < -3)[0][0]] == pytest.approx(2.77, rel=0.05)
+        assert f[np.where(s[:, 1, 0] < -3)[0][0]] == pytest.approx(2.709, rel=0.01)
+
+    def test_v15_open_stub_lowpass(self):
+        """V15 tees have width ratio 18 (W/H 0.23 lines, 4.1 stubs): EM-characterised tee table (spec 9.1). Mesh-converged
+        EM cutoff 1.492 GHz with zero-thickness copper; tee table up to W/H 0.5-3 only: 1.59 GHz."""
+        from gem.kicad import load_schematic
+        d, _ = load_schematic(EXAMPLES / "V15_stub_lpf" / "V15_stub_lpf.kicad_sch")
+        for s in d.substrates.values():
+            s.t = 1e-7
+        net, notes = simulate(d, model="hammerstad")
+        assert not any("clamped" in str(n) for n in notes)
+        f, s = net.f / 1e9, net.s_db
+        assert f[np.where((s[:, 1, 0] < -3) & (f > 0.3))[0][0]] == pytest.approx(1.492, rel=0.01)
 
     def test_v3b_mitred_bend_reflection(self):
         """Converged EM (3x mesh): -35.9 dB at 3 GHz; the Gupta mitred fit (M~0.5) gives ~-28 dB.

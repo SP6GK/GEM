@@ -123,7 +123,7 @@ def designs():
 
 def test_networks_present_the_targets(designs):
     o = designs["caps"].nets["output"]
-    assert o.worst < 0.1 and np.max(o.loss_db) < 0.5
+    assert o.worst < 0.05 and np.max(o.loss_db) < 0.5         # tuning converged (0.17 when stopped after 8 steps)
     assert min(o.w) >= 1.0e-3 and all(c == pytest.approx(M.e24(c)) for c in o.x)
     assert designs["caps"].ls > 0 and any("source vias" in m for _, m in designs["caps"].notes)
     i = designs["stubs"].nets["input"]

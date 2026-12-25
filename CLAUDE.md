@@ -145,9 +145,14 @@ tell the user.
 - Regenerate examples: `.venv/bin/python tools/gen_examples.py` (overwrites in place)
 - KiCad symbol placement: rotation is applied first, then mirror (sheet axes);
   `tools/gen_examples.py` `Sch._xform` follows that (fixed in M7).
-- MTEE EM characterisation (M16, ~1.3 h at mesh 1): `.venv/bin/python tools/tee_sweep.py docs/data/tee_em.json`, then
-  `--emit docs/data/tee_em.json src/gem/circuit/tee_table.py`. Fits reference-plane shifts only (a susceptance
-  scale is ill-conditioned). Judge EM vs circuit for curved layouts at mesh refine 2: refine 1 makes curves ~3 % long.
+- MTEE EM characterisation (M16, M16b; 126 + 12 cases, ~5 h): `.venv/bin/python tools/tee_sweep.py docs/data/tee_em.json`, the same
+  with `--wide` (main lines W/H 12, 24), then `--emit docs/data/tee_em.json src/gem/circuit/tee_table.py`. Fits reference-plane shifts
+  and a mutual inductance branch - main arms. Judge EM vs circuit for curved layouts at mesh refine 2: refine 1 makes curves ~3 % long.
+- MSTEP EM characterisation (M16b, 108 cases): `tools/step_sweep.py docs/data/step_em.json`, then
+  `--emit docs/data/step_em.json src/gem/circuit/step_table.py`.
+- Judge a junction model with the same copper in EM and circuit: default EM copper is a sheet, the circuit has T. That alone is 2 % in
+  the cutoff of V13/V15. Set `Substrate.t = 1e-7` in the circuit or `Metal=thick` in EM. A better fit of isolated junctions is no
+  proof: check all V cases (a node tee model fitted better and made five of them worse). Clamped table ends can be worse than no table.
 - Partial EM excitation (`excite` not all ports) leaves S referenced to the measured port-line impedances
   (`net.z0`): with non-50 Ω port lines compare against the circuit renormalised to `net.z0`, not 50 Ω.
 - MCURVE EM characterisation (~5.5 h): `.venv/bin/python tools/curve_sweep.py docs/data/curve_em_sheet.json`,
