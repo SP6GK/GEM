@@ -591,6 +591,21 @@ MATCH_TABLE = """
 """
 
 
+def v35_network():
+    """V35 as tuned on openEMS (space mapping, spec §18.5), not the wizard's closed-form result."""
+    from gem.synth import loadpull as L
+    from gem.synth import matching as M
+    from gem.synth import report as R
+    sub = R.substrate_from_text("Er=3.66, H=0.508mm, T=35um, TanD=0.0037")
+    spec = M.MatchSpec(L.parse_table(MATCH_TABLE), 1.81e9, 1.88e9, sections=2, vias=20, via_pitch=1e-3)
+    f = spec.freqs()
+    target = L.with_source_inductance(L.targets(spec.table, f), L.source_inductance(20, 0.3e-3, sub.h, 1e-3)[0])[1]
+    n = M.Network("output", spec, sub, [11.938e-3, 2.777e-3], [2.294e-3, 10.943e-3], [3.6e-12, 1.6e-12], 0.95e-3,
+                  target, f=f)
+    n.evaluate()
+    return n
+
+
 def write_matches():
     """V34 / V35: input and output network of a 20 W LDMOS stage, 1810-1880 MHz, RO4350B 0.508 mm."""
     from gem.synth import loadpull as L
@@ -599,8 +614,9 @@ def write_matches():
     sub = R.substrate_from_text("Er=3.66, H=0.508mm, T=35um, TanD=0.0037")
     d = M.design(M.MatchSpec(L.parse_table(MATCH_TABLE), 1.81e9, 1.88e9, sections=2, vias=20, via_pitch=1e-3), sub)
     print(M.report(d))
-    for name, side in (("V34_pa_input", "input"), ("V35_pa_output", "output")):
-        d.nets[side].write(ROOT / "examples" / name, name, "${KIPRJMOD}/../../kicad/gem_rf.kicad_sym", dated=False)
+    nets = {"V34_pa_input": d.nets["input"], "V35_pa_output": v35_network()}
+    for name, net in nets.items():
+        net.write(ROOT / "examples" / name, name, "${KIPRJMOD}/../../kicad/gem_rf.kicad_sym", dated=False)
         print("wrote", name)
 
 
