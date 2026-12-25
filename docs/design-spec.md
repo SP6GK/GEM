@@ -766,7 +766,8 @@ layout's (V6: 0.0015 mm² from the via circle's polygon).
   its own line. A port that is isolated from the excited one measures noise:
   in V12 at 1 GHz ports 2 and 3 read 35–80 Ω instead of 50.5 Ω, which gave a
   spike of 0.29 in S. Only structures with three or more ports, several of them
-  excited, are affected: V12, V18 slightly (V5 to be confirmed). Moving the
+  excited, are affected: V12, V18 slightly, and V5 (a spike of 0.026 in S at
+  1.61 GHz, 0.001 with the weights). Moving the
   excited port with the passive line as well was tried and rejected: strongly
   reflecting networks became up to 4 % active (V35). The tee and cross tables
   were re-evaluated: plane shifts change by ≤ 0.004·H, S by ≤ 0.003, so the
@@ -1288,6 +1289,26 @@ FR4 `MSUBW`, vs EM at default settings; edges 3 dB below the peak |S21|):
 | V15 | −3 dB cutoff / IL @1 GHz | 1.650 GHz / 0.36 dB | 1.560 GHz / 0.53 dB | **not met** (+5.8 %): the stub tees have width ratio W3/W1 = 6.55/0.37 mm = 18. Same filter with Zs = 50 Ω (ratio 8.3): 1.605 vs 1.595 GHz (+0.6 %, pass). The MTEE model fails at large width ratios (§13 Q10) |
 | V14 | edges / centre / BW / peak \|S21\| | 1.897, 2.091 / 1.994 GHz / 194 MHz / −4.28 dB | 1.903, 2.028 / 1.966 GHz / 125 MHz / −6.82 dB | **not met**: centre +1.5 %, bandwidth 55 % wider than EM (EM = 0.64 × circuit); EM shows transmission zeros near 1.73 and 2.17 GHz that the model lacks. Ga = 6 mm (scratch run): circuit 173 MHz, EM 125 MHz (0.72 ×), centre +3.3 %. See §13 Q9 |
 
+**Results M19b (2026-12-25): older examples repeated** on the mesh with the edge-cell fix (§8.3), with the port
+evaluation of §8.4 and the present via and tee tables. These rows replace the EM figures of the same designs in the
+other tables of this section (hammerstad vs EM, default mesh):
+
+| ID | Quantity | hammerstad | EM before | EM now | Verdict |
+|---|---|---|---|---|---|
+| V2 | notches; IL @2 / 4 GHz | 1.041 / 3.108 / 5.123 GHz; 0.55 / 1.11 dB | 1.034 / 3.082 / 5.069 GHz; 0.60 / 1.20 dB | 1.034 / 3.082 / 5.069 GHz; 0.60 / 1.20 dB | **pass** (+0.6 / +0.8 / +1.1 %) |
+| V4 | centre / −3 dB BW / IL | 1.920 GHz / 340 MHz / 2.88 dB | 1.915 GHz / 370 MHz / 2.03 dB | 1.915 GHz / 330 MHz / 2.32 dB | centre **pass** (+0.3 %); IL differs by 0.56 dB (criterion 0.5 dB, **just missed**; 0.84 dB before); rms \|ΔS\| 0.120 → 0.045 |
+| V5 | isolation min / S11 min; S21 / S31 @1.5 GHz | 1.631 / 1.625 GHz; −4.13 / −3.41 dB | 1.619 / 1.611 GHz; −3.92 / −3.49 dB | 1.614 / 1.610 GHz; −3.93 / −3.48 dB | **pass** (+1.1 / +0.9 %; 0.2 dB) |
+| V13 | −3 dB cutoff; \|S21\| @4 / 5 / 6 GHz | 2.87 GHz; −17.9 / −25.4 / −28.7 dB | 2.77 GHz; −19.6 / −25.9 / −30.9 dB | 2.71 GHz; −20.6 / −27.3 / −29.5 dB | **not met**: +5.9 % (+3.6 % before); stopband 2.7 dB off at 4 GHz, ≤ 1.9 dB at 5 and 6 GHz |
+| V15 | −3 dB cutoff; IL @1 GHz | 1.59 GHz; 0.39 dB | 1.56 GHz; 0.53 dB | 1.50 GHz; 0.72 dB | **not met**: +6.0 % (+1.9 % before) |
+| V17 | edges / centre / BW / peak \|S21\| | 1.879, 2.063 / 1.971 GHz / 184 MHz / −5.35 dB | 1.857, 2.059 / 1.958 GHz / 202 MHz / −5.68 dB | 1.863, 2.064 / 1.964 GHz / 201 MHz / −5.55 dB | **pass** (edges +0.9 / 0.0 %, centre +0.4 %); BW −8.6 % |
+
+V21 is in §15.7. V13 and V15 are mesh-converged: refine 1 / 1.5 / 2 gives a cutoff of 2.711 / 2.709 / 2.709 GHz and
+1.493 / 1.492 / 1.491 GHz (one port excited, symmetric 2-port, 50 Ω). So the old mesh was wrong for these two (narrow lines
+beside wide ones, cell jumps of 6:1 and 13:1), and M16's agreement on V15 (+1.9 %) was partly two errors cancelling.
+The remaining 6 % is on the circuit side. Likely cause: the junction models outside their range, MSTEP at width ratio 17
+(§13 Q8) and MTEE at 18 (§13 Q10); not proven separately, no EM table reaches these ratios yet. Run times with
+three runs side by side (4 threads each): V5 2.5 min, V2 5 min, V13 25 min, V21 31 min, V17 71 min, V15 73 min, V4 2 h.
+
 **Results M12 (2026-11-29): coupled-resonator arrays** (same conditions):
 
 | ID | Quantity | hammerstad | EM | Verdict |
@@ -1405,7 +1426,8 @@ Open (defaults in place, revisit when relevant):
    fitted for W_wide/W_narrow 1.5–3.5 (C) and ≤ 5 (L) and grow linearly /
    quadratically beyond; at ratio 17 (V13) the step L was about 10× too large
    and the cutoff 9 % low. **Decided 2026-11-28 (user):** clamp the fits at
-   their range ends now (V13: +3.6 %); **planned:** an EM-characterised step
+   their range ends now (V13: +3.6 %; **+5.9 %** against the corrected EM
+   mesh, 2026-12-25, where the unclamped fit is −7.4 %: the true step lies between); **planned:** an EM-characterised step
    table as for MGAP/MCURVE (sweep W_wide/W_narrow, W/H, Er; ≈2–4 h EM),
    validated on V13 — to be scheduled after the current milestones.
 
@@ -1428,6 +1450,11 @@ Open (defaults in place, revisit when relevant):
    EM; at 8.3 × it is within 0.6 %. The wizard warns above 8.5. Candidates:
    EM-characterised tee table together with the MSTEP table (Q8), or a
    higher default stub impedance for the open-stub LPF (Zs 30 Ω now).
+   **2026-12-25:** the M16 tee table had brought V15 to +1.9 %, but against the
+   corrected EM mesh it is **+6.0 %** (§11). V15's tees (W/H 0.23 and 4.1) lie
+   outside the table (W/H 0.5–3), which is clamped there; extending the table
+   is the first candidate. The +0.6 % at ratio 8.3, on which the wizard's
+   warning limit of 8.5 rests, is from the old mesh and has not been repeated.
 11. **MBEND square corner (M12, planned):** the Gupta L–C–L model has no
    length; at a resonator's current maximum (hairpin U-turn) it decides the
    centre frequency (old V14: Gupta +4.1 %, centreline −8.7 %, EM about a
@@ -1599,13 +1626,13 @@ it in the main window.
 ### 14.7 EM validation of wizard designs
 V14–V17 (§11) are wizard outputs written unchanged by `tools/gen_examples.py`.
 Edge-coupled (V16): circuit vs EM within 1 % in edges and centre — the
-wizard's design holds in EM. Open-stub LPF (V15): +5.8 % in cutoff because of
-the MTEE model at width ratio 18; +0.6 % at ratio 8.3, so the wizard warns
+wizard's design holds in EM. Open-stub LPF (V15): +6.0 % in cutoff (corrected
+mesh, §11), probably the MTEE model at width ratio 18; +0.6 % at ratio 8.3 (old mesh), so the wizard warns
 for any tee with a width ratio above 8.5 (`TEE_RATIO_EM`). Hairpin (V14, M12
 design): within 0.7 % in edges, 1.5 % in bandwidth (the M11 design with
 two-line sections was 55 % wide). Interdigital (V17): 3.1 % high in the
 circuit model with the Goldfarb–Pucel via (M12); with the EM-characterised
-via model (M13) +1.7 / +0.8 % in edges, EM passband 1.857–2.059 GHz. Not yet
+via model (M13) and the corrected mesh (M19b) +0.9 / 0.0 % in edges, EM passband 1.863–2.064 GHz. Not yet
 checked in EM: stepped impedance (V13 is a hand design with the same
 MSTEP issue, §13 Q8), radial-stub LPF, stub HP/BP, bandstop and end-coupled.
 
@@ -1820,6 +1847,7 @@ MSUBW, 2 GHz design; EM default mesh, port 1 excited, V18 also port 2).
 | V18 (M19b), mesh with the edge-cell fix (§8.3) | S11 / S32 null; S21, S11 @f0 | 1.99 / 2.02 GHz; −3.33, −40.1 dB | 1.83 / 1.89 GHz; −3.38, −24.7 dB | still **fail**: nulls −8.1 / −6.4 %; EM moved by ≤ 1 % against the previous mesh, so the 14 % wrong edge cells were not the cause (port evaluation as corrected in §8.4) |
 | V22 Wilkinson 1:4 | S11 null; S11, S_k1 @f0; phase spread | 1.97 GHz; −27.3 dB; −6.66 dB; 0° | 1.81 GHz; −18.5 dB; −6.67…−6.92 dB; 2.0° | split / phase pass; match null −8 % (as V18) |
 | V21 coupler 10 dB, C comp. | S31 @f0; S31 peak; S41 @f0; directivity @f0 / min 1.6–2.4 GHz | −10.02 dB; 2.16 GHz; −30.6 dB; 20.6 / 18.5 dB | −10.27 dB; 1.61 GHz; −30.0 dB; 19.7 / 18.8 dB | directivity **pass**; coupling at f0 0.25 dB low; coupling peak 25 % low in EM (§13 Q14) |
+| V21 (M19b), corrected mesh (§8.3) | as above; S31 peak | −10.02 dB; 2.15 GHz; −30.6 dB; 20.6 / 18.5 dB | −10.35 dB; ≈1.55 GHz; −30.4 dB; 20.0 / 19.0 dB | directivity **pass**; coupling at f0 0.33 dB low; coupling peak ≈28 % low, unchanged in substance (§13 Q14) |
 
 M16 designs (MTEE table in synthesis, D26 Wilkinson arm tuning); EM default mesh. M15 designs (closed
 form, Hammerstad tees) for comparison: V18 circuit 2.08 / 2.08 GHz, EM 1.86 / 1.88 GHz; V22 circuit
