@@ -6,58 +6,46 @@ efficiency over frequency. Needs no design or layout.
 """
 from __future__ import annotations
 
-import tkinter as tk
 from pathlib import Path
-from tkinter import ttk
+
+from PySide6 import QtWidgets
 
 from ..em import farfield as FF
+from . import qt
+from .qt import Combo, Plot, Var, entry
 
+NO_DATA = "no far field - antennas: EMSETUP Ground=board or none, run EM"
 VIEWS = ("Polar cuts", "3D pattern", "vs frequency")
 QUANTITIES = {"Gain": "gain", "Realized gain": "realized", "Directivity": "directivity"}
 
 
-class RadiationTab(ttk.Frame):
-    def __init__(self, master):
-        super().__init__(master)
-        from matplotlib.backends.backend_tkagg import FigureCanvasTkAgg, NavigationToolbar2Tk
-        from matplotlib.figure import Figure
+class RadiationTab(QtWidgets.QWidget):
+    def __init__(self):
+        super().__init__()
         self.ff: dict[int, FF.FarField] = {}
-        bar = ttk.Frame(self)
-        bar.pack(side="top", fill="x", padx=4, pady=2)
-        self.var_view, self.var_f, self.var_p = tk.StringVar(value=VIEWS[0]), tk.StringVar(), tk.StringVar()
-        self.var_q, self.var_floor = tk.StringVar(value="Gain"), tk.StringVar(value="-30")
-        self.cb_view = self._combo(bar, "View", self.var_view, 12, VIEWS)
-        self.cb_f = self._combo(bar, "Frequency", self.var_f, 11)
-        self.cb_p = self._combo(bar, "Driven port", self.var_p, 6)
-        self._combo(bar, "Quantity", self.var_q, 13, tuple(QUANTITIES))
-        ttk.Label(bar, text="Floor [dBi]").pack(side="left", padx=(8, 2))
-        e = ttk.Entry(bar, textvariable=self.var_floor, width=5)
-        e.pack(side="left")
-        e.bind("<Return>", lambda _e: self.redraw())
-        self.lbl = ttk.Label(self, text="", foreground="gray25", font="TkFixedFont", justify="left")
-        self.lbl.pack(side="top", fill="x", padx=6)
-        self.fig = Figure(figsize=(9, 5), dpi=100)
-        self.canvas = FigureCanvasTkAgg(self.fig, master=self)
-        self.toolbar = NavigationToolbar2Tk(self.canvas, self, pack_toolbar=False)
-        self.toolbar.update()
-        self.toolbar.pack(side="bottom", fill="x")
-        self.canvas.get_tk_widget().pack(fill="both", expand=True)
-        self._message("no far field - antennas: EMSETUP Ground=board or none, run EM")
-
-    def _combo(self, bar, label, var, width, values=()):
-        ttk.Label(bar, text=label).pack(side="left", padx=(8, 2))
-        cb = ttk.Combobox(bar, textvariable=var, values=values, state="readonly", width=width)
-        cb.pack(side="left")
-        cb.bind("<<ComboboxSelected>>", lambda _e: self.redraw())
-        return cb
+        self.var_view, self.var_f, self.var_p = Var(VIEWS[0]), Var(""), Var("")
+        self.var_q, self.var_floor = Var("Gain"), Var("-30")
+        self.cb_f = Combo(self.var_f, (), self.redraw, width=10)
+        self.cb_p = Combo(self.var_p, (), self.redraw, width=4)
+        bar = qt.box(qt.label("View"), Combo(self.var_view, VIEWS, self.redraw), qt.label("Frequency"), self.cb_f,
+                     qt.label("Driven port"), self.cb_p, qt.label("Quantity"),
+                     Combo(self.var_q, QUANTITIES, self.redraw), qt.label("Floor [dBi]"),
+                     entry(self.var_floor, self.redraw, width=5), margins=(4, 3, 4, 3))
+        self.lbl = qt.label("", wrap=True)
+        self.lbl.setContentsMargins(6, 0, 6, 2)
+        self.plot = Plot(relayout=False)
+        self.fig = self.plot.fig
+        lay = QtWidgets.QVBoxLayout(self)
+        lay.setContentsMargins(0, 0, 0, 0)
+        lay.setSpacing(0)
+        for w in (bar, self.lbl):
+            lay.addWidget(w)
+        lay.addWidget(self.plot, 1)
+        self._message(NO_DATA)
 
     def _message(self, text: str):
-        self.fig.clf()
-        ax = self.fig.add_subplot(111)
-        ax.set_axis_off()
-        ax.text(0.5, 0.5, text, ha="center", va="center", color="gray")
-        self.lbl.configure(text="")
-        self.canvas.draw_idle()
+        self.plot.message(text)
+        self.lbl.setText("")
 
     @staticmethod
     def _flabel(f: float, pattern) -> str:
@@ -66,10 +54,10 @@ class RadiationTab(ttk.Frame):
     def load(self, em_dir: Path | None) -> bool:
         self.ff = FF.load(em_dir) if em_dir is not None and Path(em_dir).exists() else {}
         if not self.ff:
-            self._message("no far field - antennas: EMSETUP Ground=board or none, run EM")
+            self._message(NO_DATA)
             return False
         pl = [f"P{j}" for j in self.ff]
-        self.cb_p.configure(values=pl)
+        self.cb_p.set_values(pl)
         if self.var_p.get() not in pl:
             self.var_p.set(pl[0])
         self._freqs()
@@ -79,7 +67,7 @@ class RadiationTab(ttk.Frame):
     def _freqs(self):
         ff = self.current()
         fl = [self._flabel(f, ff.pattern) for f in ff.f]
-        self.cb_f.configure(values=fl)
+        self.cb_f.set_values(fl)
         if self.var_f.get() not in fl:
             pat = [x for x in fl if x.endswith("*")]
             self.var_f.set(pat[0] if pat else fl[len(fl) // 2])
@@ -102,7 +90,7 @@ class RadiationTab(ttk.Frame):
         except (ValueError, KeyError):
             return
         s = ff.summary(ff.k(f))
-        self.lbl.configure(text=(f"{ff.ref} driven, {f / 1e9:g} GHz:  Dmax {s['dmax_dbi']:.2f} dBi at theta "
+        self.lbl.setText((f"{ff.ref} driven, {f / 1e9:g} GHz:  Dmax {s['dmax_dbi']:.2f} dBi at theta "
                                  f"{s['theta_max']:.1f} / phi {s['phi_max']:.1f} deg,  G {s['gain_dbi']:.2f} dBi,  "
                                  f"realized {s['realized_dbi']:.2f} dBi,  efficiency {100 * s['efficiency']:.1f} %,  "
                                  f"F/B {s['front_back_db']:.1f} dB,  HPBW xz {s['hpbw_xz']:.1f} / yz "
@@ -116,4 +104,4 @@ class RadiationTab(ttk.Frame):
         else:
             FF.draw_cuts(self.fig, ff, f, QUANTITIES[self.var_q.get()], floor=floor)
             self.fig.tight_layout(rect=(0, 0.05, 1, 0.92))
-        self.canvas.draw_idle()
+        self.plot.canvas.draw_idle()

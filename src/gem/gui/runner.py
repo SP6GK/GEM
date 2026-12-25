@@ -1,4 +1,4 @@
-"""Run one gem child process; stream its output and openEMS energy into a queue (no Tk)."""
+"""Run one gem child process; stream its output and openEMS energy into a queue (no Qt)."""
 from __future__ import annotations
 
 import os

@@ -734,7 +734,7 @@ def main(argv: list[str] | None = None) -> int:
     me.add_argument("--no-show", action="store_true", help="do not open windows (PNG files still written)")
     me.add_argument("--fast", action="store_true", help="coarse smoke-mode mesh")
     me.set_defaults(func=cmd_mesh, yes=False)
-    gu = sub.add_parser("gui", help="graphical front end (tkinter)")
+    gu = sub.add_parser("gui", help="graphical front end (Qt)")
     gu.add_argument("input", nargs="?", help="schematic to open")
     gu.set_defaults(func=cmd_gui)
     fl = sub.add_parser("filter", help="filter wizard: synthesise a microstrip filter into a GEM schematic")

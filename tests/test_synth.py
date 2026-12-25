@@ -1,8 +1,6 @@
 """Filter wizard (spec §14, M11/M12): prototypes, microstrip synthesis, implementations, export."""
 import math
-import os
 import shutil
-import sys
 import warnings
 from pathlib import Path
 
@@ -270,43 +268,22 @@ def test_cli_filter(tmp_path, capsys):
     assert main(["filter", "--type", "lp", "--impl", "stepped", "-n", "4"]) == 2      # even Chebyshev ladder
 
 
-@pytest.mark.skipif(not os.environ.get("DISPLAY") or sys.platform != "linux", reason="needs a display")
-def test_wizard_window_smoke(monkeypatch, tmp_path):
-    import time
-    import tkinter as tk
-    from tkinter import messagebox
+def test_wizard_window_smoke(gui, tmp_path):
     from gem.gui.filter_wizard import FilterWizard
-    shown = []
-    for fn in ("showerror", "showwarning", "showinfo"):
-        monkeypatch.setattr(messagebox, fn, lambda *a, fn=fn, **k: shown.append(fn))
-    try:
-        root = tk.Tk()
-    except tk.TclError:
-        pytest.skip("no usable display")
-    root.withdraw()
     opened = []
-    try:
-        w = FilterWizard(root, lambda: ("MSUB", {"Er": "3.5", "H": "0.8mm", "T": "35um", "TanD": "0.002"}),
-                         opened.append)
-        w.top.withdraw()
-        w.v["type"].set("Bandpass")
-        w.type_changed()
-        w.v["impl"].set("Edge-coupled (parallel λ/2)")
-        w.impl_changed()
-        w.schedule(0)
-        t0 = time.time()
-        while (w.design is None or "GEM" not in w.curves) and time.time() - t0 < 60:
-            root.update()
-            time.sleep(0.05)
-        assert w.design is not None and w.design.ok and w.design.sub.er == 3.5
-        assert "GEM" in w.curves and "J01/Y0" in w.txt_table.get("1.0", "end")
-        w.out_var.set(str(tmp_path))
-        w.name_var.set("bpf")
-        w.export(True)
-        assert opened and opened[0].exists() and shown == []
-        w.v["order"].set("x")
-        w.synthesize()
-        assert "order" in w.msg.get("1.0", "end")
-        w.close()
-    finally:
-        root.destroy()
+    w = FilterWizard(lambda: ("MSUB", {"Er": "3.5", "H": "0.8mm", "T": "35um", "TanD": "0.002"}), opened.append)
+    w.v["type"].set("Bandpass")
+    w.type_changed()
+    w.v["impl"].set("Edge-coupled (parallel λ/2)")
+    w.impl_changed()
+    w.schedule(0)
+    assert gui.wait(lambda: w.design is not None and "GEM" in w.curves)
+    assert w.design.ok and w.design.sub.er == 3.5 and "J01/Y0" in w.txt_table.get()
+    w.out_var.set(str(tmp_path))
+    w.name_var.set("bpf")
+    w.export(True)
+    assert opened and opened[0].exists() and gui.shown == []
+    w.v["order"].set("x")
+    w.synthesize()
+    assert "order" in w.msg.get()
+    w.close()

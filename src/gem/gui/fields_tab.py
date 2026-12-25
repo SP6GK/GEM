@@ -9,13 +9,16 @@ The data come from an EM run with EMSETUP Fields set (GUI: 'Save EM fields'); th
 """
 from __future__ import annotations
 
-import tkinter as tk
 from pathlib import Path
-from tkinter import ttk
 
 import numpy as np
+from PySide6 import QtCore, QtWidgets
 
 from ..em import fields as F
+from . import qt
+from .qt import Combo, Plot, Var, button, entry
+
+NO_DATA = "no field data - tick 'Save EM fields' in the EM settings and run EM"
 
 
 class FieldsVar:
@@ -25,8 +28,7 @@ class FieldsVar:
     ON = ("on", "yes", "1", "centre", "center")
 
     def __init__(self):
-        self.on = tk.BooleanVar(value=False)
-        self.freqs = tk.StringVar()
+        self.on, self.freqs = Var(False), Var("")
 
     def get(self) -> str:
         if not self.on.get():
@@ -39,57 +41,40 @@ class FieldsVar:
         self.freqs.set("" if t.lower() in self.OFF + self.ON else t)
 
 
-class FieldsTab(ttk.Frame):
-    def __init__(self, master):
-        super().__init__(master)
-        from matplotlib.backends.backend_tkagg import FigureCanvasTkAgg, NavigationToolbar2Tk
-        from matplotlib.figure import Figure
+class FieldsTab(QtWidgets.QWidget):
+    def __init__(self):
+        super().__init__()
         self.fs: F.FieldSet | None = None
         self._src = None                     # (key, instant source) cache for the instantaneous view
         self._set_phase = None               # updater of the drawn instantaneous plot
-        self._after = None                   # Tk timer id while playing
-        bar = ttk.Frame(self)
-        bar.pack(side="top", fill="x", padx=4, pady=2)
-        self.var_q, self.var_f, self.var_p = tk.StringVar(), tk.StringVar(), tk.StringVar()
-        self.var_scale, self.var_range = tk.StringVar(value="dB"), tk.StringVar(value="40")
-        self.cb_q = self._combo(bar, "Quantity", self.var_q, 22)
-        self.cb_f = self._combo(bar, "Frequency", self.var_f, 10)
-        self.cb_p = self._combo(bar, "Driven port", self.var_p, 6)
-        self.var_view = tk.StringVar(value="Peak")
-        self._combo(bar, "View", self.var_view, 12, ("Peak", "Instantaneous"))
-        self._combo(bar, "Scale", self.var_scale, 7, ("dB", "linear"))
-        ttk.Label(bar, text="Range [dB]").pack(side="left", padx=(8, 2))
-        e = ttk.Entry(bar, textvariable=self.var_range, width=5)
-        e.pack(side="left")
-        e.bind("<Return>", lambda _e: self.redraw())
-        self.var_phase = tk.DoubleVar(value=0.0)
-        ttk.Label(bar, text="wt").pack(side="left", padx=(8, 2))
-        self.sc_phase = ttk.Scale(bar, from_=0.0, to=360.0, variable=self.var_phase, length=120,
-                                  command=lambda _v: self._phase_moved())
-        self.sc_phase.pack(side="left")
-        self.btn_play = ttk.Button(bar, text="Play", width=5, command=self.toggle_play)
-        self.btn_play.pack(side="left", padx=4)
-        self.fig = Figure(figsize=(8, 5), dpi=100)
-        self.canvas = FigureCanvasTkAgg(self.fig, master=self)
-        self.toolbar = NavigationToolbar2Tk(self.canvas, self, pack_toolbar=False)
-        self.toolbar.update()
-        self.toolbar.pack(side="bottom", fill="x")
-        self.canvas.get_tk_widget().pack(fill="both", expand=True)
-        self._message("no field data - tick 'Save EM fields' in the EM settings and run EM")
-
-    def _combo(self, bar, label, var, width, values=()):
-        ttk.Label(bar, text=label).pack(side="left", padx=(8, 2))
-        cb = ttk.Combobox(bar, textvariable=var, values=values, state="readonly", width=width)
-        cb.pack(side="left")
-        cb.bind("<<ComboboxSelected>>", lambda _e: self.redraw())
-        return cb
-
-    def _message(self, text: str):
-        self.fig.clf()
-        ax = self.fig.add_subplot(111)
-        ax.set_axis_off()
-        ax.text(0.5, 0.5, text, ha="center", va="center", color="gray")
-        self.canvas.draw_idle()
+        self.timer = QtCore.QTimer(self, interval=int(1000 / F.ANIM_FPS))      # runs while playing
+        self.timer.timeout.connect(self._tick)
+        self.var_q, self.var_f, self.var_p = Var(""), Var(""), Var("")
+        self.var_scale, self.var_range, self.var_view = Var("dB"), Var("40"), Var("Peak")
+        self.var_phase = Var(0.0)
+        self.cb_q = Combo(self.var_q, (), self.redraw, width=20)
+        self.cb_f = Combo(self.var_f, (), self.redraw, width=8)
+        self.cb_p = Combo(self.var_p, (), self.redraw, width=4)
+        self.sc_phase = QtWidgets.QSlider(qt.Qt.Horizontal)
+        self.sc_phase.setRange(0, 360)
+        self.sc_phase.setFixedWidth(130)
+        self.sc_phase.valueChanged.connect(self._slider_moved)
+        self.btn_play = button("Play", self.toggle_play)
+        bar = qt.box(qt.label("Quantity"), self.cb_q, qt.label("Frequency"), self.cb_f, qt.label("Driven port"), self.cb_p,
+                     margins=(4, 3, 4, 0))
+        bar2 = qt.box(qt.label("View"), Combo(self.var_view, ("Peak", "Instantaneous"), self.redraw), qt.label("Scale"),
+                      Combo(self.var_scale, ("dB", "linear"), self.redraw), qt.label("Range [dB]"),
+                      entry(self.var_range, self.redraw, width=4), qt.label("ωt"), self.sc_phase, self.btn_play,
+                      margins=(4, 3, 4, 3))
+        self.plot = Plot()
+        self.fig = self.plot.fig
+        lay = QtWidgets.QVBoxLayout(self)
+        lay.setContentsMargins(0, 0, 0, 0)
+        lay.setSpacing(0)
+        lay.addWidget(bar)
+        lay.addWidget(bar2)
+        lay.addWidget(self.plot, 1)
+        self.plot.message(NO_DATA)
 
     def load(self, em_dir: Path | None) -> bool:
         """Read the field set of an EM output folder; False (and a hint) when there is none."""
@@ -98,18 +83,18 @@ class FieldsTab(ttk.Frame):
         self.fs = F.load(em_dir) if em_dir is not None else None
         if self.fs is None or not self.fs.ports:
             self.fs = None
-            self._message("no field data - tick 'Save EM fields' in the EM settings and run EM")
+            self.plot.message(NO_DATA)
             return False
         qs = [F.QUANTITIES[q] for q in F.QUANTITIES if q in self.fs.available(self.fs.ports[0])]
-        self.cb_q.configure(values=qs)
+        self.cb_q.set_values(qs)
         if self.var_q.get() not in qs:
             self.var_q.set(qs[0] if qs else "")
         fl = [f"{f / 1e9:g} GHz" for f in self.fs.freqs]
-        self.cb_f.configure(values=fl)
+        self.cb_f.set_values(fl)
         if self.var_f.get() not in fl:
             self.var_f.set(fl[0])
         pl = [f"P{j}" for j in self.fs.ports]
-        self.cb_p.configure(values=pl)
+        self.cb_p.set_values(pl)
         if self.var_p.get() not in pl:
             self.var_p.set(pl[0])
         self.redraw()
@@ -134,7 +119,7 @@ class FieldsTab(ttk.Frame):
             return
         if not self.instantaneous():
             self.stop()
-        self.fig.clf()
+        self.fig.clear()
         ax = self.fig.add_subplot(111)
         try:
             if self.instantaneous():
@@ -146,24 +131,34 @@ class FieldsTab(ttk.Frame):
             else:
                 F.draw(ax, self.fs, q, p, f, db=self.var_scale.get() == "dB", range_db=rng)
         except (OSError, KeyError) as e:
-            self._message(f"cannot read the field data: {e}")
+            self.plot.message(f"cannot read the field data: {e}")
             return
-        self.fig.tight_layout()
-        self.canvas.draw_idle()
+        self.plot.tight()
+        self.plot.canvas.draw_idle()
 
     # ---- instantaneous view: phase slider and playback
-    def _phase_moved(self):
+    def _slider_moved(self, deg: int):
+        if deg != round(self.var_phase.get()):        # moved by the user, not by the playback
+            self.set_phase(float(deg))
+
+    def set_phase(self, deg: float):
+        self.var_phase.set(deg)
+        self.sc_phase.setValue(round(deg))
         if self.fs is None:
             return
         if not self.instantaneous():
             self.var_view.set("Instantaneous")
             self.redraw()
         elif self._set_phase is not None:
-            self._set_phase(np.radians(self.var_phase.get()))
-            self.canvas.draw_idle()
+            self._set_phase(np.radians(deg))
+            self.plot.canvas.draw_idle()
+
+    @property
+    def playing(self) -> bool:
+        return self.timer.isActive()
 
     def toggle_play(self):
-        if self._after is not None:
+        if self.playing:
             self.stop()
             return
         if self.fs is None:
@@ -171,20 +166,16 @@ class FieldsTab(ttk.Frame):
         if not self.instantaneous():
             self.var_view.set("Instantaneous")
             self.redraw()
-        self.btn_play.configure(text="Stop")
-        self._tick()
+        if self._set_phase is not None:
+            self.btn_play.setText("Stop")
+            self.timer.start()
 
     def _tick(self):
         if self._set_phase is None:
             self.stop()
             return
-        self.var_phase.set((self.var_phase.get() + 360.0 / F.ANIM_FRAMES) % 360.0)
-        self._set_phase(np.radians(self.var_phase.get()))
-        self.canvas.draw_idle()
-        self._after = self.after(int(1000 / F.ANIM_FPS), self._tick)
+        self.set_phase((self.var_phase.get() + 360.0 / F.ANIM_FRAMES) % 360.0)
 
     def stop(self):
-        if self._after is not None:
-            self.after_cancel(self._after)
-            self._after = None
-        self.btn_play.configure(text="Play")
+        self.timer.stop()
+        self.btn_play.setText("Play")

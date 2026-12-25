@@ -77,7 +77,7 @@ def render(layout: Layout, diags: list[Diagnostic], out_dir: Path, show: bool) -
 
 
 def draw(fig, layout: Layout, diags: list[Diagnostic]) -> None:
-    """Layout preview on a matplotlib Figure (no pyplot: usable inside Tk)."""
+    """Layout preview on a matplotlib Figure (no pyplot: usable inside the GUI)."""
     from matplotlib.patches import Circle
 
     x0, y0, x1, y1 = (v * MM for v in layout.bbox)

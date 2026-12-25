@@ -1,17 +1,19 @@
-"""TX line calculator window (spec §17): line type and substrate on the left, width <-> impedance and
-electrical <-> physical length, results and a cross-section sketch on the right. Computation runs
+"""TX line calculator window (spec §17): line type and substrate on the right, width <-> impedance and
+electrical <-> physical length, results and a cross-section sketch on the left. Computation runs
 in a worker thread (the 2D field solver takes 0.3-3 s per cross-section, cached afterwards)."""
 from __future__ import annotations
 
 import queue
 import threading
-import tkinter as tk
 from pathlib import Path
-from tkinter import filedialog, messagebox, ttk
 from typing import Callable
+
+from PySide6 import QtCore, QtWidgets
 
 from ..synth import txcalc as T
 from ..units import Kind, UnitError, to_si
+from . import qt
+from .qt import Busy, Combo, Group, Plot, TextBox, Var, button, entry, radio
 
 TYPES = {title: key for key, title in T.KINDS.items()}
 MSUB_FIELDS = (("Er", "4.4"), ("H", "1.6mm"), ("T", "35um"), ("TanD", "0.02"))
@@ -44,125 +46,76 @@ def build_line(v: dict[str, str]) -> tuple[T.TxLine, float]:
                     q("g", Kind.LENGTH, "G", True), layer), q("f", Kind.FREQ, "f")
 
 
-class TxLineWindow:
-    def __init__(self, master, get_substrate: Callable | None = None):
-        self.top = tk.Toplevel(master)
-        self.top.title("GEM — TX line calculator")
-        self.top.geometry("1150x640")
+class TxLineWindow(QtWidgets.QWidget):
+    TITLE = "TX line calculator"
+
+    def __init__(self, get_substrate: Callable | None = None):
+        qt.application()
+        super().__init__()
+        self.setWindowTitle(f"GEM — {self.TITLE}")
+        self.resize(1180, 720)
         self.get_substrate = get_substrate
         self.q: queue.Queue = queue.Queue()
         self.busy = False
-        self.v = {k: tk.StringVar(value=d) for k, d in (
+        self.v = {k: Var(d) for k, d in (
             ("type", T.KINDS["microstrip"]), ("sub_kind", "MSUB"), ("stackup", STACK_DEFAULT), ("layer", "L3"),
             ("w", "3mm"), ("s", "0.3mm"), ("g", ""), ("z0", "50"), ("f", "2GHz"), ("e", "90"), ("l", "25mm"),
-            ("solve", "W"))}
-        for k, d in MSUB_FIELDS:
-            self.v[k] = tk.StringVar(value=d)
-        pw = ttk.PanedWindow(self.top, orient="horizontal")
-        pw.pack(fill="both", expand=True)
-        left = ttk.Frame(pw)
-        right = ttk.Frame(pw)
-        pw.add(left, weight=0)
-        pw.add(right, weight=1)
-        self._left(left)
-        self._right(right)
-        self.top.after(100, self._poll)
+            ("solve", "W"), *MSUB_FIELDS)}
+        self.txt = TextBox(wrap=True, lines=8)
+        self.txt.set("press Z0 → width, Width → Z0, θ → L or L → θ")
+        self.plot = Plot(toolbar=False)
+        lay = QtWidgets.QHBoxLayout(self)
+        lay.setContentsMargins(6, 6, 6, 6)
+        lay.addWidget(qt.splitter(qt.splitter(self.txt, self.plot, vertical=True, sizes=(170, 510), stretch=(0, 1)),
+                                  qt.scroll_panel(*self._panel(), width=430), sizes=(740, 440), stretch=(1, 0)))
+        self._timer = QtCore.QTimer(self, interval=100)
+        self._timer.timeout.connect(self._poll)
+        self._timer.start()
         self.kind_changed()
 
-    @staticmethod
-    def _row(f, r, label, w, hint=""):
-        ttk.Label(f, text=label).grid(row=r, column=0, sticky="w", padx=(4, 6), pady=1)
-        w.grid(row=r, column=1, sticky="we", pady=1)
-        if hint:
-            ttk.Label(f, text=hint, foreground="gray40").grid(row=r, column=2, sticky="w", padx=4)
-
-    def _left(self, p):
-        a = ttk.LabelFrame(p, text="Line")
-        a.grid(row=0, column=0, sticky="we", padx=6, pady=4)
-        cb = ttk.Combobox(a, textvariable=self.v["type"], values=list(TYPES), state="readonly", width=46)
-        cb.bind("<<ComboboxSelected>>", lambda e: self.kind_changed())
-        self._row(a, 0, "Type", cb)
-        b = ttk.LabelFrame(p, text="Substrate")
-        b.grid(row=1, column=0, sticky="we", padx=6, pady=4)
-        self.cb_sub = ttk.Combobox(b, textvariable=self.v["sub_kind"], values=("MSUB", "MSUBW", "STACKUP"),
-                                   state="readonly", width=10)
-        self.cb_sub.bind("<<ComboboxSelected>>", lambda e: self.kind_changed())
-        self._row(b, 0, "Kind", self.cb_sub)
-        self.sub_entries = {}
-        for r, (k, _) in enumerate(MSUB_FIELDS, 1):
-            e = ttk.Entry(b, textvariable=self.v[k], width=14)
-            self.sub_entries[k] = e
-            self._row(b, r, k, e)
-        self.e_stack = ttk.Entry(b, textvariable=self.v["stackup"], width=46)
-        self._row(b, 5, "STACKUP", self.e_stack)
-        self.e_layer = ttk.Entry(b, textvariable=self.v["layer"], width=8)
-        self._row(b, 6, "Layer", self.e_layer, "stripline: L2.., In1.Cu..")
-        bb = ttk.Frame(b)
-        bb.grid(row=7, column=0, columnspan=3, sticky="w")
-        if self.get_substrate:
-            ttk.Button(bb, text="From GEM window", command=self.sub_from_gem).pack(side="left", padx=2, pady=2)
-        ttk.Button(bb, text="From schematic…", command=self.sub_from_file).pack(side="left", padx=2, pady=2)
-        c = ttk.LabelFrame(p, text="Dimensions / impedance")
-        c.grid(row=2, column=0, sticky="we", padx=6, pady=4)
-        self._row(c, 0, "W", ttk.Entry(c, textvariable=self.v["w"], width=12), "strip width")
-        self.e_s = ttk.Entry(c, textvariable=self.v["s"], width=12)
-        self._row(c, 1, "S", self.e_s, "CPWG slot")
-        self.e_g = ttk.Entry(c, textvariable=self.v["g"], width=12)
-        self._row(c, 2, "G", self.e_g, "CPWG side ground (blank: default)")
-        self._row(c, 3, "Z0 [Ω]", ttk.Entry(c, textvariable=self.v["z0"], width=12), "target")
-        self._row(c, 4, "f", ttk.Entry(c, textvariable=self.v["f"], width=12))
-        self.solve_frame = ttk.Frame(c)
-        self.solve_frame.grid(row=5, column=0, columnspan=3, sticky="w", padx=4)
-        ttk.Label(self.solve_frame, text="CPWG: solve").pack(side="left")
-        for t in ("W", "S"):
-            ttk.Radiobutton(self.solve_frame, text=t, value=t, variable=self.v["solve"]).pack(side="left")
-        cb2 = ttk.Frame(c)
-        cb2.grid(row=6, column=0, columnspan=3, sticky="w", pady=3)
-        self.b_syn = ttk.Button(cb2, text="Z0 → width", style="Accent.TButton", command=lambda: self.run("syn"))
-        self.b_syn.pack(side="left", padx=2)
-        self.b_ana = ttk.Button(cb2, text="Width → Z0", command=lambda: self.run("ana"))
-        self.b_ana.pack(side="left", padx=2)
-        d = ttk.LabelFrame(p, text="Length / phase shift (at f)")
-        d.grid(row=3, column=0, sticky="we", padx=6, pady=4)
-        self._row(d, 0, "θ [deg]", ttk.Entry(d, textvariable=self.v["e"], width=12), "electrical length")
-        self._row(d, 1, "L", ttk.Entry(d, textvariable=self.v["l"], width=12), "physical length")
-        db = ttk.Frame(d)
-        db.grid(row=2, column=0, columnspan=3, sticky="w", pady=3)
-        ttk.Button(db, text="θ → L", command=lambda: self.run("e2l")).pack(side="left", padx=2)
-        ttk.Button(db, text="L → θ", command=lambda: self.run("l2e")).pack(side="left", padx=2)
-        self.pb = ttk.Progressbar(p, mode="indeterminate")
-        self.pb.grid(row=4, column=0, sticky="we", padx=6, pady=4)
-
-    def _right(self, p):
-        from matplotlib.backends.backend_tkagg import FigureCanvasTkAgg
-        from matplotlib.figure import Figure
-        self.txt = tk.Text(p, height=11, font="TkFixedFont", wrap="word")
-        self.txt.pack(side="top", fill="x", padx=4, pady=4)
-        self.fig = Figure(figsize=(6, 3.5))
-        self.canvas = FigureCanvasTkAgg(self.fig, master=p)
-        self.canvas.get_tk_widget().pack(fill="both", expand=True)
+    def _panel(self):
+        v = self.v
+        a = Group("Line")
+        a.row("Type", Combo(v["type"], TYPES, self.kind_changed, width=30))
+        b = Group("Substrate")
+        self.cb_sub = b.row("Kind", Combo(v["sub_kind"], ("MSUB", "MSUBW", "STACKUP"), self.kind_changed))
+        self.sub_entries = {k: b.row(k, entry(v[k])) for k, _ in MSUB_FIELDS}
+        self.e_stack = b.row("STACKUP", entry(v["stackup"]))
+        self.e_layer = b.row("Layer", entry(v["layer"]), "stripline: L2.., In1.Cu..")
+        bt = [button("From GEM window", self.sub_from_gem)] if self.get_substrate else []
+        b.wide(qt.box(*bt, button("From schematic…", self.sub_from_file)))
+        c = Group("Dimensions / impedance")
+        c.row("W", entry(v["w"]), "strip width")
+        self.e_s = c.row("S", entry(v["s"]), "CPWG slot")
+        self.e_g = c.row("G", entry(v["g"]), "CPWG side ground (blank: default)")
+        c.row("Z0 [Ω]", entry(v["z0"]), "target")
+        c.row("f", entry(v["f"]))
+        self.solve_row = c.wide(qt.box(qt.label("CPWG: solve"), *(radio(t, t, v["solve"]) for t in ("W", "S"))))
+        c.wide(qt.box(button("Z0 → width", lambda: self.run("syn"), accent=True),
+                      button("Width → Z0", lambda: self.run("ana"))))
+        d = Group("Length / phase shift (at f)")
+        d.row("θ [deg]", entry(v["e"]), "electrical length")
+        d.row("L", entry(v["l"]), "physical length")
+        d.wide(qt.box(button("θ → L", lambda: self.run("e2l")), button("L → θ", lambda: self.run("l2e"))))
+        self.pb = Busy()
+        return [a, b, c, d, self.pb]
 
     def kind_changed(self):
         kind = TYPES[self.v["type"].get()]
         if kind == "stripline":
             self.v["sub_kind"].set("STACKUP")
-        stack = self.v["sub_kind"].get() == "STACKUP"
-        if kind == "microstrip" and stack:
-            pass                                   # microstrip on L1 of a stackup is allowed
+        stack = self.v["sub_kind"].get() == "STACKUP"     # microstrip on L1 of a stackup is allowed
         for e in self.sub_entries.values():
-            e.configure(state="disabled" if stack else "normal")
-        self.e_stack.configure(state="normal" if stack else "disabled")
-        self.e_layer.configure(state="normal" if stack and kind == "stripline" else "disabled")
-        for w in (self.e_s, self.e_g):
-            w.configure(state="normal" if kind == "cpwg" else "disabled")
-        for w in self.solve_frame.winfo_children():
-            if isinstance(w, ttk.Radiobutton):
-                w.configure(state="normal" if kind == "cpwg" else "disabled")
+            e.setEnabled(not stack)
+        self.e_stack.setEnabled(stack)
+        self.e_layer.setEnabled(stack and kind == "stripline")
+        for w in (self.e_s, self.e_g, self.solve_row):
+            w.setEnabled(kind == "cpwg")
 
     def sub_from_gem(self):
         got = self.get_substrate() if self.get_substrate else None
         if not got:
-            messagebox.showinfo("TX line calculator", "No schematic loaded in the GEM window.", parent=self.top)
+            qt.info(self, self.TITLE, "No schematic loaded in the GEM window.")
             return
         kind, fields = got
         if kind in ("MSUB", "MSUBW"):
@@ -173,17 +126,17 @@ class TxLineWindow:
         self.kind_changed()
 
     def sub_from_file(self):
-        path = filedialog.askopenfilename(parent=self.top, filetypes=[("KiCad schematic", "*.kicad_sch")])
+        path = qt.open_file(self, "Substrate from schematic", filters="KiCad schematic (*.kicad_sch)")
         if not path:
             return
         from ..kicad import load_schematic
-        from ..gui.model import show
+        from .model import show
         from ..elements import REGISTRY
         try:
             d, _ = load_schematic(Path(path))
             sub = next(iter(d.substrates.values()))
         except Exception as e:                  # noqa: BLE001 - shown to the user
-            messagebox.showerror("TX line calculator", str(e), parent=self.top)
+            qt.error(self, self.TITLE, str(e))
             return
         if sub.kind == "STACKUP":
             self.v["sub_kind"].set("STACKUP")
@@ -206,11 +159,11 @@ class TxLineWindow:
             theta = float(self.v["e"].get()) if what == "e2l" else None
             length = to_si(self.v["l"].get(), Kind.LENGTH) if what == "l2e" else None
         except (ValueError, UnitError) as e:
-            self.show(f"error: {e}")
+            self.show_text(f"error: {e}")
             return
         solve = "s" if line.kind == "cpwg" and self.v["solve"].get() == "S" else "w"
         self.busy = True
-        self.pb.start(60)
+        self.pb.start()
 
         def job():
             try:
@@ -228,7 +181,7 @@ class TxLineWindow:
                 self.busy = False
                 self.pb.stop()
                 if m[0] == "err":
-                    self.show(f"error: {m[1]}")
+                    self.show_text(f"error: {m[1]}")
                     continue
                 _, ln, r, theta, length = m
                 self.v["w"].set(f"{ln.w * 1e3:.4g}mm")
@@ -238,24 +191,19 @@ class TxLineWindow:
                     self.v["l"].set(f"{r.length_for(theta) * 1e3:.4g}mm")
                 if length is not None:
                     self.v["e"].set(f"{r.theta_for(length):.4g}")
-                self.show(T.report(ln, r, theta, length))
+                self.show_text(T.report(ln, r, theta, length))
                 self.draw(ln)
         except queue.Empty:
             pass
-        except tk.TclError:
-            return
-        if self.top.winfo_exists():
-            self.top.after(100, self._poll)
 
-    def show(self, text: str):
-        self.txt.delete("1.0", "end")
-        self.txt.insert("1.0", text)
+    def show_text(self, text: str):
+        self.txt.set(text)
 
     def draw(self, ln: T.TxLine):
         """Cross-section sketch (not to scale vertically for very thin stacks)."""
         from matplotlib.patches import Rectangle
-        self.fig.clf()
-        ax = self.fig.add_subplot(111)
+        self.plot.fig.clear()
+        ax = self.plot.fig.add_subplot(111)
         stk = getattr(ln.sub, "stackup", None)
         if stk is None:
             from ..stackup import Stackup
@@ -266,7 +214,7 @@ class TxLineWindow:
                    stk.thickness * mm * 3)
         for d in range(stk.n - 1):
             z1, z0_ = stk.z(d + 1) * mm - t / 2, stk.z(d + 2) * mm + t / 2
-            ax.add_patch(Rectangle((-span / 2, z0_), span, z1 - z0_, facecolor="#dfe9cf", edgecolor="#8aa070", lw=0.5))
+            ax.add_patch(Rectangle((-span / 2, z0_), span, z1 - z0_, facecolor="#3d4a3a", edgecolor="#66785f", lw=0.5))
             ax.text(span / 2, (z0_ + z1) / 2, f" Er {stk.er[d]:g}", fontsize=7, va="center")
         for k in stk.planes:
             z = stk.z(k) * mm
@@ -284,14 +232,13 @@ class TxLineWindow:
         ax.set_xlabel("x [mm]")
         ax.set_ylabel("z [mm]")
         ax.set_title(ln.label(), fontsize=9)
-        self.fig.tight_layout()
-        self.canvas.draw_idle()
+        self.plot.tight()
+        self.plot.canvas.draw_idle()
+
+    def closeEvent(self, e):
+        self._timer.stop()
+        super().closeEvent(e)
 
 
 def run() -> int:
-    root = tk.Tk()
-    root.withdraw()
-    w = TxLineWindow(root)
-    w.top.protocol("WM_DELETE_WINDOW", root.destroy)
-    root.mainloop()
-    return 0
+    return qt.run_window(TxLineWindow)

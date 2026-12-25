@@ -39,8 +39,10 @@ tell the user.
 - Check a schematic: `.venv/bin/gem check <file.kicad_sch>`
 - Layout (headless): `.venv/bin/gem layout --no-show <file.kicad_sch>` → `<name>.gem/layout.png` and KiCad footprint/symbol in `<name>.gem/kicad/`
 - GUI: `.venv/bin/gem gui [file.kicad_sch]` (runs `python -m gem.cli …` as a child process; logic in
-  `gem/gui/model.py|progress.py|markers.py`, tested without Tk; `tests/test_gui.py` has a hidden-window smoke test).
-  Screenshot for review: `import -window <root.wm_frame()> out.png`.
+  `gem/gui/model.py|progress.py|markers.py`, tested without Qt). Qt (PySide6, D41): theme, `Var`
+  bindings and widget helpers in `gem/gui/qt.py`, wizard base `gem/gui/toolwindow.py`; only `gem/gui/` may import Qt.
+  Window tests run off-screen (fixture `gui` in `tests/conftest.py`).
+  Screenshot for review: `QT_QPA_PLATFORM=offscreen`, then `widget.grab().save("out.png")`.
 - Multi-conductor coupled lines (M12, spec §9.2): `gem.circuit.mtl` (MoM C/C0 + modal MTL, per-mode KJ
   dispersion), elements `MCLIN3..MCLIN24` in `gem/elements/mclinn.py`. Coupled-resonator filters (hairpin,
   interdigital) in `gem.synth.arrays` (Array representation in `synth/chain.py`, extraction helpers in

@@ -1,9 +1,7 @@
 """Coupler / divider wizard (spec §15, M15): closed-form values, ideal models, layout closure,
 GEM circuit response, N-way trees, schematic round trip, CLI and GUI."""
 import math
-import os
 import shutil
-import sys
 import warnings
 
 import numpy as np
@@ -265,43 +263,22 @@ def test_cli(tmp_path, capsys):
     assert main(["coupler", "--list"]) == 0
 
 
-@pytest.mark.skipif(not os.environ.get("DISPLAY") or sys.platform != "linux", reason="needs a display")
-def test_wizard_smoke(monkeypatch, tmp_path):
-    import time
-    import tkinter as tk
-    from tkinter import messagebox
+def test_wizard_smoke(gui, tmp_path):
     from gem.gui.coupler_wizard import CouplerWizard
-    for fn in ("showerror", "showwarning", "showinfo"):
-        monkeypatch.setattr(messagebox, fn, lambda *a, **k: None)
-    try:
-        root = tk.Tk()
-    except tk.TclError:
-        pytest.skip("no usable display")
-    root.withdraw()
-    try:
-        w = CouplerWizard(root, None, lambda p: None)
-        w.top.withdraw()
-
-        def wait(cond):
-            t0 = time.time()
-            while not cond() and time.time() - t0 < 60:
-                root.update()
-                time.sleep(0.05)
-        w.v["type"].set(C.KINDS["ratrace"])
-        w.type_changed()
-        wait(lambda: w.design is not None and w.design.spec.kind == "ratrace" and "GEM" in w.curves)
-        assert w.design.ok and "Δ" in w.design.ports[4]
-        w.v["type"].set(C.KINDS["coupled"])
-        w.type_changed()
-        assert w.v["coupling"].get() == "10" and str(w.sp_n.cget("state")) == "disabled"
-        wait(lambda: w.design is not None and w.design.spec.kind == "coupled")
-        w.out_var.set(str(tmp_path))
-        w.name_var.set("c")
-        w.export(False)
-        assert (tmp_path / "c" / "c.kicad_sch").exists()
-        w.close()
-    finally:
-        root.destroy()
+    w = CouplerWizard(None, lambda p: None)
+    w.v["type"].set(C.KINDS["ratrace"])
+    w.type_changed()
+    assert gui.wait(lambda: w.design is not None and w.design.spec.kind == "ratrace" and "GEM" in w.curves)
+    assert w.design.ok and "Δ" in w.design.ports[4]
+    w.v["type"].set(C.KINDS["coupled"])
+    w.type_changed()
+    assert w.v["coupling"].get() == "10" and not w.sp_n.isEnabled()
+    assert gui.wait(lambda: w.design is not None and w.design.spec.kind == "coupled")
+    w.out_var.set(str(tmp_path))
+    w.name_var.set("c")
+    w.export(False)
+    assert (tmp_path / "c" / "c.kicad_sch").exists()
+    w.close()
 
 
 def test_ports_on_the_layout_boundary():

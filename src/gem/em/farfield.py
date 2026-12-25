@@ -173,12 +173,13 @@ def _db(v, floor=-40.0):
 
 def draw_cuts(fig, ff: FarField, f: float, quantity: str = "gain", floor: float = -30.0) -> None:
     """Polar plots of the three principal cuts: total, E_theta and E_phi components [dBi]."""
+    from matplotlib import rcParams
     k = ff.k(f)
     s = ff.summary(k)
     top = np.ceil(s["dmax_dbi"] / 5) * 5 + 0.0
     for i, plane in enumerate(("xz", "yz", "xy")):
         ax = fig.add_subplot(1, 3, i + 1, projection="polar")
-        for comp, style in (("total", dict(color="black", lw=1.6)), ("theta", dict(color="#1f77b4", lw=1, ls="--")),
+        for comp, style in (("total", dict(color=rcParams["text.color"], lw=1.6)), ("theta", dict(color="#1f77b4", lw=1, ls="--")),
                             ("phi", dict(color="#d62728", lw=1, ls=":"))):
             a, v = ff.cut(k, plane, comp, quantity)
             ax.plot(np.radians(a), _db(v, floor - 10), label={"total": "total", "theta": "E_theta",

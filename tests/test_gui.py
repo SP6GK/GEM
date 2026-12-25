@@ -1,6 +1,4 @@
-"""GUI logic (model / progress / markers) and a hidden-window smoke test (spec §4.5, M10)."""
-import os
-import sys
+"""GUI logic (model / progress / markers) and off-screen window tests (spec §4.5, M10, D41)."""
 import warnings
 from pathlib import Path
 
@@ -128,51 +126,82 @@ def test_markers_values_delta_and_search():
     assert mk.parse_trace("s32") == (2, 1)
 
 
-@pytest.mark.skipif(not os.environ.get("DISPLAY") or sys.platform != "linux", reason="needs a display")
-def test_gui_smoke_hidden_window(monkeypatch):
-    """Build the real window (hidden), load V12 with its results, place markers, redraw all tabs."""
-    import tkinter as tk
-    from tkinter import messagebox
+def test_gui_smoke_window(gui, monkeypatch, tmp_path):
+    """Build the real window, load V12 with its results, place markers, redraw all tabs, switch pages."""
     from gem.gui.app import App
-    shown = []
-    for fn in ("showerror", "showwarning", "showinfo"):
-        monkeypatch.setattr(messagebox, fn, lambda *a, fn=fn: shown.append(fn))
-    monkeypatch.setattr("gem.gui.app.CONFIG", Path(os.devnull + ".gem_test_cfg"))
-    try:
-        root = tk.Tk()
-    except tk.TclError:
-        pytest.skip("no usable display")
-    root.withdraw()
-    try:
-        app = App(root, str(EXAMPLES / "V12_wilkinson" / "V12_wilkinson.kicad_sch"))
-        import time
-        t0 = time.time()
-        while app.snap is None and time.time() - t0 < 60:
-            root.update()
-            time.sleep(0.05)
-        assert app.snap is not None and app.snap.ports == [1, 2, 3]
-        assert app.var_fstop.get() == "3000 MHz" and app.var_count.get() == "300"
-        if "circuit" in app.results:
-            on, fr, tr, _ = app.mk_vars[0]
-            on.set(True)
-            fr.set("1GHz")
-            tr.set("S21")
-            app.markers_changed()
-            assert "M1 S21" in app.txt_mk.get("1.0", "end")
-        app.var_fstop.set("2GHz")
-        from gem.gui.model import overrides as ov
-        assert ov(app.snap, app.gui_fields())[0].startswith("SP: Start=10 MHz, Stop=2GHz")
-        assert shown == []
-    finally:
-        root.destroy()
+    from gem.gui.model import overrides as ov
+    monkeypatch.setattr("gem.gui.app.CONFIG", tmp_path / "gui.json")
+    app = App(str(EXAMPLES / "V12_wilkinson" / "V12_wilkinson.kicad_sch"))
+    app.show()
+    assert gui.wait(lambda: app.snap is not None) and app.snap.ports == [1, 2, 3]
+    assert app.var_fstop.get() == "3000 MHz" and app.var_count.get() == "300"
+    app.results = {"circuit": two_port()}
+    app._trace_boxes()
+    assert set(app.trace_vars) == {(0, 0), (0, 1), (1, 0), (1, 1)}
+    on, fr, tr, _ = app.mk_vars[0]
+    on.set(True)
+    fr.set("2GHz")
+    tr.set("S21")
+    app.markers_changed()
+    assert "M1 S21" in app.txt_mk.get() and "0.000 dB" in app.txt_mk.get()
+    app.search(0, "min")
+    assert fr.get() in ("1.0000GHz", "3.0000GHz")
+    app.var_count_mode.set("step")
+    app._count_mode_changed()
+    assert app.var_count.get() == "10MHz"
+    app.var_fstop.set("2GHz")
+    assert ov(app.snap, app.gui_fields())[0].startswith("SP: Start=10 MHz, Stop=2GHz, Step=10MHz")
+    app.reset_fields()
+    assert not ov(app.snap, app.gui_fields())             # the fields show the schematic, nothing overridden
+    for i in range(app.nb.count()):
+        app.nb.setCurrentIndex(i)
+        gui.wait(lambda: False, 0.02)
+    assert gui.shown == []
+    app.close()
+    assert (tmp_path / "gui.json").exists()
 
 
-@pytest.mark.skipif(not os.environ.get("DISPLAY") or sys.platform != "linux", reason="needs a display")
-def test_fields_tab_instantaneous_view_and_play(monkeypatch):
+def test_gui_runs_a_job_in_a_child_process(gui, monkeypatch, tmp_path):
+    """Check button: runs the CLI, shows its output in the log, enables the buttons again."""
+    from gem.gui.app import App
+    monkeypatch.setattr("gem.gui.app.CONFIG", tmp_path / "gui.json")
+    app = App(str(EXAMPLES / "V12_wilkinson" / "V12_wilkinson.kicad_sch"))
+    assert gui.wait(lambda: app.snap is not None)
+    app.var_out.set(str(tmp_path / "out"))
+    app.start_job("check")
+    assert app.btn_stop.isEnabled() and not app.btns["sim"].isEnabled()
+    assert gui.wait(lambda: app.btns["sim"].isEnabled())
+    assert "=== check exit 0" in app.txt_log.get() and gui.shown == []
+    app.close()
+
+
+def test_bound_widgets_follow_their_variable(gui):
+    from gem.gui import qt
+    calls = []
+    v = qt.Var("a", lambda: calls.append(1))
+    e, c = qt.entry(v), qt.Combo(v, ("a", "b"))
+    v.set("b")
+    v.set("b")
+    assert e.text() == "b" and c.currentText() == "b" and calls == [1]
+    c.set_values(("x", "y"))
+    assert v.get() == "b" and c.currentIndex() == -1      # new choices do not change the value
+    e.textEdited.emit("y")
+    assert v.get() == "y" and c.currentText() == "y"
+    m = qt.Var("p")
+    r1, r2 = qt.radio("P", "p", m), qt.radio("S", "s", m)
+    r2.click()
+    assert m.get() == "s" and r2.isChecked() and not r1.isChecked()
+    r2.click()
+    assert r2.isChecked()                                  # a second click does not clear the choice
+    k = qt.Var("1")
+    w = qt.check("x", k, on="1", off="0")
+    w.click()
+    assert k.get() == "0"
+
+
+def test_fields_tab_instantaneous_view_and_play(gui, monkeypatch):
     """3D results tab on a synthetic travelling wave: peak view, instantaneous view follows the phase
     slider, Play advances the phase and Stop ends the timer."""
-    import tkinter as tk
-    import numpy as np
     from gem.em import fields as F
     from gem.gui.fields_tab import FieldsTab
 
@@ -186,32 +215,20 @@ def test_fields_tab_instantaneous_view_and_play(monkeypatch):
             return x, y, np.stack([w, 0 * w, 100 * w])
     meta = {"f": [2e9], "ports": {"1": {"dir": "port_1", "a": [[1, 0]]}}, "copper": [], "p_avail": 1.0}
     monkeypatch.setattr(F, "load", lambda d: Fake(Path(d), meta))
-    try:
-        root = tk.Tk()
-    except tk.TclError:
-        pytest.skip("no usable display")
-    root.withdraw()
-    try:
-        tab = FieldsTab(root)
-        assert tab.load(Path("x")) and tab.selection() == ("Jcu", 2e9, 1)
-        tab.var_view.set("Instantaneous")
-        tab.var_q.set(F.QUANTITIES["Esub"])
-        tab.redraw()
-        im = tab.fig.axes[0].collections[0]
-        a0 = np.array(im.get_array()).copy()
-        tab.var_phase.set(90.0)
-        tab._phase_moved()
-        assert not np.allclose(np.array(im.get_array()), a0)
-        tab.toggle_play()
-        assert tab._after is not None and tab.btn_play.cget("text") == "Stop"
-        ph = tab.var_phase.get()
-        root.after(300, root.quit)
-        root.mainloop()
-        assert tab.var_phase.get() != ph
-        tab.toggle_play()
-        assert tab._after is None and tab.btn_play.cget("text") == "Play"
-    finally:
-        root.destroy()
+    tab = FieldsTab()
+    assert tab.load(Path("x")) and tab.selection() == ("Jcu", 2e9, 1)
+    tab.var_view.set("Instantaneous")
+    tab.var_q.set(F.QUANTITIES["Esub"])
+    tab.redraw()
+    im = tab.fig.axes[0].collections[0]
+    a0 = np.array(im.get_array()).copy()
+    tab.sc_phase.setValue(90)
+    assert tab.var_phase.get() == 90 and not np.allclose(np.array(im.get_array()), a0)
+    tab.toggle_play()
+    assert tab.playing and tab.btn_play.text() == "Stop"
+    assert gui.wait(lambda: tab.var_phase.get() != 90, 5)
+    tab.toggle_play()
+    assert not tab.playing and tab.btn_play.text() == "Play"
 
 
 def test_fields_option_becomes_override():
@@ -263,66 +280,35 @@ def _write_farfield(path: Path):
                         pattern=np.array([2e9]), port=1, ref="P1")
 
 
-@pytest.mark.skipif(not os.environ.get("DISPLAY") or sys.platform != "linux", reason="needs a display")
-def test_radiation_tab_views(tmp_path):
-    import tkinter as tk
+def test_radiation_tab_views(gui, tmp_path):
     from gem.gui.radiation_tab import VIEWS, RadiationTab
     _write_farfield(tmp_path / "farfield_P1.npz")
-    try:
-        root = tk.Tk()
-    except tk.TclError:
-        pytest.skip("no usable display")
-    root.withdraw()
-    try:
-        tab = RadiationTab(root)
-        assert not tab.load(tmp_path / "missing")
-        assert tab.load(tmp_path)
-        assert "Dmax 1.76 dBi" in tab.lbl.cget("text") and "efficiency 100.0 %" in tab.lbl.cget("text")
-        for v in VIEWS:
-            tab.var_view.set(v)
-            tab.redraw()
-            assert tab.fig.axes
-    finally:
-        root.destroy()
+    tab = RadiationTab()
+    assert not tab.load(tmp_path / "missing")
+    assert tab.load(tmp_path)
+    assert "Dmax 1.76 dBi" in tab.lbl.text() and "efficiency 100.0 %" in tab.lbl.text()
+    for v in VIEWS:
+        tab.var_view.set(v)
+        tab.redraw()
+        assert tab.fig.axes
 
 
-@pytest.mark.skipif(not os.environ.get("DISPLAY") or sys.platform != "linux", reason="needs a display")
-def test_antenna_wizard_smoke(tmp_path, monkeypatch):
-    """Hidden wizard window: the default patch synthesises, the layout preview draws, export writes a
-    schematic with the open-board EMSETUP; switching to the dipole resynthesises."""
-    import time
-    import tkinter as tk
-    from tkinter import messagebox
-    from gem.gui.antenna_wizard import AntennaWizard
-    monkeypatch.setattr(messagebox, "showinfo", lambda *a, **k: None)
-    try:
-        root = tk.Tk()
-    except tk.TclError:
-        pytest.skip("no usable display")
-    root.withdraw()
-    try:
-        w = AntennaWizard(root, out_dir=str(tmp_path))
-        w.top.withdraw()
-
-        def wait(cond):
-            t0 = time.time()
-            while not cond() and time.time() - t0 < 60:
-                root.update()
-                time.sleep(0.05)
-            return cond()
-        assert wait(lambda: w.design is not None and w.design.spec.kind == "patch" and w.fig_lay.axes)
-        w.name_var.set("p")
-        w.export(False)
-        sch = (tmp_path / "p" / "p.kicad_sch").read_text()
-        assert "Ground=board" in sch and "PATCH" in sch
-        w.v["type"].set(next(t for t, k in __import__("gem.gui.antenna_wizard", fromlist=["TYPES"]).TYPES.items()
-                             if k == "dipole"))
-        w.type_changed()
-        assert wait(lambda: w.design is not None and w.design.spec.kind == "dipole")
-        assert str(w.opt_entries["notch"].cget("state")) == "disabled"
-        w.close()
-    finally:
-        root.destroy()
+def test_antenna_wizard_smoke(gui, tmp_path):
+    """The default patch synthesises, the layout preview draws, export writes a schematic with the
+    open-board EMSETUP; switching to the dipole resynthesises and shows only its options."""
+    from gem.gui.antenna_wizard import TYPES, AntennaWizard
+    w = AntennaWizard(out_dir=str(tmp_path))
+    assert gui.wait(lambda: w.design is not None and w.design.spec.kind == "patch" and w.p_lay.fig.axes)
+    w.name_var.set("p")
+    w.export(False)
+    sch = (tmp_path / "p" / "p.kicad_sch").read_text()
+    assert "Ground=board" in sch and "PATCH" in sch and gui.shown == ["info"]
+    w.v["type"].set(next(t for t, k in TYPES.items() if k == "dipole"))
+    w.type_changed()
+    assert gui.wait(lambda: w.design is not None and w.design.spec.kind == "dipole")
+    assert w.opt_rows["notch"][1].isHidden() and not w.opt_rows["gap"][1].isHidden()
+    w.close()
+    assert not w.tmp.exists()
 
 
 def test_stackup_substrate_fields_and_overrides():
@@ -337,33 +323,15 @@ def test_stackup_substrate_fields_and_overrides():
     assert [o for o in overrides(snap, f) if o.startswith("SUB1")] == ["SUB1: Er=4.3/4.6/4.3"]
 
 
-@pytest.mark.skipif(not os.environ.get("DISPLAY") or sys.platform != "linux", reason="needs a display")
-def test_txline_window_synthesis():
+def test_txline_window_synthesis(gui):
     """TX line calculator window: Z0 -> W for the default microstrip, then theta -> L."""
-    import time
-    import tkinter as tk
     from gem.gui.txline import TxLineWindow
-    try:
-        root = tk.Tk()
-    except tk.TclError:
-        pytest.skip("no usable display")
-    root.withdraw()
-    try:
-        w = TxLineWindow(root)
-        w.top.withdraw()
-
-        def wait():
-            t0 = time.time()
-            while w.busy and time.time() - t0 < 60:
-                root.update()
-                time.sleep(0.05)
-            root.update()
-        w.run("syn")
-        wait()
-        assert w.v["w"].get().startswith("3.01") and "Z0 50.0" in w.txt.get("1.0", "end")
-        w.run("e2l")
-        wait()
-        assert float(w.v["l"].get().rstrip("m")) == pytest.approx(20.5, abs=0.1)
-        assert w.fig.axes
-    finally:
-        root.destroy()
+    w = TxLineWindow()
+    w.run("syn")
+    assert gui.wait(lambda: not w.busy)
+    assert w.v["w"].get().startswith("3.01") and "Z0 50.0" in w.txt.get()
+    w.run("e2l")
+    assert gui.wait(lambda: not w.busy)
+    assert float(w.v["l"].get().rstrip("m")) == pytest.approx(20.5, abs=0.1)
+    assert w.plot.fig.axes
+    w.close()

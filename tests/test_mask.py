@@ -1,7 +1,5 @@
 """Filter wizard limit-mask mode (spec §14.8, M14): parser, analysis, prototype mapping, search, CLI, GUI."""
 import math
-import os
-import sys
 import warnings
 
 import numpy as np
@@ -143,45 +141,25 @@ def test_cli_mask(tmp_path, capsys):
     assert main(["filter", "--mask", "S21 >= -1 dB 0..1GHz; S21 <= -30 dB 2GHz..3GHz"]) == 2
 
 
-@pytest.mark.skipif(not os.environ.get("DISPLAY") or sys.platform != "linux", reason="needs a display")
-def test_wizard_mask_mode_smoke(monkeypatch, tmp_path):
-    import time
-    import tkinter as tk
-    from tkinter import messagebox
+def test_wizard_mask_mode_smoke(gui, tmp_path):
     from gem.gui.filter_wizard import FilterWizard
-    shown = []
-    for fn in ("showerror", "showwarning", "showinfo"):
-        monkeypatch.setattr(messagebox, fn, lambda *a, fn=fn, **k: shown.append(fn))
-    try:
-        root = tk.Tk()
-    except tk.TclError:
-        pytest.skip("no usable display")
-    root.withdraw()
-    try:
-        w = FilterWizard(root, None, lambda p: None)
-        w.top.withdraw()
-        w.mode.set("mask")
-        w.mode_changed()
-        w.txt_mask.delete("1.0", "end")
-        w.txt_mask.insert("1.0", LP.replace(";", "\n"))
-        root.update()
-        assert w.v["type"].get() == "Lowpass" and w.mask is not None
-        w.v["impl"].set("Stepped impedance (hi-lo)")
-        w.impl_changed()
-        w.find_filter()
-        t0 = time.time()
-        while not w.mask_cands and time.time() - t0 < 120:
-            root.update()
-            time.sleep(0.05)
-        assert w.mask_cands and w.design is w.mask_cands[0].design and "GEM" in w.curves
-        assert w.cb_cand.current() == 0 and w.v["order"].get() == str(w.design.spec.order)
-        w.out_var.set(str(tmp_path))
-        w.name_var.set("m")
-        w.export(False)
-        assert "Limit mask" in (tmp_path / "m" / "m.kicad_sch").read_text()
-        w.mode.set("spec")
-        w.mode_changed()
-        assert not w.fr_mask.winfo_ismapped()
-        w.close()
-    finally:
-        root.destroy()
+    w = FilterWizard(None, lambda p: None)
+    w.show()
+    w.mode.set("mask")
+    w.mode_changed()
+    w.txt_mask.set(LP.replace(";", "\n"))
+    assert w.v["type"].get() == "Lowpass" and w.mask is not None and w.fr_mask.isVisible()
+    w.v["impl"].set("Stepped impedance (hi-lo)")
+    w.impl_changed()
+    w.find_filter()
+    assert gui.wait(lambda: w.mask_cands, 120)
+    assert w.design is w.mask_cands[0].design and "GEM" in w.curves
+    assert w.cb_cand.currentIndex() == 0 and w.v["order"].get() == str(w.design.spec.order)
+    w.out_var.set(str(tmp_path))
+    w.name_var.set("m")
+    w.export(False)
+    assert "Limit mask" in (tmp_path / "m" / "m.kicad_sch").read_text()
+    w.mode.set("spec")
+    w.mode_changed()
+    assert not w.fr_mask.isVisible()
+    w.close()

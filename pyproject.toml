@@ -14,6 +14,7 @@ dependencies = [
     "matplotlib>=3.7",
     "scikit-rf>=1.0",
     "shapely>=2.0",
+    "PySide6-Essentials>=6.5",
 ]
 
 [project.optional-dependencies]
@@ -25,6 +26,9 @@ gem = "gem.cli:main"
 
 [tool.setuptools.packages.find]
 where = ["src"]
+
+[tool.setuptools.package-data]
+"gem.gui" = ["assets/*"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

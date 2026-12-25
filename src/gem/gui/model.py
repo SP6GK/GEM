@@ -1,4 +1,4 @@
-"""GUI fields <-> schematic values <-> gem command lines (no Tk; unit-tested).
+"""GUI fields <-> schematic values <-> gem command lines (no Qt; unit-tested).
 
 The schematic stays the source of truth: the GUI shows its values and passes
 only the fields the user changed, as `--set 'TARGET: Key=value'` overrides

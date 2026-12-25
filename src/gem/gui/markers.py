@@ -1,4 +1,4 @@
-"""Plot markers: values at a frequency, delta markers, peak search (no Tk; unit-tested)."""
+"""Plot markers: values at a frequency, delta markers, peak search (no Qt; unit-tested)."""
 from __future__ import annotations
 
 from dataclasses import dataclass

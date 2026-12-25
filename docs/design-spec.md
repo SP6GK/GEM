@@ -66,6 +66,7 @@ substrate (§11).
 | D38 | Transistor matching tool (M22) | From a datasheet load-pull table (f, Zs, Zl, optional P, G, efficiency) typed by the user, a substrate and a **band** (single frequency = special case): input and output networks from **microstrip lines + shunt chip capacitors** (default) or **lines and stubs only** (option), with selectable **multi-section** matching. **Source-to-ground vias** are accounted for: number and diameter are inputs, their inductance is part of the design (user decisions 2026-12-23) |
 | D39 | Milestone order | M19b (EM tables, stripline and CPWG discontinuities) first, then M22 (matching tool), then M21 (antennas part 2) (user 2026-12-23) |
 | D40 | CPWG step geometry (M19b) | The narrow side's side grounds are pulled back by its own slot width, so the end face of the wide strip has a slot in front of it; no taper. Butting the sections shorted the wide strip to the ground whenever W_wide/2 ≥ W_narrow/2 + S (user 2026-12-24) |
+| D41 | GUI toolkit | Qt (PySide6-Essentials, LGPL) replaces tkinter: dark theme, orange accent, plot left and control groups right (user 2026-12-24). A deliberate exception to "no heavy frameworks"; only `gem/gui/` imports it, the CLI and the engines do not |
 | D23 | Via model (M13) | EM-characterised: Goldfarb–Pucel × k(W/H, D/H) of the line attached to the via, from an openEMS table (§9.1); EM mesher refines the drill and pad (ViaCells, §8.3) (user 2026-11-29) |
 | D22 | Hairpin U-turns (M12) | Curved (one 180° `MCURVE`, EM-characterised) instead of two square `MBEND`s: the Gupta square-corner model has no length and decides a hairpin's centre frequency (V14 +4.1 % vs EM; centreline model −8.7 %). An EM-characterised MBEND table is planned together with the MSTEP table (user 2026-11-29; §13 Q8, Q11) |
 | D18 | Run options (M8) | Any SP/EMSETUP/substrate/element parameter can be overridden without editing the schematic (`--set 'TARGET: Key=value'`, shortcut flags); same parser and validation as the schematic; the API (`gem.options`) is shared with the planned GUI |
@@ -178,15 +179,19 @@ db,phase,smith,gd` (gd = group delay), `--funit MHz|GHz`, `--plot-fmin/--plot-fm
 `--ymin/--ymax` (dB axis), `--unwrap`. API: `gem.results.PlotOptions`.
 
 ### 4.5 GUI (`gem gui`, M10)
-tkinter window (`gem/gui/`). The GUI never simulates in its own process: it
+Qt window (PySide6, D41; `gem/gui/`; toolkit layer and theme `gui/qt.py`, common base of the wizard windows
+`gui/toolwindow.py`, logo and icons `gui/assets/`). The GUI never simulates in its own process: it
 runs `python -m gem.cli check|layout|mesh|sim` as a child process with
 `--no-show --out <dir>` and the overrides of §4.4, shows its output in the
 Log tab, and loads what it writes (`circuit.sNp`, `em.sNp`, `layout.png`,
 `mesh_xy.png`). This keeps the window responsive, allows Stop (terminates
-the child, openEMS included) and keeps matplotlib/openEMS out of the Tk
-thread. The schematic is loaded in-process (thread) only to read its values.
+the child, openEMS included) and keeps openEMS out of the GUI
+process. The schematic is loaded in-process (thread) only to read its values.
 
-Left panel:
+Top bar: logo, files, simulation mode, Run / Stop / Check / Layout / Mesh, progress and status, tool windows.
+Left: the result tabs with the marker readout below. Right: control groups on two pages, "Simulation" and "Display".
+
+Top bar and page "Simulation":
 - **Files:** schematic (`File…`, or `Folder…` = folder with one schematic or
   one named like the folder), output directory (blank: `<name>.gem`).
 - **Frequency sweep:** Start/Stop and Points or Step, read from the SP
@@ -202,7 +207,7 @@ Left panel:
   frequency entry (blank = sweep centre) → `EM: Fields=…` (§8.7); "Save field animations (GIF, one
   RF cycle)" check box with an orange file-size warning → `EM: Animate=1` (§8.7); antennas (§8.8):
   Ground (plane / board / none), board margin, far-field pattern frequencies, gain-vs-f points.
-- **Wizards:** Filter (§14), Coupler (§15), Antenna (§16) — buttons and Tools menu.
+- **Tools** (top bar): Filter (§14), Coupler (§15), Antenna (§16), Matching (§18), TX line (§9.4).
 - **Layout / KiCad export:** footprint on/off, solder mask open/covered,
   port pad length, footprint name.
 - **Extra overrides:** free `TARGET: Key=value` lines.
@@ -212,7 +217,7 @@ Left panel:
   `em/port_<n>.log` (one line every ≈4 s) relative to the end criterion.
   check / layout / mesh use an indeterminate bar.
 
-Right side tabs: Magnitude (dB), Phase (wrapped/unwrapped), Smith (own
+Result tabs: Magnitude (dB), Phase (wrapped/unwrapped), Smith (own
 grid; reflection traces), Group delay, Layout, Mesh, 3D results (field maps of an EM run with
 field dumps: surface current |Js| (top and, with bottom copper, bottom), |E| mid-substrate / above copper; frequency, driven port,
 dB re max with a range or linear A/m, V/m; copper outline; View Peak / Instantaneous with a phase
@@ -220,7 +225,7 @@ slider ωt and Play/Stop over one RF cycle, computed from the phasors; `gui/fiel
 (far field of an open-board run, §8.8: polar cuts xz / yz / board plane with total, E_θ, E_φ; 3D gain
 surface; directivity / gain / realized gain / efficiency vs f; summary line; `gui/radiation_tab.py`), Schematic
 (`kicad-cli sch export pdf` → `pdftoppm`, fit/zoom/scroll), Log (colour-coded
-errors/warnings, the exact command and overrides of every job). Below: trace
+errors/warnings, the exact command and overrides of every job). Page "Display": trace
 check boxes S_ij (default S_i1 + S22), circuit/EM visibility, frequency unit,
 dB axis bottom, results reload; markers M1–M4 (on, frequency, trace, max/min
 search within the visible frequency range, click on a plot places the active
@@ -1296,7 +1301,7 @@ EM run times (4–4.5 GHz, 2 excitations): V14 20 min (0.33 Mcells), V15 41 min
 | M13 | EM-characterised via model (table over W/H × D/H), via mesh refinement in EM (ViaCells + pad rule), engine passes attached line widths to element models; wizard stub/interdigital designs use the same via model | Via table converged (refine 2 → 3 ≤ 2 %); V6 notch circuit vs EM within 0.5 % (was 1.2 %); V17 interdigital within 1.5 % (was 3.1 %) |
 | M12 | Multi-conductor coupled lines (MCLINn); hairpin rebuilt on one coupled block with curved U-turns; interdigital filter; coupled-resonator design (in-place extraction + final tuning, D20 amended) | MTL validated against HJ/KJ/MCLIN and the M11 hairpin's EM bandwidth; GEM model of hairpin / interdigital on the prototype (edges 0.5 %, in-band S11 < −11 dB); EM reference cases V14 (new) and V17 |
 | M11 | Filter wizard: prototypes, distributed implementations with closed-form corrections, lumped / ideal / GEM-model response, schematic and layout preview, export to a GEM schematic; GUI window and `gem filter` | Generated schematics load and simulate unchanged; GEM circuit model within a few % of the ideal design; EM reference cases V14–V16 — implemented; EM: V16 pass, V15 +5.8 % (MTEE ratio 18, §13 Q10), V14 bandwidth 35 % narrow in EM (§13 Q9) |
-| M10 | tkinter GUI: schematic path, simulation options (model set, EM settings, overrides), plotting options, run/progress, results view | All CLI functions reachable; uses `gem.options` — **first version done** (§4.5): child-process runner with log, progress and Stop; plots with 4 markers + delta; layout/mesh/schematic tabs; message boxes |
+| M10 | GUI (tkinter at first, Qt since D41): schematic path, simulation options (model set, EM settings, overrides), plotting options, run/progress, results view | All CLI functions reachable; uses `gem.options` — **first version done** (§4.5): child-process runner with log, progress and Stop; plots with 4 markers + delta; layout/mesh/schematic tabs; message boxes |
 | M17 | EM field results: optional field dumps (EMSETUP `Fields`, GUI check box, `--fields`), surface current and \|E\| planes normalised to 1 W available, PNGs and the GUI "3D results" tab (§8.7) | V1: current integral and E level vs the 1 W line values; examples render (V20 rat-race) — implemented: 0.2 A within 3.5 %, E within 2 % |
 | M17b | Field animation: instantaneous fields Re{F·e^{jωt}} from the phasors, GUI View Instantaneous with phase slider and Play, optional GIFs (EMSETUP `Animate`, `--animate`, GUI check box with file-size warning) (§8.7) | V1: phase velocity of the field = S21 phase of the same run — implemented: ε_eff within 0.3 % (1 and 2 GHz) |
 | M18 | Antennas, part 1: open-board EM (Ground board/none, bottom copper, edge and gap lumped ports, NF2FF far field with gain / efficiency / patterns, FD oversampling), `PATCH` and `DIPOLE` elements with closed-form models, Radiation tab, antenna wizard (closed form + EM tuning, GUI and `gem antenna`), B.Cu / gap pads in the footprint (§6.6, §8.8, §16) | V25 free-space dipole vs textbook; V23 patch and V24 printed dipole: closed form within 2 %, EM-tuned within 0.5 % — implemented, results §16.6 |
@@ -1438,7 +1443,7 @@ Open (defaults in place, revisit when relevant):
 ### 14.1 Filter wizard: overview
 `gem filter …` (CLI) and *Tools → Filter wizard…* / the **Filter wizard…**
 button in `gem gui` (also `gem filter --gui`). Code: `gem.synth`
-(no Tk) and `gem.gui.filter_wizard`. The wizard turns a specification into a
+(no GUI code) and `gem.gui.filter_wizard`. The wizard turns a specification into a
 **normal GEM schematic** (MSUB/MSUBW, SP block, PORTs, 50 Ω feed lines,
 gem_rf elements) that `gem sim`, `gem layout`, the EM run and the footprint
 export process like any hand-drawn one (D20).

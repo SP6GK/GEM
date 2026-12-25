@@ -162,35 +162,19 @@ def test_spec_errors():
             M.design(M.MatchSpec(**{**dict(table=t, f1=1.81e9, f2=1.88e9), **kw}), sub)
 
 
-def test_window_fields_and_run(monkeypatch):
-    import os
-    import time
-    tk = pytest.importorskip("tkinter")
+def test_window_fields_and_run(gui):
     from gem.gui import match_wizard as W
-    if not os.environ.get("DISPLAY"):
-        pytest.skip("needs a display")
-    try:
-        root = tk.Tk()
-    except tk.TclError:
-        pytest.skip("no usable display")
-    root.withdraw()
-    try:
-        w = W.MatchWindow(root)
-        w.top.withdraw()
-        v = {k: x.get() for k, x in w.v.items()}
-        s = W.parse_spec(v, W.EXAMPLE)
-        assert (s.f1, s.f2, s.vias, s.via_d, s.style) == (1.81e9, 1.88e9, 20, 0.3e-3, "caps") and s.wmin is None
-        assert W.parse_spec({**v, "f2": ""}, W.EXAMPLE).f2 == 1.81e9
-        with pytest.raises(ValueError, match="number of vias"):
-            W.parse_spec({**v, "vias": "many"}, W.EXAMPLE)
-        w.v["f2"].set("")                                  # single frequency, one section: quick
-        w.v["sections"].set("1")
-        w.run()
-        t0 = time.time()
-        while w.busy and time.time() - t0 < 100:
-            root.update()
-            time.sleep(0.05)
-        assert w.design is not None and "output network" in w.txt.get("1.0", "end")
-        assert all(fig.axes for fig, _ in w.figs.values())
-    finally:
-        root.destroy()
+    w = W.MatchWindow()
+    v = {k: x.get() for k, x in w.v.items()}
+    s = W.parse_spec(v, W.EXAMPLE)
+    assert (s.f1, s.f2, s.vias, s.via_d, s.style) == (1.81e9, 1.88e9, 20, 0.3e-3, "caps") and s.wmin is None
+    assert W.parse_spec({**v, "f2": ""}, W.EXAMPLE).f2 == 1.81e9
+    with pytest.raises(ValueError, match="number of vias"):
+        W.parse_spec({**v, "vias": "many"}, W.EXAMPLE)
+    w.v["f2"].set("")                                  # single frequency, one section: quick
+    w.v["sections"].set("1")
+    w.run()
+    assert gui.wait(lambda: not w.busy, 100)
+    assert w.design is not None and "output network" in w.txt.get()
+    assert all(p.fig.axes for p in w.plots.values())
+    w.close()

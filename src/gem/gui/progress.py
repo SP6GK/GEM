@@ -1,4 +1,4 @@
-"""Progress of a gem child process from its output and the openEMS logs (no Tk)."""
+"""Progress of a gem child process from its output and the openEMS logs (no Qt)."""
 from __future__ import annotations
 
 import re

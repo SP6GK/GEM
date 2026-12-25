@@ -1,9 +1,9 @@
-"""GEM main window (tkinter + embedded matplotlib), spec §4.5 (M10).
+"""GEM main window (PySide6 + embedded matplotlib), spec §4.5 (M10, D41).
 
-Left: files, sweep, substrate, simulation and EM options, layout export,
-extra overrides, actions with progress. Right: result tabs (magnitude,
-phase, Smith, group delay), layout, mesh, schematic, log; below them plot
-options and markers (M1-M4, delta mode, click-to-place, peak/min search).
+Top: schematic, output folder, run buttons with progress, tool windows. Left: result tabs (magnitude, phase,
+Smith, group delay), layout, mesh, 3D results, radiation, schematic, log; the marker readout below them.
+Right: "Simulation" (sweep, substrate, EM options, layout export, overrides) and "Display" (traces, plot
+options, markers M1-M4 with delta mode, click-to-place, peak/min search).
 """
 from __future__ import annotations
 
@@ -15,151 +15,33 @@ import subprocess
 import tempfile
 import threading
 import time
-import tkinter as tk
 from pathlib import Path
-from tkinter import filedialog, messagebox, ttk
 
 import numpy as np
+from PySide6 import QtCore, QtGui, QtWidgets
 
 from ..units import Kind, UnitError, to_si
 from . import markers as mk
+from . import qt
 from .fields_tab import FieldsTab, FieldsVar
-from .radiation_tab import RadiationTab
 from .model import EM_FIELDS, EM_HINTS, MODES, SUBST_FIELDS, Fields, Job, Snapshot, default_out, fields_from, find_schematic, overrides
 from .progress import Progress, diagnostics
+from .qt import Busy, Combo, Group, ImageView, Plot, TextBox, Var, button, check, entry, radio
+from .radiation_tab import RadiationTab
 from .runner import Runner
 
 CONFIG = Path.home() / ".config" / "gem" / "gui.json"
 STYLES = {"circuit": "-", "EM": "--"}
 PLOT_TABS = ("Magnitude", "Phase", "Smith", "Group delay")
+SUB_HINTS = {"Er": "at Fref", "H": "thickness", "T": "copper", "TanD": "at Fref", "Fref": "MSUBW only"}
+NO_MARKERS = "no markers: tick one on the Display page and enter a frequency, or click a plot"
 
 
-# ---------------------------------------------------------------- image tab
-
-class ImageView(ttk.Frame):
-    """Scrollable image with fit / zoom (Pillow)."""
-
-    def __init__(self, master, empty_text: str):
-        super().__init__(master)
-        bar = ttk.Frame(self)
-        bar.pack(fill="x")
-        for txt, cmd in (("Fit", self.fit), ("−", lambda: self.zoom(1 / 1.25)), ("+", lambda: self.zoom(1.25)),
-                         ("1:1", lambda: self.set_scale(1.0))):
-            ttk.Button(bar, text=txt, width=4, command=cmd).pack(side="left", padx=1, pady=1)
-        self.info = ttk.Label(bar, text=empty_text)
-        self.info.pack(side="left", padx=8)
-        self.canvas = tk.Canvas(self, background="white", highlightthickness=0)
-        xs = ttk.Scrollbar(self, orient="horizontal", command=self.canvas.xview)
-        ys = ttk.Scrollbar(self, orient="vertical", command=self.canvas.yview)
-        self.canvas.configure(xscrollcommand=xs.set, yscrollcommand=ys.set)
-        ys.pack(side="right", fill="y")
-        xs.pack(side="bottom", fill="x")
-        self.canvas.pack(fill="both", expand=True)
-        self.img = None
-        self.photo = None
-        self.scale = None          # None = fit to window
-        self.empty_text = empty_text
-        self.canvas.bind("<Configure>", lambda e: self.scale is None and self._render())
-        self.canvas.bind("<Control-MouseWheel>", lambda e: self.zoom(1.25 if e.delta > 0 else 0.8))
-        self.canvas.bind("<Control-Button-4>", lambda e: self.zoom(1.25))
-        self.canvas.bind("<Control-Button-5>", lambda e: self.zoom(0.8))
-
-    def load(self, path: Path | None) -> None:
-        from PIL import Image
-        if path is None or not Path(path).exists():
-            self.img = None
-            self.info.config(text=self.empty_text)
-        else:
-            with Image.open(path) as im:
-                self.img = im.convert("RGB")
-            ts = time.strftime("%H:%M:%S", time.localtime(Path(path).stat().st_mtime))
-            self.info.config(text=f"{Path(path).name}  ({self.img.width}×{self.img.height}, {ts})")
-        self._render()
-
-    def fit(self):
-        self.scale = None
-        self._render()
-
-    def set_scale(self, s: float):
-        self.scale = s
-        self._render()
-
-    def zoom(self, k: float):
-        self.set_scale(max(0.05, min(8.0, (self.scale or self._fit_scale()) * k)))
-
-    def _fit_scale(self) -> float:
-        if self.img is None:
-            return 1.0
-        w, h = max(self.canvas.winfo_width(), 50), max(self.canvas.winfo_height(), 50)
-        return min(w / self.img.width, h / self.img.height)
-
-    def _render(self):
-        from PIL import Image, ImageTk
-        self.canvas.delete("all")
-        if self.img is None:
-            self.canvas.create_text(20, 20, anchor="nw", text=self.empty_text, fill="gray40")
-            return
-        s = self.scale or self._fit_scale()
-        w, h = max(1, int(self.img.width * s)), max(1, int(self.img.height * s))
-        self.photo = ImageTk.PhotoImage(self.img.resize((w, h), Image.LANCZOS))
-        self.canvas.create_image(0, 0, anchor="nw", image=self.photo)
-        self.canvas.configure(scrollregion=(0, 0, w, h))
-
-
-def scrollable(master, width: int = 430):
-    """Vertically scrollable frame; returns the inner frame (its .master_frame goes into the parent)."""
-    outer = ttk.Frame(master)
-    canvas = tk.Canvas(outer, width=width, highlightthickness=0)
-    sb = ttk.Scrollbar(outer, orient="vertical", command=canvas.yview)
-    inner = ttk.Frame(canvas)
-    inner.bind("<Configure>", lambda e: canvas.configure(scrollregion=canvas.bbox("all"),
-                                                         width=inner.winfo_reqwidth()))
-    canvas.create_window((0, 0), window=inner, anchor="nw")
-    canvas.configure(yscrollcommand=sb.set)
-    sb.pack(side="right", fill="y")
-    canvas.pack(side="left", fill="both", expand=True)
-
-    def wheel(e):
-        canvas.yview_scroll(-1 if (getattr(e, "num", 0) == 4 or getattr(e, "delta", 0) > 0) else 1, "units")
-    for w in (canvas, inner):
-        w.bind("<Enter>", lambda e: (canvas.bind_all("<Button-4>", wheel), canvas.bind_all("<Button-5>", wheel),
-                                     canvas.bind_all("<MouseWheel>", wheel)))
-        w.bind("<Leave>", lambda e: (canvas.unbind_all("<Button-4>"), canvas.unbind_all("<Button-5>"),
-                                     canvas.unbind_all("<MouseWheel>")))
-    inner.master_frame = outer
-    return inner
-
-
-# ---------------------------------------------------------------- plot tab
-
-class PlotTab(ttk.Frame):
-    def __init__(self, master, smith: bool = False):
-        super().__init__(master)
-        from matplotlib.backends.backend_tkagg import FigureCanvasTkAgg, NavigationToolbar2Tk
-        from matplotlib.figure import Figure
-        self.fig = Figure(figsize=(8, 5), dpi=100)
-        self.ax = self.fig.add_subplot(111)
-        self.canvas = FigureCanvasTkAgg(self.fig, master=self)
-        self.toolbar = NavigationToolbar2Tk(self.canvas, self, pack_toolbar=False)
-        self.toolbar.update()
-        self.toolbar.pack(side="bottom", fill="x")
-        self.canvas.get_tk_widget().pack(fill="both", expand=True)
-        self.smith = smith
-
-    def busy_tool(self) -> bool:
-        return bool(getattr(self.toolbar, "mode", ""))
-
-
-# ---------------------------------------------------------------- main window
-
-class App:
-    def __init__(self, root: tk.Tk, initial: str | None = None):
-        self.root = root
-        root.title("GEM — KiCad RF circuit / openEMS")
-        style = ttk.Style(root)
-        if "clam" in style.theme_names():
-            style.theme_use("clam")
-        style.configure("Accent.TButton", font=("TkDefaultFont", 10, "bold"))
+class App(QtWidgets.QMainWindow):
+    def __init__(self, initial: str | None = None):
+        qt.application()
+        super().__init__()
+        self.setWindowTitle("GEM — KiCad RF circuit / openEMS")
         self.q: queue.Queue = queue.Queue()
         self.runner = Runner(self.q)
         self.snap: Snapshot | None = None
@@ -170,307 +52,218 @@ class App:
         self.job_lines: list[str] = []
         self.t_start = 0.0
         self.markers = [mk.Marker(f"M{k + 1}") for k in range(mk.N_MARKERS)]
-        self.trace_vars: dict[tuple[int, int], tk.BooleanVar] = {}
+        self.trace_vars: dict[tuple[int, int], Var] = {}
+        self.tools: dict[str, QtWidgets.QWidget] = {}
         cfg = self._load_cfg()
-        root.geometry(cfg.get("geometry", "1500x950"))
+        self.resize(1560, 960)
+        if cfg.get("window"):
+            self.restoreGeometry(QtCore.QByteArray.fromBase64(cfg["window"].encode()))
 
-        pw = ttk.PanedWindow(root, orient="horizontal")
-        pw.pack(fill="both", expand=True)
-        left = self._scrollable(pw)
-        right = ttk.PanedWindow(pw, orient="vertical")
-        pw.add(left.master_frame, weight=0)
-        pw.add(right, weight=1)
-        self._build_left(left)
-        self._build_right(right)
+        side = qt.tab_widget()
+        side.addTab(qt.scroll_panel(*self._simulation_page()), "Simulation")
+        side.addTab(qt.scroll_panel(*self._display_page()), "Display")
+        self.side = side
+        self._build_tabs()
+        self.txt_mk = TextBox(NO_MARKERS, lines=4)
+        left = qt.splitter(self.nb, self.txt_mk, vertical=True, sizes=(760, 100), stretch=(1, 0))
+        root = QtWidgets.QWidget()
+        lay = QtWidgets.QVBoxLayout(root)
+        lay.setContentsMargins(8, 6, 8, 8)
+        lay.setSpacing(6)
+        lay.addWidget(self._top_bar())
+        lay.addWidget(qt.splitter(left, side, sizes=(1090, 450), stretch=(1, 0)), 1)
+        self.setCentralWidget(root)
 
         self.var_sch.set(initial or cfg.get("schematic", ""))
         self.var_out.set("" if initial else cfg.get("out", ""))
-        self.var_mode.set(cfg.get("mode", "Circuit"))
-        menu = tk.Menu(root)
-        tools = tk.Menu(menu, tearoff=0)
-        tools.add_command(label="Filter wizard…", command=self.open_filter_wizard)
-        tools.add_command(label="Coupler wizard…", command=self.open_coupler_wizard)
-        tools.add_command(label="Antenna wizard…", command=self.open_antenna_wizard)
-        tools.add_separator()
-        tools.add_command(label="Transistor matching…", command=self.open_match)
-        tools.add_command(label="TX line calculator…", command=self.open_txline)
-        menu.add_cascade(label="Tools", menu=tools)
-        root.config(menu=menu)
-        root.protocol("WM_DELETE_WINDOW", self.on_close)
-        root.after(100, self._poll)
+        if cfg.get("mode") in MODES:
+            self.var_mode.set(cfg["mode"])
+        self.timer = QtCore.QTimer(self, interval=150)
+        self.timer.timeout.connect(self._poll)
+        self.timer.start()
+        self.btns["sim"].setFocus()
+        self.redraw()
         if initial:
-            root.after(200, self.load)
+            QtCore.QTimer.singleShot(100, self.load)
 
-    # ---------------------------------------------------------------- layout helpers
-    def _scrollable(self, master):
-        return scrollable(master)
+    # ---------------------------------------------------------------- top bar
+    def _top_bar(self):
+        self.var_sch, self.var_out, self.var_mode = Var(""), Var(""), Var("Circuit")
+        logo = QtWidgets.QLabel()
+        pix = QtGui.QPixmap(str(qt.ASSETS / "logo.png"))
+        dpr = self.devicePixelRatioF()
+        pix = pix.scaledToHeight(round(62 * dpr), QtCore.Qt.SmoothTransformation)
+        pix.setDevicePixelRatio(dpr)
+        logo.setPixmap(pix)
+        e_out = entry(self.var_out)
+        e_out.setPlaceholderText("blank: <name>.gem next to the schematic")
+        e_sch = entry(self.var_sch)
+        e_sch.returnPressed.connect(self.load)
+        files = qt.box(qt.label("Schematic"), e_sch, button("File…", self.browse_sch),
+                       button("Folder…", self.browse_sch_dir), button("Load", self.load),
+                       qt.label("  Output"), e_out, button("Browse…", self.browse_out), stretch=False)
+        files.layout().setStretchFactor(e_sch, 3)
+        files.layout().setStretchFactor(e_out, 2)
+        self.btns = {k: button(txt, lambda k=k: self.start_job(k), accent=k == "sim", tip=tip) for k, txt, tip in (
+            ("sim", "Run", "simulate (circuit and / or EM)"), ("check", "Check", "check the schematic"),
+            ("layout", "Layout", "layout preview and KiCad footprint"), ("mesh", "Mesh", "EM mesh preview"))}
+        self.btn_stop = button("Stop", self.stop)
+        self.btn_stop.setEnabled(False)
+        self.pbar = Busy()
+        self.pbar.setFixedWidth(150)
+        self.pbar.hide()                      # shown while something runs
+        self.lbl_status = qt.StatusLabel("load a schematic")
+        tools = [button(txt, cmd, tip=tip) for txt, cmd, tip in (
+            ("Filter…", self.open_filter_wizard, "filter wizard"), ("Coupler…", self.open_coupler_wizard, "coupler wizard"),
+            ("Antenna…", self.open_antenna_wizard, "antenna wizard"),
+            ("Matching…", self.open_match, "transistor matching from load-pull data"),
+            ("TX line…", self.open_txline, "transmission line calculator"))]
+        run = qt.box(Combo(self.var_mode, MODES), self.btns["sim"], self.btn_stop, self.btns["check"], self.btns["layout"],
+                     self.btns["mesh"], self.pbar, self.lbl_status, qt.label("Tools", muted=True), *tools, stretch=False)
+        run.layout().setStretchFactor(self.lbl_status, 1)
+        return qt.box(logo, qt.box(files, run, vertical=True, stretch=False), stretch=False)
 
-    @staticmethod
-    def _row(frame, r, label, widget, hint: str = ""):
-        ttk.Label(frame, text=label).grid(row=r, column=0, sticky="w", padx=(4, 6), pady=1)
-        widget.grid(row=r, column=1, sticky="we", pady=1)
-        if hint:
-            ttk.Label(frame, text=hint, foreground="gray40").grid(row=r, column=2, sticky="w", padx=4)
+    # ---------------------------------------------------------------- right side: simulation
+    def _simulation_page(self):
+        s = Group("Frequency sweep (from SP; edit to override)")
+        self.var_fstart, self.var_fstop, self.var_count = (Var("", self._sweep_info) for _ in range(3))
+        self.var_count_mode, self.var_model = Var("points"), Var("hammerstad")
+        s.row("Start", entry(self.var_fstart), "e.g. 10MHz")
+        s.row("Stop", entry(self.var_fstop), "e.g. 6GHz")
+        self.lbl_sweep = qt.label("", muted=True)
+        pts = qt.box(*(radio(txt, v, self.var_count_mode, self._count_mode_changed)
+                       for txt, v in (("Points", "points"), ("Step", "step"))))
+        for c, w in enumerate((pts, entry(self.var_count), self.lbl_sweep)):
+            s.grid.addWidget(w, s.n, c)
+        s.n += 1
+        s.row("Circuit models", Combo(self.var_model, ("hammerstad", "ideal")))
+        s.wide(qt.box(button("Reset all fields to the schematic", self.reset_fields)))
 
-    # ---------------------------------------------------------------- left panel
-    def _build_left(self, p):
-        p.columnconfigure(0, weight=1)
-        # files
-        f = ttk.LabelFrame(p, text="Files")
-        f.grid(row=0, column=0, sticky="we", padx=6, pady=4)
-        f.columnconfigure(1, weight=1)
-        self.var_sch, self.var_out = tk.StringVar(), tk.StringVar()
-        ttk.Label(f, text="KiCad schematic").grid(row=0, column=0, sticky="w", padx=4)
-        ttk.Entry(f, textvariable=self.var_sch).grid(row=0, column=1, columnspan=3, sticky="we", padx=2)
-        ttk.Button(f, text="File…", command=self.browse_sch).grid(row=1, column=1, sticky="w", padx=2, pady=2)
-        ttk.Button(f, text="Folder…", command=self.browse_sch_dir).grid(row=1, column=2, sticky="w", padx=2)
-        ttk.Button(f, text="Load", style="Accent.TButton", command=self.load).grid(row=1, column=3, sticky="e", padx=2)
-        ttk.Label(f, text="Output directory").grid(row=2, column=0, sticky="w", padx=4)
-        ttk.Entry(f, textvariable=self.var_out).grid(row=2, column=1, columnspan=3, sticky="we", padx=2)
-        ttk.Button(f, text="Browse…", command=self.browse_out).grid(row=3, column=1, sticky="w", padx=2, pady=2)
-        ttk.Label(f, text="(blank: <name>.gem next to the schematic)", foreground="gray40").grid(
-            row=3, column=2, columnspan=2, sticky="w")
-        ttk.Button(f, text="Filter wizard…", command=self.open_filter_wizard).grid(
-            row=4, column=1, sticky="w", padx=2, pady=2)
-        ttk.Button(f, text="Coupler wizard…", command=self.open_coupler_wizard).grid(
-            row=4, column=2, sticky="w", padx=2, pady=2)
-        ttk.Button(f, text="Antenna wizard…", command=self.open_antenna_wizard).grid(
-            row=4, column=3, sticky="w", padx=2, pady=2)
-        ttk.Button(f, text="Transistor matching…", command=self.open_match).grid(
-            row=5, column=2, columnspan=2, sticky="w", padx=2, pady=2)
-        ttk.Button(f, text="TX line calculator…", command=self.open_txline).grid(
-            row=5, column=1, sticky="w", padx=2, pady=2)
+        b = Group("Substrate (edit to override)")
+        self.var_sub_ref, self.var_sub_kind = Var(""), Var("")
+        self.cb_sub = b.row("Substrate", Combo(self.var_sub_ref, (), self._fill_substrate))
+        self.cb_sub_kind = b.row("Dielectric model", Combo(self.var_sub_kind, ("MSUB", "MSUBW"), self._kind_changed),
+                                 "MSUBW = wideband")
+        self.sub_vars = {k: Var("") for k in SUBST_FIELDS}
+        self.sub_entries = {k: b.row(k, entry(self.sub_vars[k]), SUB_HINTS[k]) for k in SUBST_FIELDS}
+        self.lbl_stack = b.wide(qt.label("", muted=True, wrap=True))
+        self.lbl_stack.hide()
 
-        # sweep
-        s = ttk.LabelFrame(p, text="Frequency sweep (from SP; edit to override)")
-        s.grid(row=1, column=0, sticky="we", padx=6, pady=4)
-        s.columnconfigure(1, weight=1)
-        self.var_fstart, self.var_fstop, self.var_count = tk.StringVar(), tk.StringVar(), tk.StringVar()
-        self.var_count_mode, self.var_model = tk.StringVar(value="points"), tk.StringVar(value="hammerstad")
-        self._row(s, 0, "Start", ttk.Entry(s, textvariable=self.var_fstart, width=14), "e.g. 10MHz")
-        self._row(s, 1, "Stop", ttk.Entry(s, textvariable=self.var_fstop, width=14), "e.g. 6GHz")
-        rb = ttk.Frame(s)
-        ttk.Radiobutton(rb, text="Points", value="points", variable=self.var_count_mode,
-                        command=self._count_mode_changed).pack(side="left")
-        ttk.Radiobutton(rb, text="Step", value="step", variable=self.var_count_mode,
-                        command=self._count_mode_changed).pack(side="left")
-        rb.grid(row=2, column=0, sticky="w", padx=2)
-        ttk.Entry(s, textvariable=self.var_count, width=14).grid(row=2, column=1, sticky="we")
-        self.lbl_sweep = ttk.Label(s, text="", foreground="gray40")
-        self.lbl_sweep.grid(row=2, column=2, sticky="w", padx=4)
-        for v in (self.var_fstart, self.var_fstop, self.var_count):
-            v.trace_add("write", lambda *a: self._sweep_info())
-        self._row(s, 3, "Circuit models", ttk.Combobox(s, textvariable=self.var_model, state="readonly", width=12,
-                                                       values=("hammerstad", "ideal")))
-        ttk.Button(s, text="Reset all fields to schematic", command=self.reset_fields).grid(
-            row=4, column=0, columnspan=3, sticky="w", padx=2, pady=2)
-
-        # substrate
-        b = ttk.LabelFrame(p, text="Substrate (edit to override)")
-        b.grid(row=2, column=0, sticky="we", padx=6, pady=4)
-        b.columnconfigure(1, weight=1)
-        self.var_sub_ref, self.var_sub_kind = tk.StringVar(), tk.StringVar()
-        self.cb_sub = ttk.Combobox(b, textvariable=self.var_sub_ref, state="readonly", width=10)
-        self.cb_sub.bind("<<ComboboxSelected>>", lambda e: self._fill_substrate())
-        self._row(b, 0, "Substrate", self.cb_sub)
-        cb_kind = ttk.Combobox(b, textvariable=self.var_sub_kind, state="readonly", width=10, values=("MSUB", "MSUBW"))
-        self.cb_sub_kind = cb_kind
-        cb_kind.bind("<<ComboboxSelected>>", lambda e: self._kind_changed())
-        self._row(b, 1, "Dielectric model", cb_kind, "MSUBW = wideband")
-        self.sub_vars = {k: tk.StringVar() for k in SUBST_FIELDS}
-        self.sub_entries = {}
-        hints = {"Er": "at Fref", "H": "thickness", "T": "copper", "TanD": "at Fref", "Fref": "MSUBW only"}
-        for r, k in enumerate(SUBST_FIELDS, 2):
-            e = ttk.Entry(b, textvariable=self.sub_vars[k], width=14)
-            self.sub_entries[k] = e
-            self._row(b, r, k, e, hints[k])
-        self.lbl_stack = ttk.Label(b, text="", foreground="gray30", wraplength=380, justify="left")
-        self.lbl_stack.grid(row=len(SUBST_FIELDS) + 2, column=0, columnspan=3, sticky="w", padx=4)
-
-        # simulation + EM
-        m = ttk.LabelFrame(p, text="Simulation")
-        m.grid(row=3, column=0, sticky="we", padx=6, pady=4)
-        m.columnconfigure(1, weight=1)
-        self.var_mode = tk.StringVar(value="Circuit")
-        self._row(m, 0, "Run", ttk.Combobox(m, textvariable=self.var_mode, state="readonly", width=14,
-                                            values=tuple(MODES)))
-        em = ttk.LabelFrame(p, text="EM simulation (openEMS)")
-        em.grid(row=4, column=0, sticky="we", padx=6, pady=4)
-        em.columnconfigure(1, weight=1)
-        self.em_vars: dict[str, tk.Variable] = {}
-        for r, (name, label, kind, choices) in enumerate(EM_FIELDS):
+        em = Group("EM simulation (openEMS)")
+        self.em_vars: dict[str, Var | FieldsVar] = {}
+        for name, text, kind, choices in EM_FIELDS:
             if kind == "check":
-                v = tk.BooleanVar(value=True)
-                ttk.Checkbutton(em, text=label, variable=v).grid(row=r, column=0, columnspan=2, sticky="w", padx=4)
+                v = Var(True)
+                w = em.wide(check(text, v))
                 if name in EM_HINTS:                # e.g. Animate: warn about the file size
-                    ttk.Label(em, text=EM_HINTS[name], foreground="#b05000").grid(
-                        row=r, column=2, sticky="w", padx=4)
+                    w.setToolTip(EM_HINTS[name])
+                    h = em.wide(qt.label("      " + EM_HINTS[name]))
+                    qt.recolor(h, "warning")
             elif kind == "fields":                  # EMSETUP Fields: checkbox + frequencies (extra run time)
                 v = FieldsVar()
-                ttk.Checkbutton(em, text=label, variable=v.on).grid(row=r, column=0, sticky="w", padx=4)
-                ttk.Entry(em, textvariable=v.freqs, width=12).grid(row=r, column=1, sticky="we", pady=1)
-                ttk.Label(em, text="blank: centre", foreground="gray40").grid(row=r, column=2, sticky="w", padx=4)
+                e = entry(v.freqs, width=11)
+                e.setPlaceholderText("centre")
+                em.wide(qt.box(check(text, v.on), e))
             else:
-                v = tk.StringVar()
-                if kind == "entry":
-                    w = ttk.Entry(em, textvariable=v, width=12)
-                else:
-                    w = ttk.Combobox(em, textvariable=v, values=choices, width=10,
-                                     state="readonly" if kind == "combo" else "normal")
-                self._row(em, r, label, w)
+                v = Var("")
+                em.row(text, entry(v, width=11) if kind == "entry" else Combo(v, choices, editable=kind == "editcombo"))
             self.em_vars[name] = v
-        self.var_fast = tk.BooleanVar(value=False)
-        ttk.Checkbutton(em, text="Fast smoke mode (coarse mesh, -20 dB)", variable=self.var_fast).grid(
-            row=len(EM_FIELDS), column=0, columnspan=2, sticky="w", padx=4)
+        self.var_fast = Var(False)
+        em.wide(check("Fast smoke mode (coarse mesh, early stop)", self.var_fast))
 
-        # layout / footprint
-        lf = ttk.LabelFrame(p, text="Layout / KiCad footprint export")
-        lf.grid(row=5, column=0, sticky="we", padx=6, pady=4)
-        lf.columnconfigure(1, weight=1)
-        self.var_fp, self.var_mask = tk.BooleanVar(value=True), tk.StringVar(value="open")
-        self.var_portpad, self.var_fpname = tk.StringVar(value="0.5mm"), tk.StringVar()
-        ttk.Checkbutton(lf, text="Write KiCad footprint + symbol", variable=self.var_fp).grid(
-            row=0, column=0, columnspan=2, sticky="w", padx=4)
-        self._row(lf, 1, "Solder mask on RF copper", ttk.Combobox(lf, textvariable=self.var_mask, state="readonly",
-                                                                  width=10, values=("open", "covered")))
-        self._row(lf, 2, "Port pad length", ttk.Entry(lf, textvariable=self.var_portpad, width=12))
-        self._row(lf, 3, "Footprint name", ttk.Entry(lf, textvariable=self.var_fpname, width=12), "blank: schematic")
+        lf = Group("Layout / KiCad footprint export")
+        self.var_fp, self.var_mask, self.var_portpad, self.var_fpname = Var(True), Var("open"), Var("0.5mm"), Var("")
+        lf.wide(check("Write KiCad footprint + symbol", self.var_fp))
+        lf.row("Solder mask on RF copper", Combo(self.var_mask, ("open", "covered")))
+        lf.row("Port pad length", entry(self.var_portpad))
+        lf.row("Footprint name", entry(self.var_fpname), "blank: schematic")
 
-        # extra overrides
-        xo = ttk.LabelFrame(p, text="Extra overrides (one 'TARGET: Key=value' per line)")
-        xo.grid(row=6, column=0, sticky="we", padx=6, pady=4)
-        self.txt_extra = tk.Text(xo, height=3, width=48, font="TkFixedFont")
-        self.txt_extra.pack(fill="x", padx=2, pady=2)
+        xo = Group("Extra overrides (one 'TARGET: Key=value' per line)")
+        self.txt_extra = xo.wide(TextBox(read_only=False, lines=3))
+        return [s, b, em, lf, xo]
 
-        # actions
-        a = ttk.LabelFrame(p, text="Run")
-        a.grid(row=7, column=0, sticky="we", padx=6, pady=4)
-        bb = ttk.Frame(a)
-        bb.pack(fill="x")
-        self.btns = {}
-        for key, txt, cmd in (("check", "Check", lambda: self.start_job("check")),
-                              ("layout", "Layout", lambda: self.start_job("layout")),
-                              ("mesh", "Mesh preview", lambda: self.start_job("mesh")),
-                              ("sim", "Start", lambda: self.start_job("sim"))):
-            b_ = ttk.Button(bb, text=txt, command=cmd, style="Accent.TButton" if key == "sim" else "TButton")
-            b_.pack(side="left", padx=2, pady=2)
-            self.btns[key] = b_
-        self.btn_stop = ttk.Button(bb, text="Stop", command=self.stop, state="disabled")
-        self.btn_stop.pack(side="left", padx=2)
-        self.pbar = ttk.Progressbar(a, maximum=1000, mode="determinate")
-        self.pbar.pack(fill="x", padx=4, pady=2)
-        self.lbl_status = ttk.Label(a, text="load a schematic", wraplength=400)
-        self.lbl_status.pack(fill="x", padx=4, pady=(0, 4))
+    # ---------------------------------------------------------------- right side: display
+    def _display_page(self):
+        tr = Group("Traces")
+        self.trace_grid = QtWidgets.QGridLayout()
+        self.trace_grid.setHorizontalSpacing(12)
+        holder = QtWidgets.QWidget()
+        holder.setLayout(self.trace_grid)
+        tr.wide(holder)
+        self.lbl_traces = tr.wide(qt.label("no results yet", muted=True))
+        self.var_show_c, self.var_show_e = Var(True), Var(True)
+        tr.wide(qt.box(check("circuit (solid)", self.var_show_c, self.redraw),
+                       check("EM (dashed)", self.var_show_e, self.redraw), None,
+                       button("Reload results", self.load_results), stretch=False))
+        po = Group("Plot")
+        self.var_unit, self.var_ymin, self.var_unwrap = Var("auto"), Var("-60"), Var(False)
+        po.row("Frequency unit", Combo(self.var_unit, ("auto", "MHz", "GHz"), self.redraw))
+        po.row("Lowest level [dB]", entry(self.var_ymin, self.redraw))
+        po.wide(check("unwrap phase", self.var_unwrap, self.redraw))
 
-    # ---------------------------------------------------------------- right side
-    def _build_right(self, pw):
-        self.nb = ttk.Notebook(pw)
-        pw.add(self.nb, weight=4)
-        self.tabs: dict[str, PlotTab] = {}
-        for name in PLOT_TABS:
-            t = PlotTab(self.nb, smith=name == "Smith")
-            self.nb.add(t, text=name)
-            self.tabs[name] = t
-            t.canvas.mpl_connect("button_press_event", lambda e, n=name: self.on_plot_click(n, e))
-        self.img_layout = ImageView(self.nb, "no layout yet (Layout / Mesh preview / EM)")
-        self.img_mesh = ImageView(self.nb, "no mesh yet (Mesh preview or EM run)")
-        self.img_sch = ImageView(self.nb, "schematic image appears after loading")
-        self.tab_fields = FieldsTab(self.nb)
-        self.tab_rad = RadiationTab(self.nb)
-        for v, n in ((self.img_layout, "Layout"), (self.img_mesh, "Mesh"), (self.tab_fields, "3D results"),
-                     (self.tab_rad, "Radiation"),
-                     (self.img_sch, "Schematic")):
-            self.nb.add(v, text=n)
-        lg = ttk.Frame(self.nb)
-        self.txt_log = tk.Text(lg, font="TkFixedFont", wrap="none", state="disabled")
-        ys = ttk.Scrollbar(lg, orient="vertical", command=self.txt_log.yview)
-        xs = ttk.Scrollbar(lg, orient="horizontal", command=self.txt_log.xview)
-        self.txt_log.configure(yscrollcommand=ys.set, xscrollcommand=xs.set)
-        ys.pack(side="right", fill="y")
-        xs.pack(side="bottom", fill="x")
-        self.txt_log.pack(fill="both", expand=True)
-        for tag, col in (("error", "#b00020"), ("warning", "#b36b00"), ("cmd", "#1f4e9e"), ("info", "gray35")):
-            self.txt_log.tag_configure(tag, foreground=col)
-        self.nb.add(lg, text="Log")
-
-        bottom = ttk.Frame(pw)
-        pw.add(bottom, weight=1)
-        # plot options
-        po = ttk.LabelFrame(bottom, text="Plot")
-        po.pack(fill="x", padx=4, pady=2)
-        self.frm_traces = ttk.Frame(po)
-        self.frm_traces.pack(side="left", padx=4)
-        ttk.Label(self.frm_traces, text="Traces: (load results)").pack(side="left")
-        self.var_show_c, self.var_show_e = tk.BooleanVar(value=True), tk.BooleanVar(value=True)
-        self.var_unit, self.var_ymin, self.var_unwrap = tk.StringVar(value="auto"), tk.StringVar(value="-60"), tk.BooleanVar()
-        opt = ttk.Frame(po)
-        opt.pack(side="right", padx=4)
-        ttk.Checkbutton(opt, text="circuit", variable=self.var_show_c, command=self.redraw).pack(side="left")
-        ttk.Checkbutton(opt, text="EM", variable=self.var_show_e, command=self.redraw).pack(side="left")
-        ttk.Label(opt, text="  unit").pack(side="left")
-        cb = ttk.Combobox(opt, textvariable=self.var_unit, values=("auto", "MHz", "GHz"), width=5, state="readonly")
-        cb.pack(side="left")
-        cb.bind("<<ComboboxSelected>>", lambda e: self.redraw())
-        ttk.Label(opt, text="  dB min").pack(side="left")
-        e = ttk.Entry(opt, textvariable=self.var_ymin, width=5)
-        e.pack(side="left")
-        e.bind("<Return>", lambda ev: self.redraw())
-        ttk.Checkbutton(opt, text="unwrap phase", variable=self.var_unwrap, command=self.redraw).pack(side="left")
-        ttk.Button(opt, text="Reload results", command=self.load_results).pack(side="left", padx=4)
-
-        # markers
-        mf = ttk.LabelFrame(bottom, text="Markers (click a plot to place the active marker)")
-        mf.pack(fill="both", expand=True, padx=4, pady=2)
-        grid = ttk.Frame(mf)
-        grid.pack(side="left", anchor="n", padx=2)
-        self.var_active = tk.StringVar(value="M1")
+        mf = Group("Markers (click a plot to move the active one)")
+        self.var_active = Var("M1")
         self.mk_vars = []
-        for c, h in enumerate(("active", "on", "frequency", "trace", "", "")):
-            ttk.Label(grid, text=h, foreground="gray40").grid(row=0, column=c)
+        g = QtWidgets.QGridLayout()
+        g.setHorizontalSpacing(5)
+        for c, h in enumerate(("active", "on", "frequency", "trace")):
+            g.addWidget(qt.label(h, muted=True), 0, c)
         for r, m in enumerate(self.markers, 1):
-            on, fr, tr = tk.BooleanVar(), tk.StringVar(), tk.StringVar(value="S21")
-            ttk.Radiobutton(grid, text=m.name, value=m.name, variable=self.var_active).grid(row=r, column=0, sticky="w")
-            ttk.Checkbutton(grid, variable=on, command=self.markers_changed).grid(row=r, column=1)
-            ent = ttk.Entry(grid, textvariable=fr, width=12)
-            ent.grid(row=r, column=2, padx=2)
-            ent.bind("<Return>", lambda e: self.markers_changed())
-            ent.bind("<FocusOut>", lambda e: self.markers_changed())
-            cbt = ttk.Combobox(grid, textvariable=tr, width=5, state="readonly", values=("S11", "S21"))
-            cbt.grid(row=r, column=3)
-            cbt.bind("<<ComboboxSelected>>", lambda e: self.markers_changed())
-            ttk.Button(grid, text="max", width=4, command=lambda k=r - 1: self.search(k, "max")).grid(row=r, column=4)
-            ttk.Button(grid, text="min", width=4, command=lambda k=r - 1: self.search(k, "min")).grid(row=r, column=5)
-            self.mk_vars.append((on, fr, tr, cbt))
-        dl = ttk.Frame(grid)
-        dl.grid(row=len(self.markers) + 1, column=0, columnspan=6, sticky="w", pady=2)
-        self.var_delta, self.var_ref = tk.BooleanVar(), tk.StringVar(value="M1")
-        ttk.Checkbutton(dl, text="Delta mode, reference", variable=self.var_delta,
-                        command=self.markers_changed).pack(side="left")
-        cr = ttk.Combobox(dl, textvariable=self.var_ref, values=[m.name for m in self.markers], width=4, state="readonly")
-        cr.pack(side="left")
-        cr.bind("<<ComboboxSelected>>", lambda e: self.markers_changed())
-        ttk.Button(dl, text="Clear", command=self.clear_markers).pack(side="left", padx=6)
-        self.txt_mk = tk.Text(mf, height=8, font="TkFixedFont", wrap="none", state="disabled")
-        self.txt_mk.pack(side="left", fill="both", expand=True, padx=4)
+            on, fr, tv = Var(False), Var(""), Var("S21")
+            cbt = Combo(tv, ("S11", "S21"), self.markers_changed, width=4)
+            for c, w in enumerate((radio(m.name, m.name, self.var_active), check("", on, self.markers_changed),
+                                   entry(fr, self.markers_changed), cbt,
+                                   button("max", lambda k=r - 1: self.search(k, "max"), width=38),
+                                   button("min", lambda k=r - 1: self.search(k, "min"), width=38))):
+                g.addWidget(w, r, c)
+            self.mk_vars.append((on, fr, tv, cbt))
+        g.setColumnStretch(2, 1)
+        h = QtWidgets.QWidget()
+        h.setLayout(g)
+        g.setContentsMargins(0, 0, 0, 0)
+        mf.wide(h)
+        self.var_delta, self.var_ref = Var(False), Var("M1")
+        mf.wide(qt.box(check("Delta mode, reference", self.var_delta, self.markers_changed),
+                       Combo(self.var_ref, [m.name for m in self.markers], self.markers_changed, width=3), None,
+                       button("Clear", self.clear_markers), stretch=False))
+        return [tr, po, mf]
+
+    # ---------------------------------------------------------------- left side: results
+    def _build_tabs(self):
+        self.nb = qt.tab_widget()
+        self.tabs: dict[str, Plot] = {}
+        for name in PLOT_TABS:
+            p = self.tabs[name] = Plot()
+            self.nb.addTab(p, name)
+            p.canvas.mpl_connect("button_press_event", lambda e, n=name: self.on_plot_click(n, e))
+        self.img_layout = ImageView("no layout yet (Layout, Mesh or an EM run)")
+        self.img_mesh = ImageView("no mesh yet (Mesh or an EM run)")
+        self.img_sch = ImageView("the schematic appears after loading")
+        self.tab_fields, self.tab_rad = FieldsTab(), RadiationTab()
+        self.txt_log = TextBox()
+        for w, n in ((self.img_layout, "Layout"), (self.img_mesh, "Mesh"), (self.tab_fields, "3D results"),
+                     (self.tab_rad, "Radiation"), (self.img_sch, "Schematic"), (self.txt_log, "Log")):
+            self.nb.addTab(w, n)
 
     # ---------------------------------------------------------------- files
-    def browse_sch(self):
-        p = filedialog.askopenfilename(title="KiCad schematic", filetypes=[
-            ("KiCad schematic", "*.kicad_sch"), ("GEM design", "*.gem.json"), ("all files", "*")])
+    def _open(self, p: str):
         if p:
             self.var_sch.set(p)
             self.var_out.set("")
             self.load()
+
+    def browse_sch(self):
+        self._open(qt.open_file(self, "KiCad schematic", self._start_dir(),
+                                "KiCad schematic (*.kicad_sch);;GEM design (*.gem.json);;All files (*)"))
 
     def browse_sch_dir(self):
-        p = filedialog.askdirectory(title="Folder with the KiCad schematic")
-        if p:
-            self.var_sch.set(p)
-            self.var_out.set("")
-            self.load()
+        self._open(qt.folder(self, "Folder with the KiCad schematic", self._start_dir()))
+
+    def _start_dir(self) -> str:
+        return str(self.sch.parent) if self.sch else ""
 
     def browse_out(self):
-        p = filedialog.askdirectory(title="Output directory")
+        p = qt.folder(self, "Output directory", self._start_dir())
         if p:
             self.var_out.set(p)
             self.load_results()
@@ -487,7 +280,7 @@ class App:
         try:
             sch = find_schematic(self.var_sch.get().strip()).resolve()
         except FileNotFoundError as e:
-            messagebox.showerror("GEM", str(e))
+            qt.error(self, "GEM", str(e))
             return
         self.sch = sch
         self.var_sch.set(str(sch))
@@ -495,8 +288,8 @@ class App:
             self.var_out.set(str(default_out(sch)))
         self.status(f"loading {sch.name} …")
         self.log(f"=== load {sch}", "cmd")
-        self.pbar.configure(mode="indeterminate")
-        self.pbar.start(12)
+        self.pbar.start()
+        self.pbar.show()
 
         def work():
             try:
@@ -511,8 +304,7 @@ class App:
         self.render_schematic()
 
     def _loaded(self, d, diags):
-        self.pbar.stop()
-        self.pbar.configure(mode="determinate", value=0)
+        self.pbar.hide()
         self.snap = Snapshot.of(d)
         self.reset_fields()
         for x in diags:
@@ -525,9 +317,9 @@ class App:
         self.load_results()
         self.load_images()
         if errs:
-            messagebox.showerror("GEM: schematic errors", "\n".join(errs[:20]))
+            qt.error(self, "GEM: schematic errors", "\n".join(errs[:20]))
         elif warns:
-            messagebox.showwarning("GEM: warnings", "\n".join(warns[:20]))
+            qt.warning(self, "GEM: warnings", "\n".join(warns[:20]))
 
     def reset_fields(self):
         if not self.snap:
@@ -540,17 +332,17 @@ class App:
         self.var_model.set(f.model)
         for name, *_ in EM_FIELDS:
             v = self.em_vars[name]
-            if isinstance(v, tk.BooleanVar):
+            if isinstance(v.get(), bool):
                 v.set(f.em.get(name, "1") not in ("0", ""))
             else:
                 v.set(f.em.get(name, ""))
-        self.cb_sub.configure(values=list(self.snap.substrates))
+        self.cb_sub.set_values(list(self.snap.substrates))
         self.var_sub_ref.set(f.subst_ref)
         self._fill_substrate()
         ports = self.snap.ports
         traces = [f"S{i}{j}" for j in ports for i in ports]
         for on, fr, tr, cbt in self.mk_vars:
-            cbt.configure(values=traces)
+            cbt.set_values(traces)
             if tr.get() not in traces:
                 tr.set("S21" if "S21" in traces else (traces[0] if traces else ""))
         self._sweep_info()
@@ -565,15 +357,15 @@ class App:
         self._kind_changed()
 
     def _kind_changed(self):
-        self.sub_entries["Fref"].configure(state="normal" if self.var_sub_kind.get() == "MSUBW" else "disabled")
+        self.sub_entries["Fref"].setEnabled(self.var_sub_kind.get() == "MSUBW")
         stk = self.var_sub_kind.get() == "STACKUP"     # stackup: H, Er, TanD are '/' lists; Gnd via overrides
-        self.cb_sub_kind.configure(state="disabled" if stk else "readonly")
-        if hasattr(self, "lbl_stack"):
-            text = ""
-            if stk and self.snap is not None:
-                _, p = self.snap.substrates.get(self.var_sub_ref.get(), ("", {}))
-                text = f"STACKUP: Gnd={p.get('Gnd', '')}; H/Er/TanD per dielectric, e.g. 0.2mm/0.5mm (top to bottom)"
-            self.lbl_stack.configure(text=text)
+        self.cb_sub_kind.set_values(("STACKUP",) if stk else ("MSUB", "MSUBW"))
+        self.cb_sub_kind.setEnabled(not stk)
+        self.lbl_stack.setVisible(stk)
+        if stk and self.snap is not None:
+            _, p = self.snap.substrates.get(self.var_sub_ref.get(), ("", {}))
+            self.lbl_stack.setText(f"STACKUP: Gnd={p.get('Gnd', '')}; H/Er/TanD per dielectric, e.g. "
+                                   "0.2mm/0.5mm (top to bottom)")
 
     def _count_mode_changed(self):
         """Convert the count field between points and step."""
@@ -599,7 +391,7 @@ class App:
                 txt = f"{int(round((b - a) / st)) + 1} points"
         except (UnitError, ValueError, ZeroDivisionError):
             txt = "?"
-        self.lbl_sweep.configure(text=txt)
+        self.lbl_sweep.setText(txt)
 
     def gui_fields(self) -> Fields:
         f = Fields(fstart=self.var_fstart.get(), fstop=self.var_fstop.get(), count_mode=self.var_count_mode.get(),
@@ -607,12 +399,12 @@ class App:
                    subst_kind=self.var_sub_kind.get())
         for name, *_ in EM_FIELDS:
             v = self.em_vars[name]
-            f.em[name] = ("1" if v.get() else "0") if isinstance(v, tk.BooleanVar) else v.get()
+            f.em[name] = ("1" if v.get() else "0") if isinstance(v.get(), bool) else v.get()
         for k in SUBST_FIELDS:
             if k == "Fref" and self.var_sub_kind.get() != "MSUBW":
                 continue
             f.subst[k] = self.sub_vars[k].get()
-        f.extra = self.txt_extra.get("1.0", "end").splitlines()
+        f.extra = self.txt_extra.get().splitlines()
         return f
 
     # ---------------------------------------------------------------- jobs
@@ -620,12 +412,12 @@ class App:
         if self.runner.busy:
             return
         if self.snap is None or self.sch is None:
-            messagebox.showinfo("GEM", "Load a schematic first.")
+            qt.info(self, "GEM", "Load a schematic first.")
             return
         try:
             ov = overrides(self.snap, self.gui_fields())
         except UnitError as e:
-            messagebox.showerror("GEM: invalid field", str(e))
+            qt.error(self, "GEM: invalid field", str(e))
             return
         mode = MODES.get(self.var_mode.get(), "circuit")
         self.job = Job(action, self.sch, self.out_dir(), ov, mode=mode, fast=self.var_fast.get(),
@@ -644,34 +436,32 @@ class App:
         try:
             self.runner.start(cmd, self.job.out_dir, cwd=self.sch.parent)
         except (OSError, RuntimeError) as e:
-            messagebox.showerror("GEM", f"cannot start: {e}")
+            qt.error(self, "GEM", f"cannot start: {e}")
             return
         self.t_start = time.time()
         self._busy(True)
         if not self.progress.determinate:
-            self.pbar.configure(mode="indeterminate")
-            self.pbar.start(12)
+            self.pbar.start()
         else:
-            self.pbar.configure(mode="determinate", value=0)
+            self.pbar.set(0)
         self.status(self.progress.status)
         if action == "sim" and mode != "circuit":
-            self.nb.select(self.nb.tabs()[-1])            # follow the log during EM
+            self.nb.setCurrentWidget(self.txt_log)            # follow the log during EM
 
     def stop(self):
-        if self.runner.busy and messagebox.askyesno("GEM", "Stop the running job?"):
+        if self.runner.busy and qt.ask(self, "GEM", "Stop the running job?"):
             self.log("=== stopped by user", "warning")
             self.runner.stop()
 
     def _busy(self, on: bool):
         for b in self.btns.values():
-            b.configure(state="disabled" if on else "normal")
-        self.btn_stop.configure(state="normal" if on else "disabled")
+            b.setEnabled(not on)
+        self.btn_stop.setEnabled(on)
+        self.pbar.setVisible(on)
 
     def _done(self, rc: int):
         job, prog = self.job, self.progress
         prog.done(rc == 0)
-        self.pbar.stop()
-        self.pbar.configure(mode="determinate", value=1000 if rc == 0 else self.pbar["value"])
         self._busy(False)
         dt = time.time() - self.t_start
         self.status(f"{job.action} {'finished' if rc == 0 else f'failed (exit {rc})'} in {dt:.0f} s")
@@ -680,63 +470,60 @@ class App:
             self.load_results()
         if job.action in ("layout", "mesh") or (job.action == "sim" and job.mode != "circuit"):
             self.load_images()
-            self.nb.select(self.img_mesh if job.action == "mesh" else
+            self.nb.setCurrentWidget(self.img_mesh if job.action == "mesh" else
                            self.img_layout if job.action == "layout" else self.tabs["Magnitude"])
         elif job.action == "sim":
-            self.nb.select(self.tabs["Magnitude"])
+            self.nb.setCurrentWidget(self.tabs["Magnitude"])
         errs, warns = diagnostics(self.job_lines)
         if rc != 0 and not errs:
             errs = [ln for ln in self.job_lines[-12:]] or [f"exit code {rc}"]
         if errs:
-            messagebox.showerror(f"GEM: {job.action} errors", "\n".join(errs[:20]))
+            qt.error(self, f"GEM: {job.action} errors", "\n".join(errs[:20]))
         elif warns:
-            messagebox.showwarning(f"GEM: {job.action} warnings", "\n".join(warns[:20]))
+            qt.warning(self, f"GEM: {job.action} warnings", "\n".join(warns[:20]))
 
     # ---------------------------------------------------------------- queue / log
     def _poll(self):
-        try:
-            while True:
+        while True:
+            try:
                 msg = self.q.get_nowait()
-                kind = msg[0]
-                if kind == "line":
-                    line = msg[1]
-                    self.job_lines.append(line)
-                    lvl = "error" if line.startswith(("error", "gem:", "Traceback")) else \
-                        "warning" if line.startswith("warning") else None
-                    self.log(line, lvl)
-                    if self.progress:
-                        self.progress.line(line)
-                elif kind == "energy" and self.progress:
-                    self.progress.energy(msg[1])
-                elif kind == "done":
-                    self._done(msg[1])
-                elif kind == "loaded":
-                    self._loaded(msg[1], msg[2])
-                elif kind == "loaderr":
-                    self.pbar.stop()
-                    self.log(msg[1], "error")
-                    self.status("load failed")
-                    messagebox.showerror("GEM: cannot load", msg[1])
-                elif kind == "schimg":
-                    self.img_sch.load(msg[1])
-                elif kind == "schimgerr":
-                    self.log(f"schematic image: {msg[1]}", "warning")
-        except queue.Empty:
-            pass
+            except queue.Empty:
+                break
+            kind = msg[0]
+            if kind == "line":
+                line = msg[1]
+                self.job_lines.append(line)
+                lvl = "error" if line.startswith(("error", "gem:", "Traceback")) else \
+                    "warning" if line.startswith("warning") else None
+                self.log(line, lvl)
+                if self.progress:
+                    self.progress.line(line)
+            elif kind == "energy" and self.progress:
+                self.progress.energy(msg[1])
+            elif kind == "done":
+                self._done(msg[1])
+            elif kind == "loaded":
+                self._loaded(msg[1], msg[2])
+            elif kind == "loaderr":
+                self.pbar.hide()
+                self.log(msg[1], "error")
+                self.status("load failed")
+                qt.error(self, "GEM: cannot load", msg[1])
+            elif kind == "schimg":
+                self.img_sch.load(msg[1])
+            elif kind == "schimgerr":
+                self.log(f"schematic image: {msg[1]}", "warning")
         if self.runner.busy and self.progress:
             if self.progress.determinate:
-                self.pbar.configure(value=int(self.progress.frac * 1000))
+                self.pbar.set(self.progress.frac)
             self.status(f"{self.progress.status}  —  {time.time() - self.t_start:.0f} s")
-        self.root.after(150, self._poll)
 
     def log(self, text: str, tag: str | None = None):
-        self.txt_log.configure(state="normal")
-        self.txt_log.insert("end", text + "\n", (tag,) if tag in ("error", "warning", "cmd", "info") else ())
-        self.txt_log.see("end")
-        self.txt_log.configure(state="disabled")
+        self.txt_log.add(text, tag)
 
     def status(self, text: str):
-        self.lbl_status.configure(text=text)
+        self.lbl_status.setText(text)
+        self.lbl_status.setToolTip(text)
 
     # ---------------------------------------------------------------- images
     def render_schematic(self):
@@ -795,21 +582,22 @@ class App:
         self.redraw()
 
     def _trace_boxes(self):
-        for w in self.frm_traces.winfo_children():
-            w.destroy()
+        while self.trace_grid.count():
+            w = self.trace_grid.takeAt(0).widget()
+            w.setParent(None)
+            w.deleteLater()
         n = max((net.nports for net in self.results.values()), default=0)
+        self.lbl_traces.setVisible(not n)
         if not n:
-            ttk.Label(self.frm_traces, text="Traces: (no results yet)").pack(side="left")
+            self.trace_vars = {}
             return
-        ttk.Label(self.frm_traces, text="Traces:").pack(side="left")
         old = {k: v.get() for k, v in self.trace_vars.items()}
         self.trace_vars = {}
         default = {(i, 0) for i in range(n)} | ({(1, 1)} if n > 1 else set())
-        for j in range(n):
-            for i in range(n):
-                v = tk.BooleanVar(value=old.get((i, j), (i, j) in default))
-                ttk.Checkbutton(self.frm_traces, text=f"S{i + 1}{j + 1}", variable=v, command=self.redraw).pack(side="left")
-                self.trace_vars[(i, j)] = v
+        for i in range(n):
+            for j in range(n):
+                v = self.trace_vars[(i, j)] = Var(old.get((i, j), (i, j) in default))
+                self.trace_grid.addWidget(check(f"S{i + 1}{j + 1}", v, self.redraw), i, j)
 
     def visible(self) -> dict:
         out = {}
@@ -827,7 +615,7 @@ class App:
 
     def redraw(self):
         res = self.visible()
-        traces = [t for t, v in self.trace_vars.items() if v.get()]
+        traces = sorted((t for t, v in self.trace_vars.items() if v.get()), key=lambda t: t[::-1])
         unit, sc = self._unit()
         colors = [f"C{k}" for k in range(10)]
         try:
@@ -836,11 +624,11 @@ class App:
             ymin = -60.0
         for name, tab in self.tabs.items():
             fig = tab.fig
-            fig.clf()
+            fig.clear()
             ax = tab.ax = fig.add_subplot(111)
             if name == "Smith":
                 from .smith import draw_grid
-                draw_grid(ax)
+                draw_grid(ax, "#3f464c", "#7a828a")
             for k, (label, net) in enumerate(res.items()):
                 f = net.f / sc
                 for c, t in enumerate(traces):
@@ -871,7 +659,7 @@ class App:
                 ax.legend(fontsize=8, ncol=2, loc="best")
             title = self.snap.name if self.snap else ""
             ax.set_title(f"{title} — {name}" + ("" if res else " (no results)"), fontsize=10)
-            fig.tight_layout()
+            tab.tight()
             tab.canvas.draw_idle()
         self._readout()
 
@@ -885,7 +673,7 @@ class App:
                 v = mk.value_at(net, m.trace, m.freq)
                 if v is None:
                     continue
-                fc = "k" if k == 0 else "white"
+                fc = "white" if k == 0 else qt.PLOT
                 if tab == "Magnitude":
                     x, y = m.freq / sc, 20 * np.log10(max(abs(v), 1e-15))
                 elif tab == "Phase":
@@ -902,17 +690,13 @@ class App:
                     x, y = v.real, v.imag
                 else:
                     continue
-                ax.plot([x], [y], marker="v", ms=9, mfc=fc, mec="k", zorder=5)
+                ax.plot([x], [y], marker="v", ms=9, mfc=fc, mec=qt.ACCENT, mew=1.4, zorder=5)
                 ax.annotate(lab, (x, y), xytext=(0, 9), textcoords="offset points", ha="center", fontsize=8,
                             fontweight="bold", zorder=6)
 
     def _readout(self):
         lines = mk.readout(self.markers, self.visible(), self.var_delta.get(), self.var_ref.get())
-        self.txt_mk.configure(state="normal")
-        self.txt_mk.delete("1.0", "end")
-        self.txt_mk.insert("end", "\n".join(lines) if lines else "no markers (tick 'on' and enter a frequency, "
-                                                                    "or click a plot)")
-        self.txt_mk.configure(state="disabled")
+        self.txt_mk.set("\n".join(lines) or NO_MARKERS)
 
     # ---------------------------------------------------------------- markers
     def markers_changed(self):
@@ -981,30 +765,38 @@ class App:
             fr.set("")
         self.markers_changed()
 
-    # ---------------------------------------------------------------- wizards
+    # ---------------------------------------------------------------- tool windows
+    def _tool(self, key: str, make):
+        """Show the tool window `key`; a window that is still open is brought to the front."""
+        w = self.tools.get(key)
+        if w is None or not w.isVisible():
+            w = self.tools[key] = make()
+        w.show()
+        w.raise_()
+        w.activateWindow()
+
+    def _wizard(self, key: str, cls):
+        self._tool(key, lambda: cls(*self._wizard_hooks(), start_dir=str(self.sch.parent.parent) if self.sch else ""))
+
     def open_filter_wizard(self):
         from .filter_wizard import FilterWizard
-        self.wizard = FilterWizard(self.root, *self._wizard_hooks(),
-                                   start_dir=str(self.sch.parent.parent) if self.sch else "")
+        self._wizard("filter", FilterWizard)
 
     def open_coupler_wizard(self):
         from .coupler_wizard import CouplerWizard
-        self.coupler_wizard = CouplerWizard(self.root, *self._wizard_hooks(),
-                                            start_dir=str(self.sch.parent.parent) if self.sch else "")
-
-    def open_match(self):
-        from .match_wizard import MatchWindow
-        self.match = MatchWindow(self.root, *self._wizard_hooks(),
-                                 start_dir=str(self.sch.parent.parent) if self.sch else "")
-
-    def open_txline(self):
-        from .txline import TxLineWindow
-        self.txline = TxLineWindow(self.root, self._wizard_hooks()[0])
+        self._wizard("coupler", CouplerWizard)
 
     def open_antenna_wizard(self):
         from .antenna_wizard import AntennaWizard
-        self.antenna_wizard = AntennaWizard(self.root, *self._wizard_hooks(),
-                                            start_dir=str(self.sch.parent.parent) if self.sch else "")
+        self._wizard("antenna", AntennaWizard)
+
+    def open_match(self):
+        from .match_wizard import MatchWindow
+        self._wizard("match", MatchWindow)
+
+    def open_txline(self):
+        from .txline import TxLineWindow
+        self._tool("txline", lambda: TxLineWindow(self._wizard_hooks()[0]))
 
     def _wizard_hooks(self):
         def get_sub():
@@ -1014,10 +806,9 @@ class App:
             return f.subst_kind, dict(f.subst)
 
         def on_open(path: Path):
-            self.var_sch.set(str(path))
-            self.var_out.set("")
-            self.load()
-            self.root.lift()
+            self._open(str(path))
+            self.raise_()
+            self.activateWindow()
         return get_sub, on_open
 
     # ---------------------------------------------------------------- config
@@ -1031,21 +822,24 @@ class App:
         try:
             CONFIG.parent.mkdir(parents=True, exist_ok=True)
             CONFIG.write_text(json.dumps({"schematic": self.var_sch.get(), "out": self.var_out.get(),
-                                          "mode": self.var_mode.get(), "geometry": self.root.geometry()}, indent=1))
+                                          "mode": self.var_mode.get(),
+                                          "window": bytes(self.saveGeometry().toBase64()).decode()}, indent=1))
         except OSError:
             pass
 
-    def on_close(self):
+    def closeEvent(self, e):
         if self.runner.busy:
-            if not messagebox.askyesno("GEM", "A job is running. Stop it and quit?"):
+            if not qt.ask(self, "GEM", "A job is running. Stop it and quit?"):
+                e.ignore()
                 return
             self.runner.stop()
+        self.timer.stop()
+        self.tab_fields.stop()
+        for w in self.tools.values():
+            w.close()
         self._save_cfg()
-        self.root.destroy()
+        super().closeEvent(e)
 
 
 def run(initial: str | None = None) -> int:
-    root = tk.Tk()
-    App(root, initial)
-    root.mainloop()
-    return 0
+    return qt.run_window(lambda: App(initial))
