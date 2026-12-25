@@ -18,7 +18,7 @@ def load(name):
 
 ANTENNAS = ("V23_patch_2g4", "V24_dipole_2g4", "V25_dipole_air")
 ANTENNAS_2 = {"V36_bowtie_2g4": (1.2e9, 3.6e9), "V37_yagi_2g4": (1.2e9, 3.6e9), "V38_lpda_1g5_3g": (0.75e9, 3.75e9)}
-MATCHES = ("V34_pa_input", "V35_pa_output")
+MATCHES = ("V34_pa_input", "V35_pa_output", "V39_pa_lines_in", "V40_pa_lines_out")
 
 
 @pytest.mark.parametrize("name", ANTENNAS)
@@ -57,7 +57,7 @@ def test_matching_example_is_clean(name):
     d, diags = load(name)
     assert [str(x) for x in diags if x.level in ("error", "warning")] == []
     assert d.substrates["SUB1"].er == 3.66 and d.sweep.stop == pytest.approx(3.76e9)
-    assert sum(e.type == "C" for e in d.elements) == 4 and len(d.ports) == 2
+    assert sum(e.type == "C" for e in d.elements) == (1 if "lines" in name else 4) and len(d.ports) == 2
 
 
 def test_v5_branchline_topology():

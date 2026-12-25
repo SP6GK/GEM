@@ -12,6 +12,7 @@ from .placer import Layout
 COPPER = "#c8792a"
 COPPER_EDGE = "#7a4310"
 PORT_COLOR = "#1f5fbf"
+DC_COLOR = "#c02020"
 BOTTOM = "#7f9fcf"
 LAYER_COLORS = ["#c8792a", "#2a8c5a", "#7a4fb0", "#b03a6a", "#3a7ab0", "#8c8c2a", "#2a8c8c", "#b06a3a"]
 BOTTOM_EDGE = "#2f4f7f"
@@ -76,9 +77,11 @@ def render(layout: Layout, diags: list[Diagnostic], out_dir: Path, show: bool) -
     return paths
 
 
-def draw(fig, layout: Layout, diags: list[Diagnostic], port_text: dict[int, str] | None = None) -> None:
+def draw(fig, layout: Layout, diags: list[Diagnostic], port_text: dict[int, str] | None = None,
+         marks: list[tuple[str, str | None, str]] = ()) -> None:
     """Layout preview on a matplotlib Figure (no pyplot: usable inside the GUI). `port_text`: port number -> label
-    instead of its number and reference impedance (a device lead, for example)."""
+    instead of its number and reference impedance (a device lead, for example). `marks`: (reference, pin, text) puts a
+    marked connection point at a pin; pin None replaces the element's reference label by the text."""
     from matplotlib.patches import Circle
 
     x0, y0, x1, y1 = (v * MM for v in layout.bbox)
@@ -106,6 +109,7 @@ def draw(fig, layout: Layout, diags: list[Diagnostic], port_text: dict[int, str]
             ax.add_patch(_patch(poly, facecolor=COPPER, edgecolor=COPPER_EDGE, lw=0.8, zorder=2))
 
     # element boundaries (reference planes) and labels
+    own = {ref: text for ref, pin, text in marks if pin is None}
     for pe in layout.elements:
         for poly in pe.geom.polygons:
             ax.add_patch(_patch(poly, facecolor="none", edgecolor="#5a3a1a", lw=0.4, ls=(0, (3, 2)), zorder=3))
@@ -119,7 +123,7 @@ def draw(fig, layout: Layout, diags: list[Diagnostic], port_text: dict[int, str]
             ax.plot([(pin.x - nx * h) * MM, (pin.x + nx * h) * MM], [(pin.y - ny * h) * MM, (pin.y + ny * h) * MM],
                     color="#3b2410", lw=0.9, zorder=4)
         lx, ly, ha = _label_pos(pe, span / MM)
-        ax.annotate(pe.ref, (lx * MM, ly * MM), fontsize=7, ha=ha, va="center", zorder=6,
+        ax.annotate(own.get(pe.ref, pe.ref), (lx * MM, ly * MM), fontsize=7, ha=ha, va="center", zorder=6,
                     color="black", bbox=dict(boxstyle="round,pad=0.15", fc="white", ec="none", alpha=0.7))
 
     for pe in layout.elements:          # lumped component bodies across their pad gaps
@@ -156,6 +160,17 @@ def draw(fig, layout: Layout, diags: list[Diagnostic], port_text: dict[int, str]
         own = (port_text or {}).get(p.number)           # long text: along the reference plane
         ax.annotate(own or f"P{p.number}\n{p.z0:g} Ω", (px + hx * alen * 1.35, py + hy * alen * 1.35), fontsize=8,
                     color=PORT_COLOR, ha="center", va="center", rotation=90 if own and abs(hx) > 0.7 else 0, zorder=7)
+
+    for ref, pin, text in marks:
+        pe = next((e for e in layout.elements if e.ref == ref), None)
+        if pin is None or pe is None:
+            continue
+        q = pe.geom.pins[pin]
+        left = q.x * MM > (x0 + x1) / 2
+        ax.plot([q.x * MM], [q.y * MM], marker="o", ms=8, mfc="none", mec=DC_COLOR, mew=2, zorder=8)
+        ax.annotate(text, (q.x * MM, q.y * MM), xytext=(-26 if left else 26, 0), textcoords="offset points", fontsize=8,
+                    color=DC_COLOR, ha="right" if left else "left", va="center", zorder=8,
+                    arrowprops=dict(arrowstyle="-|>", color=DC_COLOR, lw=1.5))
 
     pad = 0.12 * span
     ax.set_xlim(x0 - pad, x1 + pad)

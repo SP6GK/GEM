@@ -652,7 +652,8 @@ def cmd_match(args) -> int:
                            style=args.style, mix=args.mix, z0=args.z0, vias=args.vias, via_d=mm(args.via_d),
                            via_pitch=mm(args.via_pitch), via_rows=args.via_rows,
                            ls=float(to_si(args.ls, Kind.IND)) if args.ls else None, lead_w=mm(args.lead_w), lead_l=mm(args.lead_l),
-                           bias=not args.no_bias, dc_block=None if args.no_dc_block else 100e-12, pkg=args.pkg,
+                           bias=not args.no_bias, bias_w=mm(args.bias_w), bias_end=args.bias_end,
+                           bias_runs=args.bias_runs, vdd=args.vdd, dc_block=None if args.no_dc_block else 100e-12, pkg=args.pkg,
                            wmin=mm(args.wmin), wmax=mm(args.wmax))
         sides = M.SIDES if args.side == "both" else (args.side,)
         d = M.design(spec, sub, sides, progress=lambda m: print(m, file=sys.stderr, flush=True))
@@ -848,7 +849,12 @@ def main(argv: list[str] | None = None) -> int:
     mt.add_argument("--lead-l", default="2mm", help="length of the pad under the lead")
     mt.add_argument("--wmin", help="narrowest section line (default: the Z0 line width)")
     mt.add_argument("--wmax", default="12mm", help="widest section line")
-    mt.add_argument("--no-bias", action="store_true", help="no quarter-wave bias feed")
+    mt.add_argument("--no-bias", action="store_true", help="no quarter-wave DC feed")
+    mt.add_argument("--bias-w", help="width of the DC feed line (default: 80 ohm line)")
+    mt.add_argument("--bias-end", default="cap", choices=("cap", "radial"),
+                    help="RF short at the end of the DC feed: capacitor to a via (default) or radial stub")
+    mt.add_argument("--bias-runs", type=int, default=0, choices=(0, 2, 4), help="meander of the DC feed: number of runs (0: straight)")
+    mt.add_argument("--vdd", type=float, help="drain supply voltage: checks the DC current of the drain feed")
     mt.add_argument("--no-dc-block", action="store_true", help="no series DC-block capacitor")
     mt.add_argument("--pkg", default="0603", choices=("0402", "0603", "0805"), help="capacitor package")
     mt.add_argument("--z0", type=float, default=50.0)

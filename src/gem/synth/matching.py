@@ -24,9 +24,10 @@ from pathlib import Path
 import numpy as np
 
 from ..design import Substrate
+from . import biasfeed
 from . import loadpull as LP
 from . import mstrip
-from .chain import Board, Part, schematic, to_design
+from .chain import Board, Part, number, schematic, to_design
 
 C0 = 299_792_458.0
 SIDES = ("input", "output")
@@ -60,7 +61,11 @@ class MatchSpec:
     ls: float | None = None         # known source inductance [H]: replaces the via estimate
     lead_w: float | None = None     # width of the lead pad line (None: width of the first section)
     lead_l: float = 2e-3
-    bias: bool = True               # quarter-wave bias feed next to the lead
+    bias: bool = True               # quarter-wave DC feed next to the lead (biasfeed)
+    bias_w: float | None = None     # its line width (None: 80 ohm)
+    bias_end: str = "cap"           # RF short at its end: cap | radial
+    bias_runs: int = 0              # meander runs: 0 (straight), 2, 4
+    vdd: float | None = None        # drain supply voltage, for the DC current of the output feed (None: no check)
     dc_block: float | None = 100e-12
     pkg: str = "0603"
     wmax: float = 12e-3
@@ -103,6 +108,7 @@ class Network:
     z: np.ndarray = None            # presented impedance (GEM model)
     loss_db: np.ndarray = None      # dissipation of the network
     notes: list[tuple[str, str]] = field(default_factory=list)
+    feed: biasfeed.Feed | None = None       # DC feed of the parts() built last
 
     @property
     def gamma(self) -> np.ndarray:
@@ -131,12 +137,9 @@ class Network:
             return [Part("C", {"C": c, "_value": f"{c * 1e12:.4g}p", "Pkg": s.pkg, "W": w}),
                     Part("MVIA", {"D": via_d, "Pad": max(w, 2 * via_d)}, pin_out=None)]
         if s.bias:
-            wb = mstrip.width(min(80.0, _zmax(sub, fc)), sub, fc)
-            pw = CAP_W[s.pkg]
-            lb = mstrip.length(math.pi / 2, wb, sub, fc)
-            out.append(Part("MTEE", {"W1": cur, "W2": cur, "W3": wb, "Flip": 1},
-                            hang={"3": [Part("MLIN", {"W": wb, "L": lb}), Part("MSTEP", {"W1": wb, "W2": pw}),
-                                        *cap(47e-12, pw)]}))
+            fd = self.feed = biasfeed.build(sub, fc, s.bias_w, s.bias_end, s.bias_runs, 47e-12, s.pkg, CAP_W[s.pkg], via_d,
+                                             s.lead_l)
+            out.append(Part("MTEE", {"W1": cur, "W2": cur, "W3": fd.w, "Flip": 1}, hang={"3": fd.parts}))
         for k, (w, ln) in enumerate(zip(self.w, self.l)):
             go(w)
             out.append(Part("MLIN", {"W": w, "L": ln}))
@@ -215,17 +218,30 @@ class Network:
         g = (zt - self.spec.z0) / (zt + self.spec.z0)
         return np.abs(s[:, 1, 1] + s[:, 1, 0] * s[:, 0, 1] * g / (1 - s[:, 0, 0] * g))
 
+    @property
+    def feed_name(self) -> str:
+        return "gate bias" if self.side == "input" else "drain supply"
+
+    def feed_marks(self) -> list[tuple[str, str | None, str]]:
+        """Layout labels (reference, pin or None = middle of the part, text) of the DC feed; after to_design(parts())."""
+        if self.feed is None:
+            return []
+        p, pin = self.feed.supply
+        return [(self.feed.line.ref, None, f"{self.feed.line.ref}: DC feed"), (p.ref, pin, f"{self.feed_name}\nconnects here")]
+
     def write(self, folder: Path, name: str, lib_uri=None, dated=True) -> Path:
-        return schematic(self.parts(), self.board(name, dated=dated)).write(Path(folder), lib_uri)
+        parts, board = self.parts(), self.board(name, dated=dated)
+        if self.feed is not None:
+            number(parts)
+            p, pin = self.feed.supply
+            board.lines.insert(2, f"DC feed ({self.feed_name}): from {self.feed.parts[0].ref}, quarter wave; the supply connects at "
+                                  f"{p.ref} pin {pin}")
+        return schematic(parts, board).write(Path(folder), lib_uri)
 
 
 def _bare(n: Network) -> Board:
     from .filter import substrate_value
     return Board("match", "match", n.sub.kind, substrate_value(n.sub), "Start=1MHz, Stop=2MHz, Step=1MHz")
-
-
-def _zmax(sub, f) -> float:
-    return mstrip.line(max(0.15e-3, mstrip.U_MIN * sub.h), sub, f)[0]
 
 
 # ---- fast model -----------------------------------------------------------------------------------------
@@ -248,6 +264,7 @@ class _Fast:
         self.om = 2 * np.pi * f
         via_d = 0.3e-3 if sub.h < 1e-3 else 0.6e-3
         self.lvia = mstrip.via_inductance(sub, via_d, CAP_W[spec.pkg])
+        self.z_feed = mstrip.line(spec.bias_w or biasfeed.default_width(sub, fc), sub, fc)[0]
         self.ws = CAP_W[spec.pkg] if spec.style == "caps" else min(max(self.w50, 1e-3), 3e-3)
 
     def zb(self, w):
@@ -283,7 +300,7 @@ class _Fast:
             z = 1 / (1 / z + 1 / zs)
             z = self.lines(z, w[:, k], ln[:, k])
         if s.bias:                                       # quarter wave, shorted by its capacitor at fc
-            zc = min(80.0, _zmax(self.sub, s.fc))
+            zc = self.z_feed
             z = 1 / (1 / z + 1 / (1j * zc * np.tan(np.pi / 2 * self.f / s.fc) + 1e-6))
         return self.lines(z, one * s.lead_w if s.lead_w else w[:, 0], one * s.lead_l)
 
@@ -442,6 +459,11 @@ def design(spec: MatchSpec, sub: Substrate, sides=SIDES, progress=lambda m: None
         raise MatchError("mix must be 0 (power) .. 1 (efficiency)")
     if spec.pkg not in CAP_W:
         raise MatchError(f"package '{spec.pkg}' must be one of {', '.join(CAP_W)}")
+    if spec.bias_end not in biasfeed.ENDS or spec.bias_runs not in biasfeed.RUNS:
+        raise MatchError(f"DC feed: end must be one of {', '.join(biasfeed.ENDS)}, meander runs one of "
+                         f"{', '.join(map(str, biasfeed.RUNS))}")
+    if spec.bias_w is not None and not 0.05e-3 <= spec.bias_w <= 0.2 * C0 / spec.fc / math.sqrt(sub.er):
+        raise MatchError(f"DC feed: width {spec.bias_w * 1e3:g} mm is not usable for a quarter-wave line")
     if getattr(sub, "stackup", None) is not None:
         raise MatchError("the matching tool needs an MSUB / MSUBW substrate")
     f = spec.freqs()
@@ -497,8 +519,31 @@ def design(spec: MatchSpec, sub: Substrate, sides=SIDES, progress=lambda m: None
         if max(r) > STEP_EM:
             notes.append(("warning", f"{side}: width step ratio {max(r):.1f} is beyond the largest one checked against EM (17): "
                           f"check this network in EM"))
+        if spec.bias:
+            best.parts()
+            notes += [(lv, f"{side}: {m}") for lv, m in best.feed.notes]
         nets[side] = best
+    if spec.bias and "output" in nets:
+        notes += _feed_current(spec, sub, t, nets["output"].feed)
     return MatchDesign(spec, sub, t, ls, zs, zl, dg, nets, notes)
+
+
+def drain_current(t: LP.Targets, vdd: float | None) -> float | None:
+    """Largest DC drain current over the band from the table's power and efficiency; None without the data."""
+    if not vdd or t.p_w is None or t.eff is None or np.min(t.eff) <= 0:
+        return None
+    return float(np.max(t.p_w / (t.eff / 100))) / vdd
+
+
+def _feed_current(spec, sub, t, feed) -> list[tuple[str, str]]:
+    i = drain_current(t, spec.vdd)
+    if i is None or sub.t <= 0:
+        return [("info", "drain feed: DC current not checked (needs P, efficiency and the supply voltage)")]
+    rise = biasfeed.temperature_rise(i, feed.w, sub.t)
+    msg = f"drain feed: {i:.1f} A DC heats the {feed.w * 1e3:.2f} mm trace by about {rise:.0f} K (IPC-2221 estimate)"
+    if rise <= biasfeed.RISE_MAX:
+        return [("info", msg)]
+    return [("warning", f"{msg}; {biasfeed.width_for(i, sub.t) * 1e3:.2f} mm keeps it below {biasfeed.RISE_MAX:g} K")]
 
 
 def report(d: MatchDesign) -> str:
@@ -512,6 +557,8 @@ def report(d: MatchDesign) -> str:
             sh = ("" if s.style == "lines" else f"; shunt C {n.x[k] * 1e12:.3g} pF" if s.style == "caps" else
                   f"; shunt stub {n.ws * 1e3:.2f} x {n.x[k] * 1e3:.2f} mm")
             out.append(f"  {k + 1}: line W {w * 1e3:.3f} mm, L {ln * 1e3:.3f} mm{sh}")
+        if n.feed is not None:
+            out.append(f"  DC feed ({n.feed_name}): {n.feed.text()}")
         out.append("    f [MHz]   target [ohm]    presented [ohm]  |G|    mismatch  network loss [dB]")
         for k, f in enumerate(d.t.f):
             out.append(f"  {f / 1e6:9.1f}  {fz(n.target[k]):>13s}  {fz(n.z[k]):>15s}  {n.gamma[k]:.3f}  "

@@ -31,6 +31,8 @@ FIELDS = (("f1", "Band from", "1810MHz", "= to: single frequency"), ("f2", "to",
           ("sections", "Sections, input", "2", "1..4"), ("sections_out", "Sections, output", "1", "1..4"), ("z0", "Z0 [Ω]", "50", ""),
           ("wmin", "Min. line width", "", "blank: Z0 line width"), ("wmax", "Max. line width", "12mm", ""),
           ("lead_w", "Lead pad width", "", "blank: as section 1"), ("lead_l", "Lead pad length", "2mm", ""))
+FEED_ENDS = {"Capacitor to a via": "cap", "Radial stub": "radial"}
+FEED_SHAPES = {"Straight": 0, "Meander, 2 runs": 2, "Meander, 4 runs": 4}
 VIAS = (("vias", "Number of vias", "20", "0: source ideally grounded"), ("via_d", "Diameter", "0.3mm", ""),
         ("via_pitch", "Pitch", "", "blank: 2 x diameter"), ("via_rows", "Rows gate to drain", "", "blank: square field"),
         ("ls", "or inductance", "", "known value, e.g. 5pH (overrides the vias)"))
@@ -52,6 +54,12 @@ def parse_spec(v: dict[str, str], table: L.Table) -> M.MatchSpec:
             return int(v[key])
         except ValueError:
             raise ValueError(f"{what}: '{v[key]}' is not a whole number") from None
+
+    def volts(text):
+        try:
+            return float(text.strip().rstrip("Vv").replace(",", ".")) if text.strip() else None
+        except ValueError:
+            raise ValueError(f"supply voltage: '{text}' is not a number") from None
     f1 = q("f1", Kind.FREQ, "band")
     return M.MatchSpec(table, f1, q("f2", Kind.FREQ, "band", True) or f1, sections=n("sections", "input sections"),
                        sections_out=n("sections_out", "output sections"), style=STYLES[v["style"]], mix=float(v["mix"]) / 100, z0=q("z0", Kind.RES, "Z0"),
@@ -59,7 +67,9 @@ def parse_spec(v: dict[str, str], table: L.Table) -> M.MatchSpec:
                        via_rows=n("via_rows", "via rows") if v["via_rows"].strip() else None,
                        ls=q("ls", Kind.IND, "source inductance", True), via_pitch=q("via_pitch", Kind.LENGTH, "via pitch", True),
                        lead_w=q("lead_w", Kind.LENGTH, "lead pad width", True), lead_l=q("lead_l", Kind.LENGTH, "lead pad length"),
-                       bias=v["bias"] == "1", dc_block=100e-12 if v["dc"] == "1" else None, pkg=v["pkg"],
+                       bias=v["bias"] == "1",
+                       bias_w=q("bias_w", Kind.LENGTH, "DC feed width", True), bias_end=FEED_ENDS[v["bias_end"]],
+                       bias_runs=FEED_SHAPES[v["bias_shape"]], vdd=volts(v["vdd"]), dc_block=100e-12 if v["dc"] == "1" else None, pkg=v["pkg"],
                        wmin=q("wmin", Kind.LENGTH, "min. width", True), wmax=q("wmax", Kind.LENGTH, "max. width"))
 
 
@@ -83,7 +93,8 @@ class MatchWindow(ToolWindow):
 
     def build_panel(self):
         self.v = v = {k: Var(d) for k, _, d, _ in FIELDS + VIAS}
-        v |= {"style": Var(next(iter(STYLES))), "mix": Var("0"), "bias": Var("1"), "dc": Var("1"), "pkg": Var("0603")}
+        v |= {"style": Var(next(iter(STYLES))), "mix": Var("0"), "bias": Var("1"), "dc": Var("1"), "pkg": Var("0603"),
+              "bias_w": Var(""), "bias_end": Var("Capacitor to a via"), "bias_shape": Var("Straight"), "vdd": Var("28")}
         a = Group("Load-pull table (datasheet)")
         self.grids = {g: qt.Grid(L.COLUMNS, L.cell_error, L.split_cells, wide=(1, 2)) for g in L.GOALS}
         self.goal_tabs = a.wide(qt.tab_widget())
@@ -108,8 +119,13 @@ class MatchWindow(ToolWindow):
         lb = qt.label("0 %")
         v["mix"].trace(lambda: lb.setText(v["mix"].get() + " %"))
         b.row("Load goal", qt.box(qt.label("power"), sl, qt.label("efficiency"), lb, stretch=False))
-        b.wide(check("quarter-wave bias feed", v["bias"], on="1", off="0"))
         b.wide(check("DC-block capacitor (100 pF)", v["dc"], on="1", off="0"))
+        e = Group("DC feed (quarter-wave line at the lead)")
+        e.wide(check("gate bias and drain supply feeds", v["bias"], on="1", off="0"))
+        e.row("Line width", entry(v["bias_w"]), "blank: 80 Ω line")
+        e.row("RF short at the end", Combo(v["bias_end"], FEED_ENDS))
+        e.row("Shape", Combo(v["bias_shape"], FEED_SHAPES))
+        e.row("Drain supply [V]", entry(v["vdd"]), "for the trace current check")
         c = Group("Source-to-ground vias")
         for k, text, _, hint in VIAS:
             c.row(text, entry(v[k]), hint)
@@ -120,7 +136,7 @@ class MatchWindow(ToolWindow):
             ex.append(button("Export && open output network", lambda: self.export(True)))
         d.wide(qt.box(self.b_run, *ex))
         self.pb = d.wide(Busy())
-        return [a, b, c, self.substrate_group(), d]
+        return [a, b, e, c, self.substrate_group(), d]
 
     # ---- load-pull table
     def set_table(self, text: str):
@@ -197,7 +213,7 @@ class MatchWindow(ToolWindow):
             des, _ = M.to_design(n.parts(), n.board(side))
             lay, diags = place(des)
             if lay is not None:
-                draw(p.fig, lay, diags, {1: n.lead_text()})
+                draw(p.fig, lay, diags, {1: n.lead_text()}, n.feed_marks())
             p.canvas.draw_idle()
 
     def export(self, open_it: bool):

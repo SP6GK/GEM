@@ -621,8 +621,26 @@ def write_matches():
         print("wrote", name)
 
 
+def write_line_matches():
+    """V39 / V40: the V34 / V35 stage matched with rectangular line sections only (2 input, 1 output) and DC feeds with
+    a 2-run meander and a radial stub (D42, D43)."""
+    from gem.synth import loadpull as L
+    from gem.synth import matching as M
+    from gem.synth import report as R
+    sub = R.substrate_from_text("Er=3.66, H=0.508mm, T=35um, TanD=0.0037")
+    d = M.design(M.MatchSpec(L.parse_table(MATCH_TABLE), 1.81e9, 1.88e9, sections=2, sections_out=1, vias=20, via_pitch=1e-3,
+                             bias_w=0.75e-3, bias_end="radial", bias_runs=2, vdd=28.0), sub)
+    print(M.report(d))
+    for name, side in (("V39_pa_lines_in", "input"), ("V40_pa_lines_out", "output")):
+        d.nets[side].write(ROOT / "examples" / name, name, "${KIPRJMOD}/../../kicad/gem_rf.kicad_sym", dated=False)
+        print("wrote", name)
+
+
 if __name__ == "__main__":
     import sys
+    if "--match-lines" in sys.argv:         # line-only matching networks
+        write_line_matches()
+        sys.exit(0)
     if "--couplers" in sys.argv:            # only the coupler-wizard cases
         write_couplers()
         sys.exit(0)

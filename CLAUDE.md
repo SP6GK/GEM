@@ -88,7 +88,7 @@ tell the user.
   `gem.synth.matching` (line + shunt C / line + stub networks, 1-4 sections, tuned on the GEM model); CLI
   `.venv/bin/gem match --table FILE --f 1805MHz-1880MHz [--sections N] [--style lines|caps|stubs] [--vias N --via-d D | --ls L]`,
   GUI `gem/gui/match_wizard.py` (load-pull grid `qt.Grid`). Default style `lines` = rectangular sections in cascade (D42), `caps`,
-  `stubs`; `--sections-out` for the output. V34/V35 are `caps`. Examples V34/V35: `tools/gen_examples.py --match`. `tools/source_vias.py`: EM check of
+  `stubs`; `--sections-out` for the output. DC feed `gem.synth.biasfeed` (`--bias-w`, `--bias-end cap|radial`, `--bias-runs 0|2|4`, `--vdd`). V34/V35 are `caps`. Examples V34/V35: `tools/gen_examples.py --match`, lines only V39/V40: `--match-lines`. `tools/source_vias.py`: EM check of
   the via inductance. Zs/Zl are the impedances the board presents to the device.
 - Stripline / CPWG discontinuity tables (M19b, spec §9.5): `tools/disc_sweep.py sl|cpw docs/data/{sl,cpw}_em.json --refine 1`
   (resumable, 4 cases at a time), `--analyse FILE`, `--emit sl FILE src/gem/circuit/sl_table.py`; lookup `gem.circuit.disc`.

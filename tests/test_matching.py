@@ -279,3 +279,80 @@ def test_load_pull_grid(gui, tmp_path, monkeypatch):
     QTest.keyClick(g, Qt.Key_Delete)
     assert g.text(0, 0) == ""
     w.close()
+
+
+@pytest.mark.parametrize("end", ["cap", "radial"])
+@pytest.mark.parametrize("runs", [0, 2, 4])
+def test_dc_feed_is_open_at_the_strip(end, runs, tmp_path):
+    """Quarter-wave feed, straight or meandered, on a 50 ohm line between 50 ohm ports: hardly visible at the band
+    centre; layout without shorts; the meander is lower; the supply point is known (spec 18.3)."""
+    from gem.checks import check_design
+    from gem.circuit.engine import simulate
+    from gem.kicad import load_schematic
+    from gem.layout.placer import place
+    from gem.synth import biasfeed as B
+    from gem.synth.chain import Board, Part, schematic, to_design
+    from gem.synth.filter import substrate_value
+    sub, f0 = substrate_from_text(RO), 1.845e9
+    w50 = round(M.mstrip.width(50, sub, f0), 6)
+    fd = B.build(sub, f0, None, end, runs)
+    parts = [Part("MLIN", {"W": w50, "L": 5e-3}), Part("MTEE", {"W1": w50, "W2": w50, "W3": fd.w, "Flip": 1},
+                                                       hang={"3": fd.parts}), Part("MLIN", {"W": w50, "L": 20e-3})]
+    board = Board("feed", "feed", sub.kind, substrate_value(sub), "Start=1.7GHz, Stop=2GHz, Step=5MHz")
+    d, dg = to_design(parts, board)
+    lay, ld = place(d)
+    assert lay is not None and not [str(x) for x in dg + check_design(d) + ld if x.level in ("warning", "error")]
+    net, _ = simulate(d, model="hammerstad")
+    s11 = np.interp(f0, net.f, np.abs(net.s[:, 0, 0]))
+    assert s11 < 0.06
+    assert fd.supply[0].ref and (fd.runs, fd.end) == (runs, end) and not fd.notes
+    straight = B.build(sub, f0, None, "cap", 0)
+    assert fd.length == pytest.approx(straight.length, rel=0.05) and (runs == 0 or fd.height < 0.45 * straight.height)
+    # the tee starts 5 mm from port 1, the feed was told 2 mm from the lead plane: that plane is at x = 3 mm
+    stubs = [min(p.bounds[0] for p in pe.geom.polygons) for pe in lay.elements if pe.type == "MRSTUB"]
+    assert len(stubs) == (end == "radial") and all(x >= 3e-3 + B.CLEAR - 2e-6 for x in stubs)
+    d2, _ = load_schematic(schematic(parts, board).write(tmp_path / "s"))
+    assert len(d2.elements) == len(d.elements)
+
+
+def test_dc_feed_current_width_and_errors(designs):
+    from gem.synth import biasfeed as B
+    # IPC-2221 external: 1 oz, 100 mil, 10 K -> 4.7 A (chart value)
+    assert B.temperature_rise(4.7, 2.54e-3, 34.8e-6) == pytest.approx(10, rel=0.1)
+    assert B.temperature_rise(3.0, B.width_for(3.0, 35e-6), 35e-6) == pytest.approx(B.RISE_MAX)
+    d = designs["lines"]
+    assert any("not checked" in m for _, m in d.notes)
+    assert "DC feed (drain supply)" in M.report(d)
+    sub, t = d.sub, d.spec.table
+    kw = dict(table=t, f1=1.81e9, f2=1.88e9, points=5, sections=1, vdd=28.0, bias_end="radial", bias_runs=2)
+    thin = M.design(M.MatchSpec(**kw), sub, ("output",), starts=1)
+    wide = M.design(M.MatchSpec(**kw, bias_w=1e-3), sub, ("output",), starts=1)
+    assert any(lv == "warning" and "2.6 A" in m for lv, m in thin.notes)
+    assert not [m for lv, m in wide.notes if lv == "warning"] and wide.nets["output"].feed.w == 1e-3
+    assert wide.nets["output"].worst < 0.15
+    marks = wide.nets["output"].feed_marks()
+    M.to_design(wide.nets["output"].parts(), wide.nets["output"].board("o"))
+    marks = wide.nets["output"].feed_marks()
+    assert marks[0][2].endswith("DC feed") and marks[1][2].startswith("drain supply") and marks[1][0].startswith("OP")
+    with pytest.raises(ValueError, match="DC feed"):
+        M.design(M.MatchSpec(**{**kw, "bias_runs": 3}), sub)
+    with pytest.raises(ValueError, match="DC feed: width"):
+        M.design(M.MatchSpec(**kw, bias_w=40e-3), sub)
+    # thick substrate: no room for four runs in a quarter wave -> straight, with a warning
+    fr4 = substrate_from_text("Er=4.4, H=1.6mm, T=35um, TanD=0.02")
+    fd = B.build(fr4, 2.4e9, None, "cap", 4)
+    assert fd.runs == 0 and "too short" in fd.notes[0][1]
+
+
+def test_dc_feed_fields_in_the_window(gui):
+    from gem.gui import match_wizard as W
+    w = W.MatchWindow()
+    for k, v in (("bias_w", "0.8mm"), ("bias_end", "Radial stub"), ("bias_shape", "Meander, 2 runs"), ("vdd", "32 V")):
+        w.v[k].set(v)
+    v = {k: x.get() for k, x in w.v.items()}
+    s = W.parse_spec(v, w.table())
+    assert (s.bias, s.bias_w, s.bias_end, s.bias_runs, s.vdd) == (True, 0.8e-3, "radial", 2, 32.0)
+    assert W.parse_spec({**v, "vdd": "", "bias_w": ""}, w.table()).vdd is None
+    with pytest.raises(ValueError, match="supply voltage"):
+        W.parse_spec({**v, "vdd": "high"}, w.table())
+    w.close()
