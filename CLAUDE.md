@@ -52,6 +52,8 @@ tell the user.
   candidate_table); quick synthesis `F.synthesize(..., quick=True)` skips physical stub solves (Builder.solve_stub);
   resonator arrays give `ideal_only`; `Implementation.mask_options` for mask-derived options. Search uses the ideal
   model, verification the GEM lossy model (user decisions D24). A full automatic bandpass search takes ~45 s.
+- S-parameter colours: always `gem.trace_colors.trace_color(i, j)` (fixed per trace, S11 blue, S21 orange; user
+  decision, spec §10), never by position in the list of visible traces.
 - Coupler wizard (M15, spec §15): `gem.synth.coupler` (Wilkinson / branch-line / rat-race / coupled lines, trees,
   star), GUI `gem/gui/coupler_wizard.py`, CLI `.venv/bin/gem coupler --type … --f0 … [--coupling dB | -n N --weights]`.
   Designs are `chain.Chains` (rows joined by net labels, `GND` label = ground, multi-port `Board.ports`). Loops are

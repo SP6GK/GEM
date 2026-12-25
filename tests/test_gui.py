@@ -138,6 +138,16 @@ def test_gui_smoke_window(gui, monkeypatch, tmp_path):
     app.results = {"circuit": two_port()}
     app._trace_boxes()
     assert set(app.trace_vars) == {(0, 0), (0, 1), (1, 0), (1, 1)}
+    drawn = lambda: {ln.get_label(): ln.get_color() for ln in app.tabs["Magnitude"].ax.lines}          # noqa: E731
+    for v in app.trace_vars.values():
+        v.set(True)
+    app.redraw()
+    every = drawn()
+    assert len(every) == 4 and len(set(every.values())) == 4
+    for t, v in app.trace_vars.items():             # hiding traces must not recolour the others
+        v.set(t == (1, 0))
+    app.redraw()
+    assert drawn() == {"S21": every["S21"]}
     on, fr, tr, _ = app.mk_vars[0]
     on.set(True)
     fr.set("2GHz")

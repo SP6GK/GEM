@@ -28,6 +28,7 @@ import numpy as np
 from ..design import Substrate
 from ..diagnostics import Diagnostic, error, info, warning
 from ..elements.lumped import FOOTPRINTS
+from ..trace_colors import trace_color
 from . import mstrip as ms
 from .chain import GND, Board, Chains, Part, Row, label, netlist, number, schematic, to_design
 
@@ -1513,22 +1514,19 @@ def draw(fig, d: CouplerDesign, curves: dict[str, tuple], f_unit: float = 1e9, y
     fig.clear()
     ax, ax2 = fig.subplots(2, 1, sharex=True, gridspec_kw={"height_ratios": [2, 1]})
     styles = {"ideal": "--", "GEM": "-"}
-    colors = [f"C{i}" for i in range(10)]
     for name, (f, s) in curves.items():
         ls = styles.get(name, ":")
         x = f / f_unit
-        ci = iter(colors)
-        ax.plot(x, db(s[:, 0, 0]), ls, color=next(ci), label=f"S11 {name}")
+        ax.plot(x, db(s[:, 0, 0]), ls, color=trace_color(0, 0), label=f"S11 {name}")
         for p in d.outputs[:6] + d.isolated:
-            ax.plot(x, db(s[:, p - 1, 0]), ls, color=next(ci), label=f"S{p}1 {name}")
+            ax.plot(x, db(s[:, p - 1, 0]), ls, color=trace_color(p - 1, 0), label=f"S{p}1 {name}")
         if d.spec.kind != "coupled":
             a, b = d.outputs[0], d.outputs[1]
-            ax.plot(x, db(s[:, b - 1, a - 1]), ls, color=next(ci), label=f"S{b}{a} {name}")
+            ax.plot(x, db(s[:, b - 1, a - 1]), ls, color=trace_color(b - 1, a - 1), label=f"S{b}{a} {name}")
             ph0 = np.angle(s[:, a - 1, 0], deg=True)
-            ci2 = iter(colors[2:])
             for p in d.outputs[1:6]:
                 rel = (np.angle(s[:, p - 1, 0], deg=True) - ph0 + 180) % 360 - 180
-                ax2.plot(x, rel, ls, color=next(ci2), label=f"∠S{p}1-∠S{a}1 {name}")
+                ax2.plot(x, rel, ls, color=trace_color(p - 1, 0), label=f"∠S{p}1-∠S{a}1 {name}")
     ax.set_ylim(ymin, 1)
     ax.set_ylabel("dB")
     ax.grid(True, alpha=0.3)

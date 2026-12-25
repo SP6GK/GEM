@@ -242,16 +242,16 @@ class AntennaWizard(ToolWindow):
             ax2 = fig.add_subplot(212, sharex=ax)
             f, s = self.curve
             z0 = d.spec.z0
-            ax.plot(f / 1e9, 20 * np.log10(np.abs(s)), label="closed-form model")
+            ax.plot(f / 1e9, 20 * np.log10(np.abs(s)), color="C0", label="closed-form model")
             z = z0 * (1 + s) / (1 - s)
-            ax2.plot(f / 1e9, z.real, label="R model")
-            ax2.plot(f / 1e9, z.imag, label="X model")
+            ax2.plot(f / 1e9, z.real, color="C0", label="R model")
+            ax2.plot(f / 1e9, z.imag, color="C1", label="X model")
             if self.em is not None:
                 fe, se = self.em
                 ze = z0 * (1 + se) / (1 - se)
-                ax.plot(fe / 1e9, 20 * np.log10(np.abs(se)), label="EM (last tuning run)")
-                ax2.plot(fe / 1e9, ze.real, "--", label="R EM")
-                ax2.plot(fe / 1e9, ze.imag, "--", label="X EM")
+                ax.plot(fe / 1e9, 20 * np.log10(np.abs(se)), "--", color="C0", label="EM (last tuning run)")
+                ax2.plot(fe / 1e9, ze.real, "--", color="C0", label="R EM")
+                ax2.plot(fe / 1e9, ze.imag, "--", color="C1", label="X EM")
             for a in (ax, ax2):
                 a.axvline(d.spec.f0 / 1e9, color="gray", lw=0.8, ls=":")
                 a.grid(True, alpha=0.4)

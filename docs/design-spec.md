@@ -227,7 +227,7 @@ slider ωt and Play/Stop over one RF cycle, computed from the phasors; `gui/fiel
 surface; directivity / gain / realized gain / efficiency vs f; summary line; `gui/radiation_tab.py`), Schematic
 (`kicad-cli sch export pdf` → `pdftoppm`, fit/zoom/scroll), Log (colour-coded
 errors/warnings, the exact command and overrides of every job). Page "Display": trace
-check boxes S_ij (default S_i1 + S22), circuit/EM visibility, frequency unit,
+check boxes S_ij (default S_i1 + S22; every S_ij has one fixed colour, §10), circuit/EM visibility, frequency unit,
 dB axis bottom, results reload; markers M1–M4 (on, frequency, trace, max/min
 search within the visible frequency range, click on a plot places the active
 marker; on the Smith chart the nearest reflection point), **delta mode**
@@ -1179,6 +1179,12 @@ same mesh rules, and fits a small equivalent circuit at the element's pins:
           when both run; substrate.png (Er(f), TanD(f) of MSUBW substrates)
 ```
 `--out DIR` writes the same tree elsewhere.
+
+**Trace colours** (user 2026-12-25): every S_ij has one fixed colour in all plots (GUI, PNG files, coupler
+wizard), independent of which traces are shown: **S11 blue, S21 orange**, S31 green, S41 red, S22 purple, S12 gold
+(`gem.trace_colors.trace_color`; same hues for the light PNG and the dark GUI background). Circuit and EM differ by
+line style only. All traces are distinct up to 4 ports, the default traces (S_i1, S22) up to 18. The filter wizard
+compares models of the same trace, so there the colour stands for the model and |S11| is dotted.
 
 ## 11. Validation (reference cases ≤ 3 GHz; V1–V3, V6, V7, V13 to 6 GHz since M8)
 

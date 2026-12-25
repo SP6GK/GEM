@@ -7,6 +7,8 @@ from pathlib import Path
 import numpy as np
 import skrf as rf
 
+from .trace_colors import trace_color
+
 STYLES = ["-", "--", ":", "-."]
 
 
@@ -80,7 +82,6 @@ def plot(results: dict[str, rf.Network], out_dir: Path, title: str, show: bool,
     out_dir.mkdir(parents=True, exist_ok=True)
     first = next(iter(results.values()))
     tr = parse_traces(opts.traces, first.nports) if opts.traces else traces(first.nports)
-    colors = plt.rcParams["axes.prop_cycle"].by_key()["color"]
     multi = len(results) > 1
     fmax_all = max(n.f[-1] for n in results.values())
     unit = opts.f_unit if opts.f_unit != "auto" else ("GHz" if fmax_all >= 2e9 else "MHz")
@@ -93,9 +94,9 @@ def plot(results: dict[str, rf.Network], out_dir: Path, title: str, show: bool,
         ax = dict(zip(rows, axes[:, 0]))
         for k, (label, net) in enumerate(results.items()):
             f = net.f / scale
-            for n, (i, j) in enumerate(tr):
+            for i, j in tr:
                 name = f"S{i + 1}{j + 1}" + (f" {label}" if multi else "")
-                kw = dict(color=colors[n % len(colors)], ls=STYLES[k % len(STYLES)], lw=1.4)
+                kw = dict(color=trace_color(i, j), ls=STYLES[k % len(STYLES)], lw=1.4)
                 s = net.s[:, i, j]
                 if "db" in ax:
                     ax["db"].plot(f, net.s_db[:, i, j], label=name, **kw)
@@ -134,7 +135,7 @@ def plot(results: dict[str, rf.Network], out_dir: Path, title: str, show: bool,
         refl = sorted({i for i, j in tr if i == j}) or list(range(first.nports))
         for k, (label, net) in enumerate(results.items()):
             for i in refl:
-                net.plot_s_smith(m=i, n=i, ax=ax2, color=colors[i % len(colors)], ls=STYLES[k % len(STYLES)],
+                net.plot_s_smith(m=i, n=i, ax=ax2, color=trace_color(i, i), ls=STYLES[k % len(STYLES)],
                                  label=f"S{i + 1}{i + 1}" + (f" {label}" if multi else ""), draw_labels=True)
         ax2.set_title(f"{title} — reflection")
         fig2.tight_layout()

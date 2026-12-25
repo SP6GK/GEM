@@ -16,11 +16,13 @@ from typing import Any, Callable
 from PySide6 import QtCore, QtGui, QtWidgets
 from PySide6.QtCore import Qt
 
+from .. import trace_colors
+
 ASSETS = Path(__file__).with_name("assets")
 ACCENT = "#e8651f"
 BG, PANEL, FIELD, PLOT = "#1c2024", "#1c2024", "#14171a", "#101214"
 BUTTON, BORDER, TEXT, MUTED = "#373c41", "#3b4147", "#dfe3e6", "#8f979e"
-TRACES = (ACCENT, "#2f8df0", "#00aa86", "#d49a00", "#b07cf0", "#f0628a", "#35c4dc", "#9fb35a", "#c98a62", "#9aa4ad")
+TRACES = trace_colors.DARK[:10]        # colour cycle of the other plots; S-parameters: trace_colors.trace_color
 LEVELS = {"error": "#ff6f61", "warning": "#f0a640", "ok": "#4fcf8f", "info": "#aab2b9", "cmd": "#6db3ff"}
 
 STYLE = f"""
@@ -89,12 +91,13 @@ def mpl_theme() -> None:
     import matplotlib
     from cycler import cycler
     from ..synth import report as R
+    trace_colors.use_dark()
     matplotlib.rcParams.update({
         "figure.facecolor": PLOT, "axes.facecolor": PLOT, "savefig.facecolor": PLOT, "axes.edgecolor": "#8a9299",
         "axes.labelcolor": TEXT, "axes.titlecolor": TEXT, "text.color": TEXT, "xtick.color": TEXT, "ytick.color": TEXT,
         "grid.color": "#4a5056", "grid.linewidth": 0.6, "legend.facecolor": "#1a1d20", "legend.edgecolor": BORDER,
         "legend.framealpha": 0.85, "axes.prop_cycle": cycler(color=TRACES), "font.size": 9})
-    R.CURVE_STYLE["GEM"]["color"], R.CURVE_STYLE["ideal"]["color"] = ACCENT, TRACES[1]
+    R.CURVE_STYLE["GEM"]["color"], R.CURVE_STYLE["ideal"]["color"] = ACCENT, TRACES[0]
     R.CURVE_STYLE["lumped"]["color"] = "#9aa4ad"
 
 

@@ -20,6 +20,7 @@ from pathlib import Path
 import numpy as np
 from PySide6 import QtCore, QtWidgets
 
+from ..trace_colors import trace_color
 from ..units import Kind, UnitError, to_si
 from . import markers as mk
 from . import qt
@@ -611,7 +612,6 @@ class App(QtWidgets.QMainWindow):
         res = self.visible()
         traces = sorted((t for t, v in self.trace_vars.items() if v.get()), key=lambda t: t[::-1])
         unit, sc = self._unit()
-        colors = [f"C{k}" for k in range(10)]
         try:
             ymin = float(self.var_ymin.get())
         except ValueError:
@@ -625,11 +625,11 @@ class App(QtWidgets.QMainWindow):
                 draw_grid(ax, "#3f464c", "#7a828a")
             for k, (label, net) in enumerate(res.items()):
                 f = net.f / sc
-                for c, t in enumerate(traces):
+                for t in traces:
                     i, j = t
                     if i >= net.nports or j >= net.nports:
                         continue
-                    kw = dict(color=colors[c % 10], ls=STYLES.get(label, "-"), lw=1.3,
+                    kw = dict(color=trace_color(i, j), ls=STYLES.get(label, "-"), lw=1.3,
                               label=f"{mk.tname(t)} {label}" if len(res) > 1 else mk.tname(t))
                     s = net.s[:, i, j]
                     if name == "Magnitude":
