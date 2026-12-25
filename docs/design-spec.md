@@ -541,7 +541,7 @@ closed-form 1-port estimate, the EM run on an open board (§8.8) is the referenc
 |---|---|---|---|---|
 | V31 50 Ω CPWG, FR4 1.6 mm, W 1.5 / S 0.313 mm, 30 mm | port-line Z0 / εeff; S21 phase 1 / 3 / 5 GHz | 50.0 Ω / 2.711; −59.3 / −177.9 / 63.4° | 49.05 Ω / 2.745; −60.3 / 178.2 / 56.2° | Z0 −1.9 %, εeff +1.3 %; phase grows to 7° at 5 GHz: CPWG on 1.6 mm FR4 is dispersive, the solver quasi-static |
 | CPWG on 0.2 mm (MSUB, and STACKUP L1 over L2), W 0.3 / S 0.179 mm | port-line Z0 / εeff | 50.0 Ω / 2.870 | 49.84 / 2.859 (MSUB), 49.74 / 2.871 (STACKUP) | pass; with the zero-width fence wires: 55 Ω (fence ineffective) |
-| V32 CPWG stub notch (tee + λ/4 at 3 GHz − branch arm − open end) | notch | 3.132 GHz (estimates: 3.000) | 3.104 GHz | circuit **+0.9 %** with the EM tables (§9.5); −3.4 % with the estimates |
+| V32 CPWG stub notch (tee + λ/4 at 3 GHz − branch arm − open end) | notch | 3.132 GHz (estimates: 3.000) | 3.101 GHz | circuit **+1.0 %** with the EM tables (§9.5); −3.4 % with the estimates |
 | V33 CPWG with 90° curve on STACKUP L1 | port-line Z0 / εeff; S21 phase 1 / 3 / 5 GHz | 50.0 / 2.870; −39.4 / −118.2 / 162.9° | 50.42 / 2.892; −39.7 / −119.2 / 161.2° | Z0 0.8 %; phase 1.0° at 3 GHz, 1.7° at 5 GHz with the EM table (R/(W+2S) 3.04 held at 2); estimate 2.3° / 4.0° |
 
   V33 ran 90 min: openEMS' Rennings timestep came out 5× smaller than for V26 (8.6e-15 s) with similar
@@ -720,7 +720,13 @@ layout's (V6: 0.0015 mm² from the via circle's polygon).
   gap (else the longer one) leads; a coarse edge within 1/6 of its cell of a finer one uses that one's line.
   Check (M19b): stripline bend with miter 0.6 εeff 4.40 (before 4.65–4.79; exact 4.4); CPWG W/H 0.4, S/H 0.6 εeff 2.82, Z0
   89.3 Ω (before 3.21, 85.0 Ω; 2D solver 2.822, 90.8 Ω). The M22 mesh (2026-12-24) had 8 % of the straight edge length
-  wrong in V12, V34, V35 and 14 % in V18, none in V30: **V12, V18, V34, V35 EM to be repeated**.
+  wrong in V12, V34, V35 and 14 % in V18, none in V30: V12 (§11), V18 (§15.7), V34 and V35 (§18.5) are repeated.
+  Microstrip tables on the fixed mesh (2026-12-25): sample points of the **gap** (5 of 54: ≤ 0.4 %, one −1.7 %) and
+  **curve** tables (4 cases: zc, kθ ≤ 1.7 %, three of them ≤ 0.2 %) agree, both kept. **Via** and **tee** tables replaced by full new sweeps: via L up to
+  +8.5 % (W/H 2, D/H 0.25: 611 → 663 pH; L now rises smoothly with W), the other points 0–6 %; tee shifts up to 0.08 H for
+  W2/W1 = 6, ≤ 0.02 H at W1 = W2 except d2 of 1/1/0.5 (0.04 H), median fit error 0.029 → 0.026. Circuit vs EM (rms |ΔS|) of the examples: V17 0.099 → 0.078, V6
+  0.047 → 0.044, V15 0.071 → 0.073, the others unchanged within 0.005. Result figures quoted elsewhere for these
+  examples (§11, §14, §15.7) were obtained with the old tables. The example files are not re-synthesised.
 - A cell below **0.1 µm** is an error (`openems.check_cells`): copper parts that almost touch; a 2 nm corner distance
   gave 26.7 Mcells and a timestep of 4e-19 s, a run that would not end.
 - Neighbouring cells: ratio ≤ **2** (`openems.smooth_lines`); a cell that breaks this, or is larger than the
@@ -1126,9 +1132,19 @@ same mesh rules, and fits a small equivalent circuit at the element's pins:
   | cross | 0.014 ← 0.166 | 0.35/0.7: 0.006 ← 0.095 |
 
 - **CPWG check** (same method, H = 1 mm, max |ΔS| up to 4 GHz, table ← estimate, median over the cases of the table):
-  open 0.027 ← 0.028, short 0.019 ← 0.032, gap 0.012 ← 0.068, step 0.017 ← 0.055, curve 0.019 ← 0.055,
-  tee 0.019 ← 0.060. The worst one-ports (open 1.0/0.3 0.157, short 2.0/0.6 0.127) are not the fit but glitches
+  open 0.027 ← 0.028, short 0.019 ← 0.032, gap 0.012 ← 0.068, step 0.017 ← 0.055, curve 0.017 ← 0.053,
+  tee 0.019 ← 0.060. For open ends the table improves on the estimate only at
+  W/H / S/H = 1.0/0.6, 2.0/0.3 and 2.0/0.6; in the other six cases both are within 0.03. The worst one-ports (open 1.0/0.3 0.157, short 2.0/0.6 0.127) are not the fit but glitches
   of the excited port's own line measurement at a standing-wave null. V32 and V33: §6.8.
+
+  Between the table points (max |ΔS| up to 4 GHz, table ← estimate; W/H, S/H): curve 0.7/0.4, R/(W+2S) 1.4 0.015 ← 0.050;
+  step 0.7–1.5/0.2 0.018 ← 0.045; tee 0.7/0.4 0.024 ← 0.048; gap 0.7/0.2, gap/H 0.2 0.019 ← 0.020, the same at Er 10
+  0.020 ← 0.028; short 0.7/0.4 0.016 ← 0.020; open 0.7/0.2 0.022 ← 0.019.
+
+  **CPWG mesh check** (all cells / 1.4): open 1.0/0.6 d 0.350 → 0.344 H; step 0.4–1.0/0.6 d1 0.744 → 0.726 H, d2 −0.055 →
+  −0.052 H; curve 1.0/0.6, R/(W+2S) 1: length 3.766 → 3.746 H, i.e. 9.0 → 8.4 % over the centreline (3.456 H), about 7 %
+  extrapolated linearly in the cell size. The excess length of the curves is mostly not a mesh effect; the table
+  values carry an uncertainty of about 2 % of the curve length from the mesh.
 
   V30 (asymmetric stripline, corrected mesh): notch 3.028 GHz, EM 3.038 GHz (−0.3 %; estimates 2.930 GHz, −3.6 %).
 - Limits: symmetric stripline only (an asymmetric one uses its plane spacing); tables hold for Er 4.4 (CPWG gap Cs
@@ -1211,6 +1227,7 @@ extremum with parabolic refinement; 300-point sweep.
 | V10 | taper pair: S11 peak / max, S21 phase @3 GHz (M6) | — | 1.187 GHz / −7.0 dB / −451.6° | 1.188 GHz / −7.1 dB / −460.0° | pass on S11; phase 1.9 % short (0.5 % from sheet vs 35 µm copper, 1.4 % unexplained: narrow-line εeff or taper staircase) |
 | V12 | Wilkinson (M7): isolation min / S11 @1 GHz / S21 @1 GHz | 0.952 GHz / −28.5 dB / −3.32 dB | 1.001 GHz / −22.6 dB / −3.28 dB | 0.979 GHz / −22.8 dB / −3.40 dB | pass (+2.3 %; arms are 1.57 mm lines, cf. V10 narrow-line phase bias); S21 = S31 and phase balance exact in EM (symmetric layout). S11 is flat (−21…−29 dB over 0.9–1.1 GHz, two shallow minima), so its minimum is not a stable metric; 13 min for 3 excitations, 0.39 Mcells |
 | V12 (M22) | as above, corrected mesh (§8.3), chip body in the circuit model (§6.5): isolation min | — | 1.011 GHz | 0.976 GHz | **not met** (+3.6 %, criterion 3 %): the body was missing before and hid part of the arm-length error |
+| V12 (M19b) | repeated on the mesh with the edge-cell fix (§8.3): isolation min; S11 / S21 @1 GHz | — | 1.011 GHz; −23.0 / −3.28 dB | 0.985 GHz; −18.1 / −3.37 dB | pass (+2.6 %, criterion 3 %); replaces the M22 row, whose mesh had wrong edge cells. S11 now 5 dB higher at 1 GHz in EM than in the circuit (\|ΔS11\| of that order is 0.05) |
 | V11 | 90° MCURVE R=6 mm (R/W≈2) S11 @1.5 / 3 GHz, S21 phase | ideal: −52.7 / −46.7 dB, −393.1° | M7 curve model: −31.3 / −26.9 dB, −390.7° | −29.9 / −29.0 dB, −393.4° (3× mesh; 1×: −29.2 / −27.8 dB) | S11 within 1.4 dB at 1.5 GHz, 2.1 dB at 3 GHz (outside the 0.5–2.5 GHz fit band): pass in band. Phase: the curve itself is 4 % shorter than its centreline in EM (3× mesh: kθ 0.974, extrapolated 0.961); the straight feeds are 0.5 % longer in EM than in the circuit (V1), which leaves the curve model ≈1° from EM at 3 GHz — the ideal model's 0.3° match was two errors cancelling |
 
 Mesh note (M6): staircased diagonal/curved edges converge slowly — at the
@@ -1782,6 +1799,7 @@ MSUBW, 2 GHz design; EM default mesh, port 1 excited, V18 also port 2).
 | V19 branch-line | S11 / S41 null; S21, S31 @f0; ∠S31−∠S21 | 2.02 / 2.01 GHz; −3.26, −3.57 dB; −90.0° | 1.99 / 1.99 GHz; −3.10, −3.76 dB; −90.0° | **pass** (−1.5 / −1.0 %; 0.2 dB) |
 | V20 rat-race | Δ (S41) null; S21, S31 @f0; phase; S11 @f0 | 2.00 GHz; −3.34, −3.26 dB; 0.0°; −29.9 dB | 1.96 GHz; −3.33, −3.24 dB; 1.4°; −35.3 dB | **pass** (−2.0 %; 0.02 dB) |
 | V18 Wilkinson | S11 / S32 null; S21, S31 @f0; S11, S32 @f0 | 1.99 / 1.97 GHz; −3.33 dB; −39.4, −30.9 dB | 1.83 / 1.87 GHz; −3.38 dB; −25.2, −28.6 dB | **fail**: nulls −8.0 / −5.1 % (mesh 1×; see the M16 analysis); split exact |
+| V18 (M19b), mesh with the edge-cell fix (§8.3) | S11 / S32 null; S21, S11 @f0 | 1.99 / 2.02 GHz; −3.33, −40.1 dB | 1.86 / 1.88 GHz; −3.38, −24.8 dB | still **fail**: nulls −6.6 / −6.5 %; EM moved by < 1 % against the previous mesh, so the 14 % wrong edge cells were not the cause |
 | V22 Wilkinson 1:4 | S11 null; S11, S_k1 @f0; phase spread | 1.97 GHz; −27.3 dB; −6.66 dB; 0° | 1.81 GHz; −18.5 dB; −6.67…−6.92 dB; 2.0° | split / phase pass; match null −8 % (as V18) |
 | V21 coupler 10 dB, C comp. | S31 @f0; S31 peak; S41 @f0; directivity @f0 / min 1.6–2.4 GHz | −10.02 dB; 2.16 GHz; −30.6 dB; 20.6 / 18.5 dB | −10.27 dB; 1.61 GHz; −30.0 dB; 19.7 / 18.8 dB | directivity **pass**; coupling at f0 0.25 dB low; coupling peak 25 % low in EM (§13 Q14) |
 

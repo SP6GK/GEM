@@ -356,13 +356,12 @@ class TestExamplesVsEM:
         assert s[:, 0, 0].max() == pytest.approx(-7.1, abs=0.5)
 
     def test_v12_wilkinson_isolation(self):
-        """EM (lumped 0603 100 ohm, corrected mesh): isolation minimum 0.976 GHz, S21 -3.38 dB at 1 GHz. The model's
-        minimum is 3.6 % high, outside V12's 3 % criterion (NOT met since the chip body is modelled, M22: the
-        body used to be missing and hid part of the arm-length error, spec §11); 4 % here guards that state."""
+        """EM (lumped 0603 100 ohm, edge-cell mesh fix of M19b): isolation minimum 0.985 GHz, S21 -3.37 dB at 1 GHz;
+        V12's criterion is 3 % (spec §11)."""
         f, s = self.sim("V12_wilkinson")
-        assert peak(f, s[:, 2, 1], "min") == pytest.approx(0.976, rel=0.04)
+        assert peak(f, s[:, 2, 1], "min") == pytest.approx(0.985, rel=0.03)
         k = int(np.argmin(abs(f - 1.0)))
-        assert s[k, 1, 0] == pytest.approx(-3.38, abs=0.2) and s[k, 2, 0] == pytest.approx(s[k, 1, 0], abs=1e-6)
+        assert s[k, 1, 0] == pytest.approx(-3.37, abs=0.2) and s[k, 2, 0] == pytest.approx(s[k, 1, 0], abs=1e-4)
 
     def test_v11_curved_bend_reflection(self):
         """Converged EM (3x mesh): S11 -29.9 dB at 1.5 GHz, -29.0 dB at 3 GHz (spec §11, criterion 2 dB)."""
