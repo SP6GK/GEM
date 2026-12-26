@@ -70,7 +70,7 @@ substrate (§11).
 | D40 | CPWG step geometry (M19b) | The narrow side's side grounds are pulled back by its own slot width, so the end face of the wide strip has a slot in front of it; no taper. Butting the sections shorted the wide strip to the ground whenever W_wide/2 ≥ W_narrow/2 + S (user 2026-12-24) |
 | D41 | GUI toolkit | Qt (PySide6-Essentials, LGPL) replaces tkinter: dark theme, orange accent (user 2026-12-24); settings column left, plots right in every window, logo only as icon, splash screen and in documentation (user 2026-12-25). A deliberate exception to "no heavy frameworks"; only `gem/gui/` imports it, the CLI and the engines do not |
 | D23 | Via model (M13) | EM-characterised: Goldfarb–Pucel × k(W/H, D/H) of the line attached to the via, from an openEMS table (§9.1); EM mesher refines the drill and pad (ViaCells, §8.3) (user 2026-11-29) |
-| D22 | Hairpin U-turns (M12) | Curved (one 180° `MCURVE`, EM-characterised) instead of two square `MBEND`s: the Gupta square-corner model has no length and decides a hairpin's centre frequency (V14 +4.1 % vs EM; centreline model −8.7 %). An EM-characterised MBEND table is planned (user 2026-11-29; §13 Q11) |
+| D22 | Hairpin U-turns (M12) | Curved (one 180° `MCURVE`, EM-characterised) instead of two square `MBEND`s: the Gupta square-corner model has no length and decides a hairpin's centre frequency (V14 +4.1 % vs EM; centreline model −8.7 %). The EM-characterised MBEND table (user 2026-11-29; §13 Q11) exists since M16c; hairpins keep the curves |
 | D18 | Run options (M8) | Any SP/EMSETUP/substrate/element parameter can be overridden without editing the schematic (`--set 'TARGET: Key=value'`, shortcut flags); same parser and validation as the schematic; the API (`gem.options`) is shared with the planned GUI |
 
 ## 3. Architecture
@@ -346,7 +346,7 @@ local x-axis (swaps left/right) — the only handedness control.
 | `EMSETUP` | – | see §8.6 | – | – |
 | `PORT` | 1 | **Num**, Z=50Ohm | reference plane marker (§6.4) | reference port, ground-referenced |
 | `MLIN` | 1,2 | **W**, **L**, Subst | rectangle | skrf `MLine`: Hammerstad–Jensen + Kirschning–Jansen dispersion, conductor/dielectric loss |
-| `MBEND` | 1,2 | **W**, Angle=90 (signed, +left, 0<\|A\|≤90), Miter=0 (0…0.95) | corner kite, optional miter | 90°: Gupta square corner / mitred bend (L–C–L), blended linearly in Miter 0…0.5; other angles: centreline line |
+| `MBEND` | 1,2 | **W**, Angle=90 (signed, +left, 0<\|A\|≤90), Miter=0 (0…0.95) | corner kite, optional miter | 90°: EM table over W/H, Miter and Er (L–C–L, §9.1); other angles: centreline line |
 | `MCURVE` | 1,2 | **W**, **Angle**, **Radius** (centreline) | arc | EM-characterised equivalent line (hammerstad, §9.1); MLIN of length R·\|θ\| (ideal) |
 | `MTAPER` | 1,2 | **W1**, **W2**, **L** | trapezoid (linear taper, centre-aligned) | cascade of ≥20 MLIN sections, each ≤ λg/50 at f_stop |
 | `MRSTUB` | 1 | **Wi** (feed width), **L** (input edge → outer arc, on axis), Angle=60 (sector, 0<A<180) | sector, input = straight edge of width Wi | March radial line (Bessel J/Y) with effective radii (qucsator msrstub) |
@@ -962,7 +962,7 @@ circuit and EM describe the same copper.
 | MOPEN | Kirschning–Jansen–Koster end extension ΔL(u, εr, εeff(f)) → shunt C = ΔL·√εeff/(c0·Z0) |
 | MGAP | π-network. **Series Cs from an openEMS characterisation table (M6)**: 54 cases, Er 2.2/4.4/10 × W/H 0.3/1/3 × S/H 0.05/0.1/0.2/0.4/0.7/1 (lossless, sheet metal, GapCells=4 + z grading, 10·H feeds de-embedded with the EM-measured line), interpolated as ln(Cs/(ε0·W)) — natural cubic spline in ln(S/H), quadratic in ln(W/H) and ln(Er). Plus the copper side-wall term **ε0·T·W/S** (verified with 35 µm copper in EM: within 0.3 % for S/H 0.05–1). Outside the table: EM/KJK ratio at the nearest table point applied to KJK (info note). Shunt C1/C2: Kirschning–Jansen–Koster (open-end C scaled). Data `docs/data/gap_em_*.json`, regenerate with `tools/gap_sweep.py`. |
 | MSTEP | **EM-characterised (M16b):** series L and shunt C of the step beyond the ideal impedance step, L split by the per-unit-length L of the two lines; from an openEMS table (`gem.circuit.step_table`): W1/H, W2/H each 0.2/0.5/1/2/4/8/14/24 × Er 2.2/4.4/10 (108 cases; lossless, sheet metal, 10H feeds removed with the phase constant of a straight line on the same mesh; H 1.6 mm, 1 mm above W/H 8). L in μ0·H, C in ε0·H, linear in W/H and Er; equal widths give exactly zero; inputs clamped (note). Off-grid EM cases: L within 2 % mostly (≤ 7 %), C within 1–5 % for large steps, ≤ 0.2 ε0·H for small ones. Data `docs/data/step_em.json`, regenerate with `tools/step_sweep.py`. The Gupta fits (ratio terms held at 3.5 for C and 5 for L, M8) remain only as the fallback without a table. Offset is not modelled |
-| MBEND 90° | Gupta square corner (Miter=0) and mitred bend (fit for Miter≈0.5): series L – shunt C – series L, no line length; for 0<M<0.5 C and L blend linearly; M>0.7 noted as extrapolation |
+| MBEND 90° | **EM-characterised (M16c):** L/2 – C – L/2 between the pins, from an openEMS table (`gem.circuit.bend_table`): W/H 0.2/0.5/1/2/4/8 × Miter 0/0.3/0.5/0.7 × Er 2.2/4.4/10 (72 cases; lossless, sheet metal, H 1.6 mm, mesh 2×, 10H feeds removed with the phase constant of a straight line of the same width and mesh). Fitted from 0.5 GHz to β(W+H) = 0.5 rad (0.9–2.5 GHz): there L is independent of Er (within 0.02 μ0·H), as it must be. L in μ0·H (negative for narrow lines: the path cuts the corner), C relative to the static capacitance of a line of length W; monotone cubic in ln(W/H) and Miter, linear in ln(Er); inputs clamped (note). Wide bends: C = copper area (1.00 / 0.82 / 0.52 / 0.26 for the four mitres). Mesh 2× → 3×: L ≤ 0.004 μ0·H, C < 1 %. Eight off-grid EM cases: L within 0.003 μ0·H, C within 3.8 %, S within 0.008 (Gupta 0.008–0.033). Data `docs/data/bend_em.json`, `bend_em_thru.json`, regenerate with `tools/bend_sweep.py`. Without the table: Gupta square corner and mitred bend (Miter≈0.5), blended linearly |
 | MBEND ≠90° | no model: ideal centreline line, with an info note |
 | MTEE | Hammerstad: arm lines W3/2−d_a, W3/2−d_b, max(W1,W2)/2−d_2 (reference-plane displacements), turn ratios Ta², Tb², shunt susceptance Bt; **plus EM-characterised corrections (M16, extended in M16b)**: reference-plane shifts δa, δb, δ2 and a **mutual inductance M** between the branch and each main arm, from an openEMS table (`gem.circuit.tee_table`): W1/H, W2/H, W3/H each 0.2/0.5/1/1.9/3/6 (126 cases, W1 ≤ W2, mirrored for W1 > W2; Er 4.4, H 1.6 mm, lossless, sheet metal, mesh 1×), least-squares fit of the full 3-port over 0.5–2.5 GHz after de-embedding 10H feeds with the measured lines, weakly pulled to zero where the data leave a parameter open; trilinear in W/H, inputs clamped (note). **Wide main lines** (W/H up to 24, transistor matching): 12 more cases with W1 = W2 = 12H and 24H (H 0.508 mm); each arm adds the change between W/H 6 and its own width. max \|ΔS\| over all 140 stored cases, median / worst: Hammerstad alone 0.052 / 0.29, with the corrections **0.018 / 0.081** (worst: three arms of W/H 6). Shifts alone (M16) left up to 0.09 for wide branches on narrow lines; a node model with own arm inductances fitted the tees as well but made V2, V6, V17, V34 and V35 worse; a shunt C as 5th parameter gained nothing. Off-grid EM cases with the interpolated table: 0.008–0.039 (Hammerstad 0.020–0.111). **Er:** the table is for Er 4.4 and used for all; at Er 2.2 the error is 0.010–0.019, at Er 10 0.028–0.060 (Hammerstad 0.033–0.141). Data `docs/data/tee_em.json`, `tools/tee_sweep.py`. Used by synthesis too (`mstrip.tee_arms`, `tee_shunt_b`) |
 | MCROSS | Gupta/Wheeler cross with qucsator's asymmetric widths and Er correction (fit for Er=9.9, scaled by Z0/√εeff ratio); fit range 0.3 ≤ W/H ≤ 3 |
@@ -972,7 +972,7 @@ circuit and EM describe the same copper.
 | MCURVE | **EM-characterised equivalent uniform line (M7)**: impedance zc·Z0(W), electrical length kθ·β·R·\|θ\|, losses of the straight line. zc, kθ from an openEMS table (`gem.circuit.curve_table`): W/H 0.5/1/1.9/3 × R/W 1/1.5/2/3/5 × Er 2.2/4.4/10 (120 cases × 2 meshes; the W/H 1 node added in M16: the jump between 0.5 and 1.9 was interpolated), least-squares fit of S11/S21 over 0.5–2.5 GHz, first-order Richardson extrapolation from meshes 1× and 2×. PCHIP interpolation in ln(R/W), ln(W/H), ln(Er); outside the table inputs are clamped (info note) except R/W > 5, where the deviation from 1 is scaled with W/R. Characterised for 90°; other angles get the same factors per unit length (note). Data `docs/data/curve_em_sheet.json`, regenerate with `tools/curve_sweep.py --emit`. |
 | R, L, C | footprint model §6.5: pad MLIN – [component ∥ MGAP π-network of the pads] – pad MLIN |
 | MTAPER | same in both sets: cascade of uniform MLIN sections |
-| MRSTUB | same in both sets: March radial line, input impedance at r_ie of a radial line open at r_oe; r_ie from the thickness-corrected feed width, r_oe with the circular-disc fringing correction √(1 + 2H/(π εr r)(ln(πr/2H) + 1.7726)) (with εr, Wheeler/Shen; qucsator's "Giannini" variant omits εr); εeff of a line as wide as the mean chord; parallel-plate conductor loss + dielectric loss |
+| MRSTUB | same in both sets: March radial line, input impedance at r_ie of a radial line open at r_oe; r_ie from the thickness-corrected feed width, r_oe with the circular-disc fringing correction √(1 + 2H/(π εr r)(ln(πr/2H) + 1.7726)) (with εr, Wheeler/Shen; qucsator's "Giannini" variant omits εr); εeff of a line as wide as the mean chord; parallel-plate conductor loss + dielectric loss. Resonance right, admittance level 1.2–1.6 times too small (no side fringing, §13 Q15) |
 
 Gap model accuracy (M6, table redone in M7 after the port fix §8.4): KJK Cs
 is up to 39 % *below* converged openEMS over the table (median −20 %;
@@ -1244,7 +1244,7 @@ extremum with parabolic refinement; 300-point sweep.
 | V6 | passband peak / 2f0 notch | 0.938 (−5.6 %) / 1.953 GHz (−3.7 %) | 0.991 (−0.4 %) / 2.050 GHz (+1.1 %) | 0.994 / 2.028 GHz | pass |
 | V7 | \|S21\| @1 / 3 GHz | open | KJK (M5): −24.8 / −15.6 dB; EM table (M6): −23.46 / −14.32 dB | M6 mesh: −23.71 / −14.59 dB (GapCells 4), −23.85 dB converged (sheet) | M5: 1.0 dB low (Cs 12 % low). M6: within 0.12 dB of converged EM + thickness term (circuit includes 35 µm copper, default EM is sheet: +0.27 dB). M7 (table redone after the port fix): −23.65 / −14.50 dB vs EM 1× −23.67 / −14.76 dB, i.e. 0.2 dB above converged sheet EM = the thickness term |
 | V8 | notches | 1.303 (−3.2 %) / 1.907 GHz (−6.5 %) | 1.347 (0.0 %) / 2.030 GHz (−0.4 %) | 1.347 / 2.039 GHz | pass |
-| V9 | radial-stub notch (M6) | 1.944 GHz (−9.1 %, ideal tee) | 2.131 GHz (−0.4 %) | 2.140 GHz | pass (March model); notch depth −28 vs −33.5 dB (EM dielectric loss, §13 Q3) |
+| V9 | radial-stub notch (M6) | 1.944 GHz (−9.1 %, ideal tee) | 2.131 GHz (−0.4 %) | 2.140 GHz | pass for the notch frequency (March model); admittance off resonance too small (§13 Q15); notch depth −28 vs −33.5 dB (EM dielectric loss, §13 Q3) |
 | V10 | taper pair: S11 peak / max, S21 phase @3 GHz (M6) | — | 1.187 GHz / −7.0 dB / −451.6° | 1.188 GHz / −7.1 dB / −460.0° | pass on S11; phase 1.9 % short (0.5 % from sheet vs 35 µm copper, 1.4 % unexplained: narrow-line εeff or taper staircase) |
 | V12 | Wilkinson (M7): isolation min / S11 @1 GHz / S21 @1 GHz | 0.952 GHz / −28.5 dB / −3.32 dB | 1.001 GHz / −22.6 dB / −3.28 dB | 0.979 GHz / −22.8 dB / −3.40 dB | pass (+2.3 %; arms are 1.57 mm lines, cf. V10 narrow-line phase bias); S21 = S31 and phase balance exact in EM (symmetric layout). S11 is flat (−21…−29 dB over 0.9–1.1 GHz, two shallow minima), so its minimum is not a stable metric; 13 min for 3 excitations, 0.39 Mcells |
 | V12 (M22) | as above, corrected mesh (§8.3), chip body in the circuit model (§6.5): isolation min | — | 1.011 GHz | 0.976 GHz | **not met** (+3.6 %, criterion 3 %): the body was missing before and hid part of the arm-length error |
@@ -1310,6 +1310,13 @@ beside wide ones, cell jumps of 6:1 and 13:1), and M16's agreement on V15 (+1.9 
 The remaining 6 % was on the circuit side: the junction models outside their range, MSTEP at width ratio 17
 (§13 Q8) and MTEE at 18 (§13 Q10), confirmed and removed in M16b (below). Run times with
 three runs side by side (4 threads each): V5 2.5 min, V2 5 min, V13 25 min, V21 31 min, V17 71 min, V15 73 min, V4 2 h.
+
+**Results M16c (2026-12-26): EM-characterised bend table** (§9.1). V3a/V3b recomputed in EM on the corrected mesh (§8.3); the old
+V3b reference (M8, above) was about 24° off in phase at 6 GHz and is withdrawn. Circuit phase of S21 minus EM (mesh 2×) at
+3 GHz, zero-thickness copper in both: square +3.7° (Gupta) → +1.7° (table), mitred +0.2° → +1.5°; with the circuit's 35 µm
++4.8° → +2.8° and +1.2° → +2.5°. The mitred bend alone is thus further from EM than with Gupta, whose bend error cancelled part of
+the line error: the table leaves the same error for both bends, about half of it the line's εeff (0.4 % low), and it grows to 7–10° at 6 GHz, beyond the
+table's fit range. Complex error over 0.6–6 GHz (rms, zero thickness): V3a 0.080 → 0.056, V3b 0.030 → 0.041; V12 (to 3 GHz) 0.065 → 0.032. V14 has no MBEND.
 
 **Results M16b (2026-12-25): EM-characterised step and extended tee tables** (§9.1). EM reruns only for V13 and V15 with
 solid copper; the other EM figures are those above. −3 dB cutoff, default mesh:
@@ -1387,6 +1394,7 @@ EM run times (4–4.5 GHz, 2 excitations): V14 20 min (0.33 Mcells), V15 41 min
 | M12 | Multi-conductor coupled lines (MCLINn); hairpin rebuilt on one coupled block with curved U-turns; interdigital filter; coupled-resonator design (in-place extraction + final tuning, D20 amended) | MTL validated against HJ/KJ/MCLIN and the M11 hairpin's EM bandwidth; GEM model of hairpin / interdigital on the prototype (edges 0.5 %, in-band S11 < −11 dB); EM reference cases V14 (new) and V17 |
 | M11 | Filter wizard: prototypes, distributed implementations with closed-form corrections, lumped / ideal / GEM-model response, schematic and layout preview, export to a GEM schematic; GUI window and `gem filter` | Generated schematics load and simulate unchanged; GEM circuit model within a few % of the ideal design; EM reference cases V14–V16 — implemented; EM: V16 pass, V15 +5.8 % (MTEE ratio 18, §13 Q10), V14 bandwidth 35 % narrow in EM (§13 Q9) |
 | M10 | GUI (tkinter at first, Qt since D41): schematic path, simulation options (model set, EM settings, overrides), plotting options, run/progress, results view | All CLI functions reachable; uses `gem.options` — **first version done** (§4.5): child-process runner with log, progress and Stop; plots with 4 markers + delta; layout/mesh/schematic tabs; message boxes |
+| M16c | EM-characterised MBEND table, square and mitred (§9.1, §13 Q11) | off-grid EM cases within 0.01 in S; V3a/b phase error equal for square and mitred bend |
 | M17 | EM field results: optional field dumps (EMSETUP `Fields`, GUI check box, `--fields`), surface current and \|E\| planes normalised to 1 W available, PNGs and the GUI "3D results" tab (§8.7) | V1: current integral and E level vs the 1 W line values; examples render (V20 rat-race) — implemented: 0.2 A within 3.5 %, E within 2 % |
 | M17b | Field animation: instantaneous fields Re{F·e^{jωt}} from the phasors, GUI View Instantaneous with phase slider and Play, optional GIFs (EMSETUP `Animate`, `--animate`, GUI check box with file-size warning) (§8.7) | V1: phase velocity of the field = S21 phase of the same run — implemented: ε_eff within 0.3 % (1 and 2 GHz) |
 | M18 | Antennas, part 1: open-board EM (Ground board/none, bottom copper, edge and gap lumped ports, NF2FF far field with gain / efficiency / patterns, FD oversampling), `PATCH` and `DIPOLE` elements with closed-form models, Radiation tab, antenna wizard (closed form + EM tuning, GUI and `gem antenna`), B.Cu / gap pads in the footprint (§6.6, §8.8, §16) | V25 free-space dipole vs textbook; V23 patch and V24 printed dipole: closed form within 2 %, EM-tuned within 0.5 % — implemented, results §16.6 |
@@ -1396,7 +1404,7 @@ EM run times (4–4.5 GHz, 2 excitations): V14 20 min (0.33 Mcells), V15 41 min
 | M20b | TX line calculator: width ↔ Z0, θ ↔ L for microstrip, stripline, CPWG (CLI `gem txline`, GUI) (§9.4) | microstrip vs MLIN, stripline vs exact, CPWG vs solver |
 | M21 | Antennas, part 2: bow-tie, Yagi (printed, gap-fed driver), log-periodic dipole array on two layers (interleaved elements top/bottom, boom feed, apex gap port between the layers) | each against a published design / EM convergence — implemented; V36–V38 and two further designs vs EM: §16.7 (resonance within 2 %), KiCad DRC of the three footprints clean; EM mesh convergence: §16.7 — **done** (V38 not refined) |
 | M22 | Transistor matching tool from datasheet load-pull data (D38) | networks meet the interpolated targets over the band in the GEM model; at least one design per side checked in EM — implemented, §18: V34 EM worst \|Γ\| 0.124, V35 0.218 on the corrected mesh (limit 0.2 not met), 0.049 after EM tuning; chip-body model §6.5 |
-| M22b | Matching tool: line-only networks (default) with sections per side, load-pull spreadsheet grid, lead labels, separate gain / return loss and power plots (D42); DC feed options (D43) | circuit model meets the targets of the M22 case; EM check of a line-only network open |
+| M22b | Matching tool: line-only networks (default) with sections per side, load-pull spreadsheet grid, lead labels, separate gain / return loss and power plots (D42); DC feed options (D43) | circuit model meets the targets of the M22 case; EM check: V39 worst \|Γ\| 0.129, V40 0.095 (limit 0.2), §18.3 — **done** |
 | future PA1 | Nonlinear power transistors (§12.1): own harmonic-balance engine (linear network from GEM circuit / EM Touchstone at each harmonic, Newton on the device-port harmonics), device templates per technology (LDMOS VDMOS/MET-like + Rth; GaN Angelov + Rth, optional trap term; GaAs Angelov/Curtice), power sweeps, Pout / gain / DE / PAE / harmonics / AM-PM, ideal source/load-pull per harmonic with contours | HB matches ngspice long-transient steady state for the same model (community RD16HHF1 VDMOS model) |
 | future PA2 | Datasheet-calibrated models: staged fit (DC → C(V) → bias S-parameters → HB of the datasheet test fixture modelled in GEM, so its harmonic terminations are included); residuals, unconstrained parameters and prediction spread reported; synthetic-truth test (fit from a "datasheet" generated by a known model, compare load-pull away from the fitted points) | Synthetic-truth error quantified; RD16HHF1 bench amplifier (Pout, Id, η, harmonics) vs prediction |
 | future PA3 | Measurement-based extraction with the user's passive load-pull (10:1 VSWR tuner, variable gate/drain supplies): import of tuner/fixture S-parameters at f0/2f0/3f0 for de-embedding, multi-bias S-parameters, low-duty DC IV, load-pull tables; pre-matching fixture design for low-voltage parts (RD16HHF1 needs ≈ 14:1); fit with measured harmonic loads | Model from load-pull data predicts a held-back supply voltage / frequency |
@@ -1474,12 +1482,11 @@ Open (defaults in place, revisit when relevant):
    lines to 24) and a mutual inductance added (§9.1); V15 +6.0 % → +1.8 % with the default settings, +0.5 % with the same copper
    thickness in both (§11). M16's +1.9 % was two errors cancelling. The filter wizard warns above ratio 18 now (8.5 before).
    Remaining: tees at Er 10 (up to 0.06 in S, the table is for Er 4.4).
-11. **MBEND square corner (M12, planned):** the Gupta L–C–L model has no
+11. ~~**MBEND square corner (M12)**~~ — resolved in M16c (2026-12-26): EM-characterised bend table (§9.1). Original analysis: the Gupta L–C–L model has no
    length; at a resonator's current maximum (hairpin U-turn) it decides the
    centre frequency (old V14: Gupta +4.1 %, centreline −8.7 %, EM about a
    third of the way from Gupta). **Decided 2026-11-29 (user):** hairpins use
-   curved U-turns now (D22); an EM-characterised bend table (square and
-   mitred, over W/H and Er, like MCURVE) is still planned (the step table is done, M16b).
+   curved U-turns now (D22) and keep them; the bend table is for the other uses of MBEND.
 12. ~~**Shorted ends of λ/4 resonators (M12)**~~ — resolved in M13 (user
    2026-11-29): EM-characterised via model (§9.1, D23); V6 +1.2 → +0.3 %,
    V17 +3.1 → +1.2 % (§11). Original analysis:
@@ -1518,6 +1525,14 @@ Open (defaults in place, revisit when relevant):
    the section that centres the circuit model does not centre the EM response.
    Options: model the end region as coupled lines (MCLIN up to the capacitor
    tee), or place the capacitors on the section ends with a different layout.
+15. **Admittance level of the radial stub (2026-12-26, open):** V9 validated only the notch frequency of `MRSTUB` (−0.4 %).
+    Its admittance off resonance is about 1.6 times larger in EM (2|S11/S21|, 0.4–2.9 GHz; H 1.6 mm, EM run of November, before the
+    mesh correction of §8.3), and V39/V40 (H 0.508 mm) need a factor of 1.2–1.3 (§18.3). The March model's low-frequency capacitance is
+    below that of the bare sector area (V9 1.32 against 1.49 pF, V39 5.29 against 5.60 pF), which is not physical: the radial line has
+    no fringing at its straight sides. Affected: skirts and size of radial-stub lowpass filters (§14; possibly the −7 % there, not
+    checked), feed resonances below the band. Not affected: the frequency at which a stub is a short. Options: (a) EM sweep and a
+    fitted correction of the sector's effective angle (as for the other tables); (b) a closed-form side-fringing term checked on a
+    few EM cases; (c) leave it with a warning.
 
 ## 14. Component wizards (M11)
 
@@ -2079,8 +2094,7 @@ Section styles (`style`, D42):
 - `stubs`: line + open stub.
 
 Worst |Γ| in the GEM model, BLP9G0722-20, 1810–1880 MHz, 0.508 mm RO4350B, 20 vias at 1 mm pitch, lines ≤ 12 mm (comparison run
-before the length preference; circuit model only, **no EM check of a line-only network yet**: V39 (input, 2 sections) and V40
-(output, 1 section), both with 2-run meander and radial stub, circuit 0.124 / 0.102, are the cases for it):
+before the length preference; circuit model only, EM check of V39 and V40 below the table):
 
 | Network | input | output |
 |---|---|---|
@@ -2088,6 +2102,23 @@ before the length preference; circuit model only, **no EM check of a line-only n
 | lines, 2 sections | 0.120 | 0.064 |
 | lines, 3 sections | 0.125 | 0.061 |
 | lines + capacitors, 2 sections | 0.133 | 0.031 |
+
+**EM check of line-only networks (2026-12-26, default mesh, sheet copper, no mesh convergence run):** V39 (input, 2 sections) and
+V40 (output, 1 section), both with a DC feed of 2 meander runs and a radial stub.
+
+| Example | circuit worst \|Γ\| | EM worst \|Γ\| | mismatch loss (EM) | EM vs circuit |
+|---|---|---|---|---|
+| V39 input | 0.124 | **0.129** (1810 MHz) | 0.07 dB | 0.007 |
+| V40 output | 0.102 | **0.095** (1880 MHz) | 0.04 dB | 0.011 |
+
+- Both meet the limit of 0.2 as synthesised, without EM tuning: a line-only network has no capacitor bodies, which were the main
+  error of V35.
+- The match is no test of the DC feed: its high impedance lies across a lead of 2-3 Ω. Outside the band the feed resonances
+  (nulls of S21) differ: EM 0.60 and 3.19 / 3.23 GHz, circuit 0.65 and 3.11 / 3.14 GHz. Cause: the admittance level of
+  `MRSTUB` (§13 Q15); 1.2-1.3 times the stub admittance brings all four to within 30 MHz. This matters for the
+  low-frequency stability of the amplifier, not for the match.
+- S22 of both boards has an artefact at 1.92 GHz (|S22| up to 0.054 low) in the run with port 2 excited; S11 comes from the other
+  run and is smooth. Below 0.38 GHz the EM data are invalid (outside the pulse, §8).
 
 A line of 0.35 × the strip width separates every shunt tee from the next width step. Isolated 5.6 pF branch
 on a 12 mm line (openEMS): the branch inductance missing in the circuit model without the body term is

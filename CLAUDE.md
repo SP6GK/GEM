@@ -93,7 +93,9 @@ tell the user.
 - Stripline / CPWG discontinuity tables (M19b, spec §9.5): `tools/disc_sweep.py sl|cpw docs/data/{sl,cpw}_em.json --refine 1`
   (resumable, 4 cases at a time), `--analyse FILE`, `--emit sl FILE src/gem/circuit/sl_table.py`; lookup `gem.circuit.disc`.
   Stop a sweep by process group: killing only the parent leaves its workers running.
-- EM threads per run: environment variable `GEM_EM_THREADS` (default all); use it to run cases side by side.
+- EM threads per run: environment variable `GEM_EM_THREADS` (default all). On this machine (i5-12600K) openEMS is limited by cache and
+  memory bandwidth, not cores: run cases one after another with 8 threads (small case 370 MC/s; 4 side by side with 3 threads 112 in
+  total; a 1.6 Mcell board 100). Never SIGSTOP a run started with `&` + `wait`: the shell exits and the run is lost.
 - `report.lossless()` keeps Er(f) of an MSUBW only for direct circuit calls; through a netlist the
   MSUBW is rebuilt from its text (TanD=0 -> no dispersion). Check wizard designs on an MSUB with Er(f0).
 - Filter wizard (M11, spec §14): `gem.synth` (prototype, mstrip, chain, filter, lowpass/highpass/bandpass/bandstop,
@@ -156,6 +158,9 @@ tell the user.
   proof: check all V cases (a node tee model fitted better and made five of them worse). Clamped table ends can be worse than no table.
 - Partial EM excitation (`excite` not all ports) leaves S referenced to the measured port-line impedances
   (`net.z0`): with non-50 Ω port lines compare against the circuit renormalised to `net.z0`, not 50 Ω.
+- MBEND EM characterisation (M16c, 72 cases, ~1.8 h): straight lines first, `tools/step_sweep.py docs/data/bend_em_thru.json --refine 2 --jobs 1
+  --threads 8 --points "u,u,er;..."`, then `tools/bend_sweep.py docs/data/bend_em.json --refine 2 --jobs 1 --threads 8`, then `--emit
+  docs/data/bend_em.json src/gem/circuit/bend_table.py`. The calibration lines must have the same mesh refinement as the bends.
 - MCURVE EM characterisation (~5.5 h): `.venv/bin/python tools/curve_sweep.py docs/data/curve_em_sheet.json`,
   then `tools/curve_sweep.py --emit docs/data/curve_em_sheet.json src/gem/circuit/curve_table.py`.
 - Render a schematic for visual review: `kicad-cli sch export pdf` then

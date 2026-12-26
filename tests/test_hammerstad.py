@@ -168,15 +168,54 @@ def test_corner_values_fr4():
     assert l == pytest.approx(0.0446e-9, rel=1e-2)
 
 
-def test_bend_mitre_blend():
-    assert hm.bend90_lc(W50, FR4, 0.0) == hm.corner_lc(W50, FR4)
-    assert hm.bend90_lc(W50, FR4, 0.5) == pytest.approx(hm.mitred_lc(W50, FR4))
-    assert hm.bend90_lc(W50, FR4, 0.8) == pytest.approx(hm.mitred_lc(W50, FR4))
+def test_bend_gupta_mitre_blend():
+    """The fits used when there is no EM table."""
+    g = hm.bend90_gupta
+    assert g(W50, FR4, 0.0) == hm.corner_lc(W50, FR4)
+    assert g(W50, FR4, 0.5) == pytest.approx(hm.mitred_lc(W50, FR4))
+    assert g(W50, FR4, 0.8) == pytest.approx(hm.mitred_lc(W50, FR4))
     lq, cq = hm.corner_lc(W50, FR4)
     lm, cmit = hm.mitred_lc(W50, FR4)
-    l, c = hm.bend90_lc(W50, FR4, 0.25)
+    l, c = g(W50, FR4, 0.25)
     assert c == pytest.approx((cq + cmit) / 2) and l == pytest.approx((lq + lm) / 2)
-    assert cmit < cq                                 # mitring removes excess capacitance
+
+
+def test_bend_without_table(monkeypatch):
+    monkeypatch.setattr(hm, "bend_em", lambda *a: None)
+    assert hm.bend90_lc(W50, FR4, 0.3) == hm.bend90_gupta(W50, FR4, 0.3)
+
+
+def test_bend_table_lookup():
+    """Nodes reproduced; clamping noted; physics: L independent of Er, C of a wide bend = its copper area (spec 9.1)."""
+    from gem.circuit import bend_table as bt
+    from gem.circuit.models import C0, hj_single
+    h = 1.6e-3
+    s = lambda er: type(FR4)("S", er, h, 0.0, 0.0, 5.8e7)                        # noqa: E731
+    i, m, k = bt.U.index(2.0), bt.MITER.index(0.5), bt.ER.index(4.4)
+    l, c, notes = hm.bend_em(2 * h, s(4.4), 0.5)
+    z, e = hj_single(2.0, 4.4)
+    assert 2 * l == pytest.approx(bt.L[k][m][i] * hm.MU0 * h) and not notes
+    assert c == pytest.approx(bt.C[k][m][i] * 2 * h * math.sqrt(e) / (z * C0))
+    for u in bt.U[2:]:
+        ls = [hm.bend_em(u * h, s(er), 0.0)[0] / (hm.MU0 * h) for er in (2.2, 4.4, 10.0)]
+        assert max(ls) - min(ls) < 0.02
+    for tab in bt.C:
+        assert [r[-1] for r in tab[:3]] == pytest.approx([1.0, 1 - 2 * 0.3 ** 2, 0.5], abs=0.03)
+    cs = [hm.bend_em(W50, FR4, m)[1] for m in np.linspace(0, 0.7, 15)]
+    assert all(a > b for a, b in zip(cs, cs[1:]))
+    for args, what in (((10 * h, s(4.4), 0.0), "W/H"), ((h, s(4.4), 0.9), "Miter"), ((h, s(12.9), 0.0), "Er")):
+        assert what in hm.bend_em(*args)[2][0] and "clamped" in hm.bend_em(*args)[2][0]
+
+
+@pytest.mark.parametrize("u, miter, er, l, c", [
+    (1.4, 0.15, 4.4, 0.0492, 14.003), (1.4, 0.6, 3.3, 0.0893, 5.119), (3.0, 0.0, 3.3, 0.1771, 42.490),
+    (3.0, 0.4, 4.4, 0.2003, 38.599), (5.6, 0.15, 3.3, 0.2723, 123.445), (5.6, 0.6, 4.4, 0.4068, 65.561),
+    (0.35, 0.0, 6.5, -0.1437, 1.846), (2.8, 0.5, 6.5, 0.2161, 38.747)])
+def test_bend_table_against_em_between_nodes(u, miter, er, l, c):
+    """EM cases that are not in the table (tools/bend_sweep.py; total L in mu0 H, C in eps0 H)."""
+    s = type(FR4)("S", er, 1.6e-3, 0.0, 0.0, 5.8e7)
+    le, ce, _ = hm.bend_em(u * s.h, s, miter)
+    assert 2 * le / (hm.MU0 * s.h) == pytest.approx(l, abs=0.004) and ce / (hm.EPS0 * s.h) == pytest.approx(c, rel=0.045)
 
 
 # ---- tee / cross ------------------------------------------------------------------

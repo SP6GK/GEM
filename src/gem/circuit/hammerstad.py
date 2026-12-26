@@ -9,7 +9,7 @@ ported to numpy. Reference planes coincide with the §6.3 layout pins.
                 (M6, + copper side-wall term), shunt C1/C2 Kirschning, Jansen, Koster
 - step          Gupta, Garg, Bahl: shunt C at the step, series L split by the
                 per-unit-length inductance of the two lines
-- 90° corner    Gupta (square corner), 90° mitred bend: Gupta; T-network L-C-L
+- 90° bend      T-network L-C-L; L and C from an openEMS characterisation table (square and mitred); Gupta fits without it
 - tee           Hammerstad (1981): transformers + shunt susceptance + arm lines
 - cross         Gupta/Wheeler with qucsator's asymmetric extension and
                 Er correction
@@ -20,6 +20,7 @@ MLIN (Hammerstad-Jensen + Kirschning-Jansen dispersion).
 """
 from __future__ import annotations
 
+import functools
 import math
 
 import numpy as np
@@ -277,12 +278,50 @@ def mitred_lc(w: float, s: Substrate) -> tuple[float, float]:
 MITRE_FIT = 0.5            # mitre fraction the Gupta mitred-bend fit stands for
 
 
-def bend90_lc(w: float, s: Substrate, miter: float) -> tuple[float, float]:
-    """Linear blend between the square corner (M=0) and the mitred fit (M>=0.5)."""
+def bend90_gupta(w: float, s: Substrate, miter: float) -> tuple[float, float]:
+    """(L per side, C): linear blend between the square corner (M=0) and the mitred fit (M>=0.5)."""
     lq, cq = corner_lc(w, s)
     lm, cmit = mitred_lc(w, s)
     k = min(miter / MITRE_FIT, 1.0)
     return lq + k * (lm - lq), cq + k * (cmit - cq)
+
+
+@functools.lru_cache(maxsize=256)
+def _bend_table(u: float, miter: float, er: float) -> tuple[float, float]:
+    """(total L in mu0 H, C in units of a line of length W) inside the EM table: monotone cubic in log W/H and in the
+    mitre, linear in log Er."""
+    from scipy.interpolate import PchipInterpolator
+    from . import bend_table as bt
+    k = min(max(int(np.searchsorted(bt.ER, er)) - 1, 0), len(bt.ER) - 2)
+    a = math.log(er / bt.ER[k]) / math.log(bt.ER[k + 1] / bt.ER[k])
+    out = []
+    for tab in (bt.L, bt.C):
+        g = (1 - a) * np.array(tab[k]) + a * np.array(tab[k + 1])                      # (miter, u)
+        out.append(float(PchipInterpolator(bt.MITER, PchipInterpolator(np.log(bt.U), g, axis=1)(math.log(u)))(miter)))
+    return out[0], out[1]
+
+
+def bend_em(w: float, s: Substrate, miter: float) -> tuple[float, float, list[str]] | None:
+    """EM-characterised (L per side [H], C [F], notes) of a 90° bend (gem.circuit.bend_table; tools/bend_sweep.py);
+    inputs outside the table are clamped (note). None without a table."""
+    try:
+        from . import bend_table as bt
+    except ImportError:
+        return None
+    notes, v = [], []
+    for x, axis, what in ((w / s.h, bt.U, "W/H"), (miter, bt.MITER, "Miter"), (s.er, bt.ER, "Er")):
+        if x < axis[0] * 0.98 or x > axis[-1] * 1.02:
+            notes.append(f"MBEND model: {what}={x:.3g} outside the EM table {axis[0]:g}..{axis[-1]:g}, clamped")
+        v.append(min(max(x, axis[0]), axis[-1]))
+    l, c = _bend_table(*v)
+    z, e = cm.hj_single(w / s.h, s.er)
+    return l * MU0 * s.h / 2, c * w * math.sqrt(e) / (z * C0), notes
+
+
+def bend90_lc(w: float, s: Substrate, miter: float) -> tuple[float, float]:
+    """(L per side, C) of a 90° bend: the EM table, or the Gupta fits without it."""
+    em = bend_em(w, s, miter)
+    return em[:2] if em is not None else bend90_gupta(w, s, miter)
 
 
 def bend90(freq: rf.Frequency, w: float, s: Substrate, miter: float, name: str) -> rf.Network:

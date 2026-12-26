@@ -118,9 +118,8 @@ class MBEND(_Physical):
         w = p["W"]
         if ctx.hammerstad:
             if abs(abs(p["Angle"]) - 90) < 1e-9:
-                _range_note(ctx, "bend", w / subst.h, (0.2, 6.0), subst.er, (2.36, 10.4))
-                if p["Miter"] > 0.7:
-                    ctx.note(f"Miter={p['Miter']:g} beyond the mitred-bend fit (about 0.5); model extrapolated")
+                for n in (hm.bend_em(w, subst, p["Miter"]) or (0, 0, []))[2]:
+                    ctx.note(n)
                 return hm.bend90(freq, w, subst, p["Miter"], ctx.name)
             ctx.note(f"no discontinuity model for a {abs(p['Angle']):g} deg bend; using the ideal "
                      f"centreline line")
