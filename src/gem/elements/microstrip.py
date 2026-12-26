@@ -265,6 +265,8 @@ class MRSTUB(_Physical):
 
     @classmethod
     def circuit(cls, p, subst, freq, ctx):
+        for n in (radial.fringing(p["Wi"], p["L"], math.radians(p["Angle"]), subst) or (0, 0, []))[2]:
+            ctx.note(n)
         return radial.radial_stub(freq, p["Wi"], p["L"], math.radians(p["Angle"]), subst, ctx.name)
 
 

@@ -131,6 +131,49 @@ def test_radial_stub_passive_and_resonance_trends():
     assert f_res(10e-3, 60) < 0.7 * 4.3e9               # well below the straight lambda/4 (4.3 GHz)
 
 
+def _stub_x(u, lh, angle, er, f, zin=None):
+    sub = Substrate("s", er, 1.6e-3, 0.0, 0.0, 5.8e7)
+    fr = rf.Frequency.from_f(np.atleast_1d(f), unit="Hz")
+    return (zin or radial.radial_stub_zin)(fr, u * 1.6e-3, lh * 1.6e-3, math.radians(angle), sub, lossy=False).imag
+
+
+def test_radial_stub_table_nodes_and_clamping():
+    from gem.circuit import stub_table as st
+    h = 1.6e-3
+    sub = lambda er: Substrate("s", er, h, 0.0, 0.0, 5.8e7)                                # noqa: E731
+    dw, dr, notes = radial.fringing(1.5 * h, 7 * h, math.radians(60), sub(4.4))
+    assert (dw / h, dr / h) == pytest.approx((st.DW[1][1][1][1], st.DR[1][1][1][1])) and not notes
+    at_end = radial.fringing(0.5 * h, 16 * h, math.radians(60), sub(4.4))
+    assert radial.fringing(0.5 * h, 22 * h, math.radians(60), sub(4.4)) == at_end        # constant above the table
+    for args, what in (((0.2 * h, 7 * h, 60, 4.4), "Wi/H"), ((h, 40 * h, 60, 4.4), "L/H"), ((h, 7 * h, 150, 4.4), "Angle"),
+                       ((h, 7 * h, 60, 12.9), "Er")):
+        n = radial.fringing(args[0], args[1], math.radians(args[2]), sub(args[3]))[2]
+        assert len(n) == 1 and what in n[0] and "clamped" in n[0]
+
+
+@pytest.mark.parametrize("er", [2.2, 4.4, 10.0])
+@pytest.mark.parametrize("lh", [3.0, 7.0, 16.0])
+def test_radial_stub_capacitance_exceeds_its_plate_area(er, lh):
+    """Physics the plain March model violates (spec 13 Q15): fringing can only add to the plate capacitance."""
+    f, h, a = 20e6, 1.6e-3, math.radians(60)
+    ri, ro = radial.radii(0.5 * h, lh * h, a)
+    area = a / 2 * ro ** 2 - 0.25 * h * ri * math.cos(a / 2)
+    c = -1 / (2 * math.pi * f * _stub_x(0.5, lh, 60, er, f)[0])
+    assert c > 1.05 * 8.854e-12 * er * area / h
+
+
+def test_radial_stub_without_table(monkeypatch):
+    monkeypatch.setattr(radial, "fringing", lambda *a: None)
+    assert _stub_x(1.0, 7.0, 60, 4.4, 1e9) == pytest.approx(_stub_x(1.0, 7.0, 60, 4.4, 1e9, radial.march_plain))
+
+
+@pytest.mark.parametrize("u, lh, angle, er, f_ghz", [(0.625, 6.25, 60.0, 4.4, 2.7577), (1.47638, 24.24, 60.0, 3.66, 0.6719)])
+def test_radial_stub_resonance_against_em_between_nodes(u, lh, angle, er, f_ghz):
+    """EM cases that are not in the table (tools/stub_sweep.py, mesh refine 2): the stub's own series resonance."""
+    f = np.linspace(0.7, 1.2, 501) * f_ghz * 1e9
+    assert np.interp(0, _stub_x(u, lh, angle, er, f), f) / 1e9 == pytest.approx(f_ghz, rel=0.01)
+
+
 # ---- examples: layout -----------------------------------------------------------------
 
 @pytest.mark.skipif(shutil.which("kicad-cli") is None, reason="kicad-cli not installed")

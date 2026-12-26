@@ -161,6 +161,9 @@ tell the user.
 - MBEND EM characterisation (M16c, 72 cases, ~1.8 h): straight lines first, `tools/step_sweep.py docs/data/bend_em_thru.json --refine 2 --jobs 1
   --threads 8 --points "u,u,er;..."`, then `tools/bend_sweep.py docs/data/bend_em.json --refine 2 --jobs 1 --threads 8`, then `--emit
   docs/data/bend_em.json src/gem/circuit/bend_table.py`. The calibration lines must have the same mesh refinement as the bends.
+- MRSTUB EM characterisation (M16d, 54 cases, ~14 h): `tools/stub_sweep.py docs/data/stub_em.json --refine 2 --jobs 1 --threads 8`, `--analyse`,
+  then `--emit docs/data/stub_em.json src/gem/circuit/stub_table.py`. 1-port: raw v/i + separately simulated matched line. Judge a stub by
+  its admittance over frequency, not by a board's notch: stub and tee errors can cancel (V9 did).
 - MCURVE EM characterisation (~5.5 h): `.venv/bin/python tools/curve_sweep.py docs/data/curve_em_sheet.json`,
   then `tools/curve_sweep.py --emit docs/data/curve_em_sheet.json src/gem/circuit/curve_table.py`.
 - Render a schematic for visual review: `kicad-cli sch export pdf` then

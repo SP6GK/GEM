@@ -280,7 +280,7 @@ def via_inductance(sub: Substrate, d: float, w: float | None = None) -> float:
 
 @_quiet
 def radial_y(wi: float, length_: float, angle_deg: float, sub: Substrate, f) -> np.ndarray:
-    """Input admittance of an MRSTUB (March model, lossless) at frequencies f."""
+    """Input admittance of an MRSTUB (lossless) at frequencies f."""
     fr = rf.Frequency.from_f(np.atleast_1d(f), unit="Hz")
     return 1 / radial_stub_zin(fr, wi, length_, math.radians(angle_deg), sub, lossy=False)
 

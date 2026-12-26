@@ -1,19 +1,21 @@
-"""Microstrip radial stub (MRSTUB): March radial-line model (spec §9.1).
+"""Microstrip radial stub (MRSTUB): March radial-line model with EM-characterised fringing (spec §9.1, §13 Q15).
 
-Ported from qucsator msrstub ("March" model with "Giannini" effective
-dimensions). The stub is a sector of angle phi; its input is the straight
-edge of width Wi (feed width) at distance Wi/2/tan(phi/2) from the apex,
-so the inner radius (apex -> input corners) is r_i = Wi / (2 sin(phi/2)) and
-the outer radius r_o = Wi/2/tan(phi/2) + L.
+The stub is a sector of angle phi; its input is the straight edge of width Wi (feed width) at distance
+Wi/2/tan(phi/2) from the apex, so the inner radius (apex -> input corners) is r_i = Wi / (2 sin(phi/2)) and
+the outer radius r_o = Wi/2/tan(phi/2) + L. A radial line of angle phi is a parallel-plate radial waveguide of
+height h; its TEM-like mode gives the input impedance at r_i of a line open at r_o (Bessel functions J0/J1, Y0/Y1).
 
-The radial line of angle phi is a parallel-plate radial waveguide of height
-h; its TEM-like mode gives the input impedance at r_i of a line open at r_o
-(Bessel functions J0/J1, Y0/Y1). Fringing is included by effective radii:
-r_ie from the effective feed width, r_oe from the circular-disc edge
-correction (Wheeler/Shen: sqrt(1 + 2h/(pi eps_r r)(ln(pi r/2h) + 1.7726))).
+Fringing (`radial_stub_zin`): extra copper of width dw along both straight sides and dr at the rim, dielectric Er
+everywhere. The width at radius r, phi r + 2 dw, is that of the same sector at r + 2 dw / phi: the closed form with
+all radii moved by 2 dw / phi. dw and dr come from the openEMS table gem.circuit.stub_table (tools/stub_sweep.py).
+
+Without the table `march_plain`: qucsator's msrstub ("March"), fringing only at the rim (circular-disc edge
+correction, Wheeler/Shen: sqrt(1 + 2h/(pi eps_r r)(ln(pi r/2h) + 1.7726))) and in the feed width. Its
+admittance is 1.2-1.6 times too small and its resonance up to 20 % low.
 """
 from __future__ import annotations
 
+import functools
 import math
 
 import numpy as np
@@ -25,6 +27,7 @@ from . import models as cm
 from .models import C0, ETA0, MU0
 
 EULER = math.e
+LH_CHECKED = 24.24          # beyond the table's largest L/H the widths are constant; checked against EM up to here
 
 
 def _w_eff(w: float, s: Substrate) -> float:
@@ -42,9 +45,60 @@ def radii(wi: float, length: float, angle: float) -> tuple[float, float]:
     return wi / (2 * math.sin(angle / 2)), d0 + length
 
 
+@functools.lru_cache(maxsize=4096)
+def _table(u: float, lh: float, angle: float, er: float) -> tuple[float, float]:
+    """(dw, dr) in units of H inside the EM table: linear in log Wi/H and log Er, monotone cubic in log L/H and angle."""
+    from scipy.interpolate import PchipInterpolator
+    from . import stub_table as st
+    k = min(max(int(np.searchsorted(st.ER, er)) - 1, 0), len(st.ER) - 2)
+    a = math.log(er / st.ER[k]) / math.log(st.ER[k + 1] / st.ER[k])
+    b = math.log(u / st.U[0]) / math.log(st.U[1] / st.U[0])
+    out = []
+    for tab in (st.DW, st.DR):
+        g = (1 - a) * np.array(tab[k]) + a * np.array(tab[k + 1])                      # (angle, L/H, u)
+        g = (1 - b) * g[..., 0] + b * g[..., 1]
+        out.append(float(PchipInterpolator(st.ANGLE, PchipInterpolator(np.log(st.LH), g, axis=1)(math.log(lh)))(angle)))
+    return out[0], out[1]
+
+
+def fringing(wi: float, length: float, angle: float, s: Substrate) -> tuple[float, float, list[str]] | None:
+    """EM-characterised fringing widths (dw at each side, dr at the rim [m], notes); inputs outside the table are
+    clamped (note). None without a table."""
+    try:
+        from . import stub_table as st
+    except ImportError:
+        return None
+    notes, v = [], []
+    for x, axis, top, what in ((wi / s.h, st.U, st.U[-1], "Wi/H"), (length / s.h, st.LH, LH_CHECKED, "L/H"),
+                               (math.degrees(angle), st.ANGLE, st.ANGLE[-1], "Angle"), (s.er, st.ER, st.ER[-1], "Er")):
+        if x < axis[0] * 0.98 or x > top * 1.02:
+            notes.append(f"MRSTUB model: {what}={x:.3g} outside the EM table {axis[0]:g}..{axis[-1]:g}, clamped")
+        v.append(min(max(x, axis[0]), axis[-1]))
+    dw, dr = _table(*v)
+    return dw * s.h, dr * s.h, notes
+
+
 def radial_stub_zin(freq: rf.Frequency, wi: float, length: float, angle: float, s: Substrate,
                     lossy: bool = True) -> np.ndarray:
-    """Input impedance at the feed edge (March model, effective radii)."""
+    """Input impedance at the feed edge."""
+    em = fringing(wi, length, angle, s)
+    if em is None:
+        return march_plain(freq, wi, length, angle, s, lossy)
+    r_i, r_o = radii(wi, length, angle)
+    r_0 = (2 * em[0] + _w_eff(wi, s) - wi) / angle                 # sides: fringing and copper thickness
+    kb = 2 * np.pi * freq.f * math.sqrt(s.er) / C0
+    ka = _attenuation(freq.f, kb, s.er, s) if lossy else 0.0
+    return march_zin(kb - 1j * ka, r_i + r_0, r_o + em[1] + r_0, angle, s.er, s.h)
+
+
+def _attenuation(f: np.ndarray, kb: np.ndarray, ee: float, s: Substrate) -> np.ndarray:
+    """Parallel-plate conductor + dielectric loss [Np/m]."""
+    return np.sqrt(np.pi * f * MU0 / s.cond) * math.sqrt(ee) / (ETA0 * s.h) + kb * s.tand / 2
+
+
+def march_plain(freq: rf.Frequency, wi: float, length: float, angle: float, s: Substrate,
+                lossy: bool = True) -> np.ndarray:
+    """Input impedance at the feed edge (March model, effective radii, no fringing at the sides)."""
     f = freq.f
     h, er = s.h, s.er
     r_i, r_o = radii(wi, length, angle)
@@ -55,11 +109,7 @@ def radial_stub_zin(freq: rf.Frequency, wi: float, length: float, angle: float, 
     # effective permittivity of a line as wide as the stub's mean chord
     _, ee = cm.hj_single((r_o + r_i) * math.sin(angle / 2) / h, er)
     kb = 2 * np.pi * f * math.sqrt(ee) / C0
-    if lossy:
-        rs = np.sqrt(np.pi * f * MU0 / s.cond)                   # surface resistance
-        ka = rs * math.sqrt(ee) / (ETA0 * h) + kb * s.tand / 2   # parallel-plate conductor + dielectric
-    else:
-        ka = 0.0
+    ka = _attenuation(f, kb, ee, s) if lossy else 0.0
     return march_zin(kb - 1j * ka, r_ie, r_oe, angle, ee, h)
 
 

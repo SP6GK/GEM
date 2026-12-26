@@ -189,7 +189,7 @@ class OpenStubs(_ShuntLowpass):
 class RadialStubs(_ShuntLowpass):
     key = "radial"
     title = "Radial stubs"
-    doc = ("High-Z series lines and shunt radial stubs (MRSTUB, March model) on MTEEs. Each stub's "
+    doc = ("High-Z series lines and shunt radial stubs (MRSTUB) on MTEEs. Each stub's "
            "radius is solved so that its susceptance at fc, seen through the tee branch arm, equals wC "
            "minus the lines' end capacitance. The stubs resonate above fc and add transmission zeros.")
     options = (opt_z("Zh", 120.0, "series line impedance"),
