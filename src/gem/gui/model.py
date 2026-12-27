@@ -18,6 +18,7 @@ from ..units import Kind, UnitError, fmt, to_si
 
 # EM settings shown in the GUI: (EMSETUP parameter, label, widget, choices)
 EM_FIELDS: list[tuple[str, str, str, tuple[str, ...]]] = [
+    ("Engine", "Solver engine", "combo", ("standard", "newcpu", "gpu")),
     ("MeshRes", "Mesh resolution [cells/λ]", "entry", ()),
     ("GapCells", "Cells across narrow gaps", "entry", ()),
     ("ViaCells", "Cells across a via drill", "entry", ()),

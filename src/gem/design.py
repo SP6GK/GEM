@@ -112,6 +112,7 @@ class EMSetup:
     board_margin: float | None = None   # board beyond the copper (open modes); None -> lambda0/4 (board), 2*H (none)
     far_field: str | None = None     # radiation patterns (open modes): None/'on' sweep centre, f list, 'off'
     ff_points: int = 11              # frequencies for gain / efficiency vs f (open modes; 0 = none)
+    engine: str = "standard"         # openEMS solver engine: 'standard', 'newcpu' or 'gpu' (gem.em.engine)
 
 
 @dataclass

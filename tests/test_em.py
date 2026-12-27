@@ -201,3 +201,49 @@ def test_animate_implies_field_dumps_at_centre():
     sw = d.sweep
     assert pl.animate and pl.field_f == [0.5 * (sw.start + sw.stop)]
     assert any("Animate needs field dumps" in str(x) for x in diags)
+
+
+class _FakeFDTD:
+    """openEMS object of which some engines cannot be used."""
+    def __init__(self, *broken):
+        self.broken, self.calls = broken, []
+
+    def Run(self, path, engine=None, **kw):
+        self.calls.append(engine)
+        if engine in self.broken:
+            print("GPU_Backend::New: Warning: no GPU plugin in /x\nSetupFDTD: Error: no usable device", flush=True)
+            return 2
+
+
+def test_engine_choice_and_fallback(tmp_path, capsys):
+    from gem.em.engine import fallback_warning, run_fdtd
+    f = _FakeFDTD("gpu")
+    assert run_fdtd(f, tmp_path, "standard", tmp_path / "log") == "standard" and f.calls == [None]
+    assert run_fdtd(f, tmp_path, "newcpu", tmp_path / "log") == "newcpu" and f.calls[-1] == "cpu"
+    capsys.readouterr()
+    assert run_fdtd(f, tmp_path, "gpu", tmp_path / "log") == "standard" and f.calls[-2:] == ["gpu", "fastest"]
+    (tmp_path / "log").write_text(capsys.readouterr().out)
+    w = fallback_warning("gpu", tmp_path / "log")
+    assert "no GPU plugin in /x" in w.message and "standard engine was used" in w.message
+    with pytest.raises(RuntimeError, match="could not set up"):
+        run_fdtd(_FakeFDTD("gpu", "fastest"), tmp_path, "gpu", tmp_path / "log")
+
+
+@pytest.mark.skipif(shutil.which("kicad-cli") is None, reason="kicad-cli not installed")
+@pytest.mark.parametrize("engine", ["newcpu", "gpu"])
+def test_engines_give_the_same_s_parameters(tmp_path, engine):
+    """newcpu, and gpu (without a GPU: its fallback), against the standard engine."""
+    from gem.em.openems import plan, simulate
+    from gem.kicad import load_schematic
+    from gem.layout.placer import place
+    from gem.options import apply_overrides
+    s = {}
+    for e in ("standard", engine):
+        d, _ = load_schematic(EXAMPLES / "V1_mlin50" / "V1_mlin50.kicad_sch")
+        apply_overrides(d, [f"EM: Engine={e}"])
+        assert d.em_setup.engine == e
+        lay, _ = place(d)
+        pl, _ = plan(d, lay, fast=True)
+        net, diags = simulate(d, lay, pl, tmp_path / e, progress=lambda *a: None)
+        s[e] = net.s[net.f > 0.1 * net.f[-1]]
+    assert abs(s[engine] - s["standard"]).max() < 1e-4

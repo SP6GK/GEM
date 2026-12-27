@@ -158,7 +158,10 @@ class EMSETUP(ElementType):
               Param("FarField", Kind.STRING, doc="radiation patterns (Ground board/none): blank/on = sweep centre, "
                                                  "frequencies '2.4GHz 2.5GHz', off"),
               Param("FFPoints", Kind.INT, default=11, min=0, max=201,
-                    doc="frequencies for gain/efficiency vs f (Ground board/none)"))
+                    doc="frequencies for gain/efficiency vs f (Ground board/none)"),
+              Param("Engine", Kind.STRING, default="standard", choices=("standard", "newcpu", "gpu"),
+                    doc="openEMS solver engine, same results: standard; newcpu = newer, faster CPU engine (marked "
+                        "experimental by openEMS); gpu = needs an openEMS GPU plugin, else standard is used"))
     ref_prefix = "EM"
     description = "EM (openEMS) simulation settings"
     example_value = "MeshRes=20, Boundary=PML8"

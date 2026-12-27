@@ -20,6 +20,7 @@ import numpy as np
 from shapely.geometry import Polygon
 
 from ..diagnostics import Diagnostic, error, info, warning
+from .engine import fallback_warning, run_fdtd
 from .openems import (AXIS, C0, MM, PML_CELLS, EMPlan, EMPort, _axis_edges, _gaps, _lumped_axis, _merge,
                       _plan_dielectric, _plan_fields, _polys, check_cells, lateral_lines, smooth_lines)
 
@@ -387,6 +388,7 @@ def simulate_open(design, layout, pl: EMPlan, out_dir, progress, excite: list[in
     order = {p.number: k for k, p in enumerate(srt)}
     S = np.full((len(f), n, n), np.nan, dtype=complex)
     field_inc: dict[int, np.ndarray] = {}
+    engine = design.em_setup.engine
     for j in excite:
         sim_dir = out_dir / f"port_{j}"
         sim_dir.mkdir(parents=True, exist_ok=True)
@@ -396,9 +398,12 @@ def simulate_open(design, layout, pl: EMPlan, out_dir, progress, excite: list[in
         cwd = os.getcwd()
         try:
             with _redirect_fds(log):
-                fdtd.Run(str(sim_dir), cleanup=True, verbose=1)
+                used = run_fdtd(fdtd, sim_dir, engine, log)
         finally:
             os.chdir(cwd)
+        if used != engine:
+            diags.append(fallback_warning(engine, log))
+            engine = used
         conv = _convergence(log, pl)
         if conv:
             diags.append(warning(None, f"EM port {j}: {conv}"))

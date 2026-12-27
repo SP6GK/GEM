@@ -45,7 +45,7 @@ _EM_FIELDS = (("MeshRes", "mesh_res"), ("GapCells", "gap_cells"), ("ViaCells", "
               ("Boundary", "boundary"), ("EndCrit", "end_crit_db"), ("MaxTS", "max_timesteps"),
               ("Metal", "metal_model"), ("Losses", "losses"), ("Excite", "excite"), ("Ftand", "f_tand"),
               ("Fields", "fields"), ("Animate", "animate"), ("Ground", "ground"), ("BoardMargin", "board_margin"),
-              ("FarField", "far_field"), ("FFPoints", "ff_points"))
+              ("FarField", "far_field"), ("FFPoints", "ff_points"), ("Engine", "engine"))
 
 
 def em_setup_from_params(p: dict[str, Any]) -> EMSetup:
@@ -55,7 +55,7 @@ def em_setup_from_params(p: dict[str, Any]) -> EMSetup:
                    excite=str(p["Excite"]), f_tand=p.get("Ftand"), fields=p.get("Fields"),
                    animate=bool(p.get("Animate", 0)), ground=str(p.get("Ground", "plane")).lower(),
                    board_margin=p.get("BoardMargin"), far_field=p.get("FarField"),
-                   ff_points=int(p.get("FFPoints", 11)))
+                   ff_points=int(p.get("FFPoints", 11)), engine=str(p.get("Engine", "standard")).lower())
 
 
 def em_setup_to_params(em: EMSetup) -> dict[str, Any]:

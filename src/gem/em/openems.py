@@ -25,6 +25,7 @@ from shapely.geometry import MultiPolygon, Polygon
 from ..design import Design
 from ..diagnostics import Diagnostic, error, info, warning
 from ..layout.placer import Layout
+from .engine import fallback_warning, run_fdtd
 
 C0 = 299_792_458.0
 EPS0 = 8.8541878128e-12
@@ -790,6 +791,7 @@ def simulate(design: Design, layout: Layout, pl: EMPlan, out_dir: Path, progress
     vi: dict[int, dict[int, tuple]] = {}       # excitation j -> port number -> (v, i) at the reference plane
     zmeas: dict[int, list] = {p.number: [] for p in pl.ports}   # (passive?, Z_line, gamma, power) per run
     probes: dict[int, dict[int, SimpleNamespace]] = {}          # excitation j -> port number -> probe spectra
+    engine = design.em_setup.engine
     field_inc: dict[int, np.ndarray] = {}      # excited port -> incident power wave at pl.field_f
     for j in excite:
         sim_dir = out_dir / f"port_{j}"
@@ -801,9 +803,12 @@ def simulate(design: Design, layout: Layout, pl: EMPlan, out_dir: Path, progress
         try:
             with _redirect_fds(log if not reuse else Path(os.devnull)):
                 if not reuse:
-                    fdtd.Run(str(sim_dir), cleanup=True, verbose=1, numThreads=int(os.environ.get("GEM_EM_THREADS", 0)))
+                    used = run_fdtd(fdtd, sim_dir, engine, log)
         finally:
             os.chdir(cwd)
+        if not reuse and used != engine:
+            diags.append(fallback_warning(engine, log))
+            engine = used                              # do not try again for the next port
         conv = _convergence(log, pl)
         if conv:
             diags.append(warning(None, f"EM port {j}: {conv}"))
