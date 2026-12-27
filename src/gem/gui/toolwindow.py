@@ -15,6 +15,7 @@ from typing import Callable
 
 from PySide6 import QtCore, QtWidgets
 
+from .. import host
 from ..synth import report as R
 from ..units import Kind, to_si
 from . import qt
@@ -205,9 +206,9 @@ class ToolWindow(QtWidgets.QWidget):
             path = d.write(folder, self.STEM, *sweep)
             pdf = folder / "sch.pdf"
             subprocess.run(["kicad-cli", "sch", "export", "pdf", "-o", str(pdf), str(path)],
-                           check=True, capture_output=True, timeout=60)
+                           check=True, capture_output=True, timeout=60, env=host.env())
             subprocess.run(["pdftoppm", "-png", "-r", "110", "-singlefile", str(pdf), str(folder / "sch")],
-                           check=True, capture_output=True, timeout=60)
+                           check=True, capture_output=True, timeout=60, env=host.env())
             return folder / "sch.png"
         except (subprocess.SubprocessError, OSError):
             return None

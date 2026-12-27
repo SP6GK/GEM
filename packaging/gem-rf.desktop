@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=GEM
+GenericName=RF circuit and EM simulation
+Comment=KiCad RF schematics: circuit and openEMS EM simulation
+Exec=gem-rf gui
+Icon=gem-rf
+Terminal=false
+Categories=Science;Engineering;Electronics;
+Keywords=RF;microstrip;microwave;KiCad;openEMS;
+StartupWMClass=GEM

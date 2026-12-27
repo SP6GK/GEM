@@ -12,6 +12,7 @@ import tempfile
 import xml.etree.ElementTree as ET
 from pathlib import Path
 
+from . import host
 from .design import Design, EMSetup, Element, Net, Port, Substrate, Sweep
 from .diagnostics import Diagnostic, error
 from .elements import REGISTRY, Category, ParamError
@@ -36,7 +37,7 @@ def export_netlist(sch: Path, out_xml: Path) -> None:
     if exe is None:
         raise KicadError("kicad-cli not found on PATH (needs KiCad 8 or newer)")
     proc = subprocess.run([exe, "sch", "export", "netlist", "--format", "kicadxml",
-                           "-o", str(out_xml), str(sch)], capture_output=True, text=True)
+                           "-o", str(out_xml), str(sch)], capture_output=True, text=True, env=host.env())
     if proc.returncode != 0 or not out_xml.exists():
         raise KicadError(f"kicad-cli failed on {sch}:\n{proc.stderr or proc.stdout}")
 

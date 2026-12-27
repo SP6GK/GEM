@@ -12,6 +12,7 @@ from .checks import check_design
 from .design import Design
 from .diagnostics import Diagnostic, has_errors
 from .elements import REGISTRY
+from .host import FROZEN
 from .units import Kind, fmt
 
 
@@ -670,7 +671,7 @@ def cmd_match(args) -> int:
 
 
 def main(argv: list[str] | None = None) -> int:
-    ap = argparse.ArgumentParser(prog="gem", description="KiCad RF schematic → circuit / openEMS simulation")
+    ap = argparse.ArgumentParser(prog="gem-rf" if FROZEN else "gem", description="KiCad RF schematic → circuit / openEMS simulation")
     sub = ap.add_subparsers(dest="cmd", required=True)
     common = argparse.ArgumentParser(add_help=False)
     og = common.add_argument_group("overrides (schematic values stay unchanged; spec §4.4)")

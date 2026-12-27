@@ -6,7 +6,6 @@ only the fields the user changed, as `--set 'TARGET: Key=value'` overrides
 """
 from __future__ import annotations
 
-import sys
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -14,6 +13,7 @@ from typing import Any
 from ..build import em_setup_to_params, sweep_to_params
 from ..design import Design
 from ..elements import REGISTRY
+from ..host import gem_command
 from ..units import Kind, UnitError, fmt, to_si
 
 # EM settings shown in the GUI: (EMSETUP parameter, label, widget, choices)
@@ -191,8 +191,8 @@ class Job:
     mask: str = "open"
     port_pad: str = ""
 
-    def command(self, python: str = sys.executable) -> list[str]:
-        cmd = [python, "-u", "-m", "gem.cli", self.action]
+    def command(self, python: str | None = None) -> list[str]:
+        cmd = [*gem_command(python), self.action]
         if self.action in ("layout", "mesh", "sim"):
             cmd.append("--no-show")
         for o in self.overrides:

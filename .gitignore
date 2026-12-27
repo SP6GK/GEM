@@ -7,3 +7,8 @@ __pycache__/
 *-backups/
 fp-info-cache
 docs/data/*_runs/
+/build/
+/dist/
+*.lck
+/*.PDF
+/*.pdf

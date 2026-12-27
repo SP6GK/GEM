@@ -116,7 +116,7 @@ def application() -> QtWidgets.QApplication:
     if not app.property("gem_theme"):
         app.setProperty("gem_theme", True)
         app.setApplicationName("GEM")
-        app.setDesktopFileName("gem")
+        app.setDesktopFileName("gem-rf")
         app.setStyle("Fusion")
         p, c = QtGui.QPalette(), QtGui.QColor
         r = QtGui.QPalette

@@ -345,3 +345,15 @@ def test_txline_window_synthesis(gui):
     assert float(w.v["l"].get().rstrip("m")) == pytest.approx(20.5, abs=0.1)
     assert w.plot.fig.axes
     w.close()
+
+
+def test_frozen_child_process(monkeypatch, tmp_path):
+    """Linux package (spec §19): GEM's child is the frozen program itself, other programs get the host's library path."""
+    from gem import host
+    monkeypatch.setattr(host, "FROZEN", True)
+    monkeypatch.setattr(host.sys, "executable", "/usr/lib/gem-rf/gem-rf")
+    assert Job("sim", tmp_path / "a", tmp_path).command()[:2] == ["/usr/lib/gem-rf/gem-rf", "sim"]
+    monkeypatch.setenv("LD_LIBRARY_PATH", "/usr/lib/gem-rf/_internal")
+    assert "LD_LIBRARY_PATH" not in host.env()
+    monkeypatch.setenv("LD_LIBRARY_PATH_ORIG", "/opt/x")
+    assert host.env()["LD_LIBRARY_PATH"] == "/opt/x" and "LD_LIBRARY_PATH_ORIG" not in host.env()

@@ -1,0 +1,16 @@
+GEM: KiCad RF schematic to circuit and openEMS EM simulation
+Licence: GPL-3.0-or-later (/usr/share/common-licenses/GPL-3); source: the GEM repository, commit @GEM@.
+
+This package contains programs and libraries of other authors; only library search paths and debug
+information were changed. Their licence texts are in the folder licenses/.
+
+openEMS     GPL-3.0-or-later   https://github.com/thliebig/openEMS   commit @OPENEMS@
+CSXCAD      LGPL-3.0-or-later  https://github.com/thliebig/CSXCAD    commit @CSXCAD@
+fparser     LGPL-3.0           https://github.com/thliebig/fparser   commit @FPARSER@
+Qt 6, PySide6, Shiboken  LGPL-3.0  https://download.qt.io/official_releases/ ; shared libraries in
+            /usr/lib/gem-rf/_internal, which may be replaced by compatible versions
+Python 3.10 and its packages (NumPy, SciPy, Matplotlib, scikit-rf, Shapely with GEOS, h5py with HDF5, pandas, gdstk and
+            others): see licenses/
+System libraries of Ubuntu 22.04: see licenses/<package>.copyright; source packages at http://archive.ubuntu.com/ubuntu
+
+Whoever passes this package on must also offer the source code of the GPL and LGPL parts.

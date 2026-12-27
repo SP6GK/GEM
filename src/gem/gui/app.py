@@ -20,6 +20,7 @@ from pathlib import Path
 import numpy as np
 from PySide6 import QtCore, QtWidgets
 
+from .. import host
 from ..trace_colors import trace_color
 from ..units import Kind, UnitError, to_si
 from . import markers as mk
@@ -425,7 +426,7 @@ class App(QtWidgets.QMainWindow):
         self.progress = Progress(action, mode if action == "sim" else "circuit", -20.0 if self.var_fast.get() else end)
         self.job_lines = []
         cmd = self.job.command()
-        self.log("=== gem " + " ".join(shlex.quote(c) for c in cmd[4:]), "cmd")
+        self.log("=== gem " + " ".join(shlex.quote(c) for c in cmd[len(host.gem_command()):]), "cmd")
         if ov:
             self.log("overrides: " + " | ".join(ov), "info")
         try:
@@ -536,9 +537,9 @@ class App(QtWidgets.QMainWindow):
                 with tempfile.TemporaryDirectory() as tmp:
                     pdf = Path(tmp) / "sch.pdf"
                     subprocess.run(["kicad-cli", "sch", "export", "pdf", "-o", str(pdf), str(sch)],
-                                   check=True, capture_output=True, timeout=60)
+                                   check=True, capture_output=True, timeout=60, env=host.env())
                     subprocess.run(["pdftoppm", "-png", "-r", "150", "-singlefile", str(pdf), str(out / "schematic")],
-                                   check=True, capture_output=True, timeout=60)
+                                   check=True, capture_output=True, timeout=60, env=host.env())
                 self.q.put(("schimg", out / "schematic.png"))
             except Exception as e:                  # noqa: BLE001
                 self.q.put(("schimgerr", str(e)))
