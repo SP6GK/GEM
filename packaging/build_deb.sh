@@ -67,7 +67,7 @@ Version: $VER
 Architecture: amd64
 Section: electronics
 Priority: optional
-Maintainer: GEM project <gem@example.invalid>
+Maintainer: SP6GK <sp6gk@protonmail.com>
 Installed-Size: $(du -sk "$ROOT/usr" | cut -f1)
 Depends: libc6 (>= 2.35), libstdc++6 (>= 12), libgcc-s1, libglib2.0-0, libdbus-1-3, libfontconfig1, libfreetype6, libx11-6, libx11-xcb1, libxcb1, libxkbcommon0, libxkbcommon-x11-0, libegl1, libgl1, libwayland-client0, libwayland-cursor0, libwayland-egl1, zlib1g
 Recommends: kicad (>= 8), poppler-utils
