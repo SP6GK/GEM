@@ -2,6 +2,10 @@
 
 <img src="src/gem/gui/assets/logo.png" alt="GEM" width="240">
 
+[<img src="docs/images/video.jpg" alt="Video: from KiCad schematic to full-wave EM with GEM" width="720">](https://youtu.be/rNuVVgVvQyQ)
+
+▶ [Watch the demonstration on YouTube](https://youtu.be/rNuVVgVvQyQ)
+
 Draw a planar RF circuit in KiCad, then simulate it as a circuit (seconds) and with the openEMS field solver (minutes) from
 the same schematic. GEM generates the layout, the mesh, S-parameters and plots, and a KiCad footprint of the result.
 Default band DC–3 GHz, simple cases checked to 6 GHz.
@@ -16,6 +20,26 @@ Everything works from the graphical interface (`gem gui`) and from the command l
 comparisons between circuit and EM results are in the [design specification](docs/design-spec.md).
 
 **State:** version 0.1.0, developed and tested on Linux. Read [Accuracy and limits](#accuracy-and-limits) before you order a board.
+
+## Screenshots
+Interdigital bandpass filter on FR4 (example V17): circuit model (solid) and openEMS (dashed) in one plot.
+
+[![GEM main window with circuit and EM results](docs/images/gui_main.png)](docs/images/gui_main.png)
+
+<table>
+<tr>
+<td width="50%" valign="top"><a href="docs/images/gui_mesh.png"><img src="docs/images/gui_mesh.png" alt="EM mesh" width="400"></a><br>EM mesh, generated from the layout</td>
+<td width="50%" valign="top"><a href="docs/images/gui_fields.png"><img src="docs/images/gui_fields.png" alt="Surface current map" width="400"></a><br>Surface current in a rat-race coupler at 2 GHz (V20)</td>
+</tr>
+<tr>
+<td width="50%" valign="top"><a href="docs/images/gui_radiation.png"><img src="docs/images/gui_radiation.png" alt="3D gain pattern" width="400"></a><br>Radiation: gain of a 2.4 GHz Yagi antenna (V37)</td>
+<td width="50%" valign="top"><a href="docs/images/gui_matching.png"><img src="docs/images/gui_matching.png" alt="Transistor matching tool" width="400"></a><br>Transistor matching from load-pull data</td>
+</tr>
+<tr>
+<td width="50%" valign="top"><a href="docs/images/gui_filter.png"><img src="docs/images/gui_filter.png" alt="Filter wizard, response" width="400"></a><br>Filter wizard: hairpin bandpass, ideal and with losses</td>
+<td width="50%" valign="top"><a href="docs/images/gui_filter_layout.png"><img src="docs/images/gui_filter_layout.png" alt="Filter wizard, layout" width="400"></a><br>The layout of the same filter</td>
+</tr>
+</table>
 
 ## Installing the Linux package
 For Ubuntu 22.04, Linux Mint 21, Debian 12 and newer (amd64); tested on Ubuntu 24.04 and Mint 21. Python and openEMS are included.
