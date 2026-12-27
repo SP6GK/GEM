@@ -437,7 +437,7 @@ carry an SMD footprint so they can be placed and simulated in EM (D16).
     body alone can have more than a small part's ESL; the note says so.
   - Check (0603 between 8 mm 50 Ω lines, RO4350B 0.508 mm, sheet copper in both, 0.5–5 GHz, largest \|ΔS11\| circuit vs openEMS): synthetic
     file (10 pF, 0.12 Ω, 0.45 nH) 0.050; plain values 10 pF, ESR 0.5 Ω 0.066. The file reader is tested with synthetic files of all three
-    kinds, not yet with a manufacturer's file.
+    kinds; the user tried a manufacturer's `.s2p` in the matching tool and it works (2026-12-27).
 - **Geometry** (local frame): pin 1 at the outer edge of pad 1 (origin),
   axis +x; pad 1 x∈[0,PL], gap x∈[PL,PL+G], pad 2 x∈[PL+G,2PL+G]; pin 2 at
   x=2PL+G. Pins carry the pad width, so lines connect like to an MLIN; a
@@ -2163,8 +2163,8 @@ the lead.
   a warning with the width that keeps it below. BLP9G0722: 2.6 A, about 48 K on the 0.43 mm default line, 0.73 mm for 20 K.
 
 **DC block** (D47, M25), in series 3 mm from the Z0 port, on pads of the Z0 line's width:
-- *Capacitor values* (default 100 pF, 0603): capacitance, package (own choice, apart from the shunt capacitors), ESR (default 0.1 Ω, an assumption
-  to be replaced by the data sheet's value at the design frequency) and ESL beyond that of the body (default 0).
+- *Capacitor values* (default 100 pF, 0603): capacitance, package (own choice, apart from the shunt capacitors), ESR (default 0.1 Ω, user 2026-12-27;
+  better: the data sheet's value at the design frequency) and ESL beyond that of the body (default 0).
 - *S-parameter file* (§6.5): must cover the band. The schematic's value is the fitted capacitance; the export copies the file next to the
   schematic and refers to it by name. The report gives its impedance in the band.
 - *None*: the Z0 line ends at the port; with a DC feed a warning says that the supply voltage is on the port.
