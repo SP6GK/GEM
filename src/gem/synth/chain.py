@@ -310,11 +310,17 @@ def netlist(parts: list[Part], board: Board) -> str:
 
 
 def part_fields(p: Part) -> dict[str, str]:
-    """Extra symbol fields (chip parts: package, pad width)."""
+    """Extra symbol fields (chip parts: package, pad width, ESL, ESR, Touchstone file)."""
     if p.etype in LUMPED and p.params.get("Pkg"):
         out = {"Pkg": str(p.params["Pkg"])}
         if p.params.get("W"):
             out["W"] = fmt_value(p.params["W"], Kind.LENGTH)
+        if p.params.get("Ls"):
+            out["Ls"] = f"{p.params['Ls'] * 1e9:.4g}n"
+        if p.params.get("ESR"):
+            out["ESR"] = fmt_value(p.params["ESR"], Kind.RES)
+        if p.params.get("File"):
+            out["File"] = str(p.params["File"])
         return out
     return {}
 

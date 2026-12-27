@@ -1,4 +1,4 @@
-"""Transistor matching window (spec §18.6): load-pull table (spreadsheet grid), band, network options, source vias and substrate
+"""Transistor matching window (spec §18.1): load-pull table (spreadsheet grid), band, network options, source vias and substrate
 on the left; Smith chart (targets vs presented), estimates over the band, design table and layout on the
 right. The design runs in a worker thread (about half a minute)."""
 from __future__ import annotations
@@ -9,7 +9,7 @@ import numpy as np
 
 from ..synth import loadpull as L
 from ..synth import matching as M
-from ..units import Kind, UnitError, to_si
+from ..units import Kind, UnitError, parse_component_value, to_si
 from . import qt
 from .qt import Busy, Combo, Group, Var, button, check, entry
 from .toolwindow import ToolWindow
@@ -31,6 +31,7 @@ FIELDS = (("f1", "Band from", "1810MHz", "= to: single frequency"), ("f2", "to",
           ("sections", "Sections, input", "2", "1..4"), ("sections_out", "Sections, output", "1", "1..4"), ("z0", "Z0 [Ω]", "50", ""),
           ("wmin", "Min. line width", "", "blank: Z0 line width"), ("wmax", "Max. line width", "12mm", ""),
           ("lead_w", "Lead pad width", "", "blank: as section 1"), ("lead_l", "Lead pad length", "2mm", ""))
+DC_MODES = {"Capacitor values": "values", "S-parameter file": "file", "None": "none"}
 FEED_ENDS = {"Capacitor to a via": "cap", "Radial stub": "radial"}
 FEED_SHAPES = {"Straight": 0, "Meander, 2 runs": 2, "Meander, 4 runs": 4}
 VIAS = (("vias", "Number of vias", "20", "0: source ideally grounded"), ("via_d", "Diameter", "0.3mm", ""),
@@ -60,6 +61,21 @@ def parse_spec(v: dict[str, str], table: L.Table) -> M.MatchSpec:
             return float(text.strip().rstrip("Vv").replace(",", ".")) if text.strip() else None
         except ValueError:
             raise ValueError(f"supply voltage: '{text}' is not a number") from None
+
+    def dc_block():
+        mode = DC_MODES[v["dc"]]
+        if mode == "none":
+            return {"dc_block": None}
+        if mode == "file":
+            if not v["dc_file"].strip():
+                raise ValueError("DC block: choose an S-parameter file")
+            return {"dc_block": None, "dc_file": v["dc_file"].strip(), "dc_pkg": v["dc_pkg"]}
+        try:
+            c = parse_component_value(v["dc_c"].strip(), "capacitance")
+        except UnitError as e:
+            raise ValueError(f"DC block: {e}") from None
+        return {"dc_block": c, "dc_pkg": v["dc_pkg"], "dc_esr": q("dc_esr", Kind.RES, "DC block ESR", True) or 0.0,
+                "dc_esl": q("dc_esl", Kind.IND, "DC block ESL", True) or 0.0}
     f1 = q("f1", Kind.FREQ, "band")
     return M.MatchSpec(table, f1, q("f2", Kind.FREQ, "band", True) or f1, sections=n("sections", "input sections"),
                        sections_out=n("sections_out", "output sections"), style=STYLES[v["style"]], mix=float(v["mix"]) / 100, z0=q("z0", Kind.RES, "Z0"),
@@ -69,7 +85,7 @@ def parse_spec(v: dict[str, str], table: L.Table) -> M.MatchSpec:
                        lead_w=q("lead_w", Kind.LENGTH, "lead pad width", True), lead_l=q("lead_l", Kind.LENGTH, "lead pad length"),
                        bias=v["bias"] == "1",
                        bias_w=q("bias_w", Kind.LENGTH, "DC feed width", True), bias_end=FEED_ENDS[v["bias_end"]],
-                       bias_runs=FEED_SHAPES[v["bias_shape"]], vdd=volts(v["vdd"]), dc_block=100e-12 if v["dc"] == "1" else None, pkg=v["pkg"],
+                       bias_runs=FEED_SHAPES[v["bias_shape"]], vdd=volts(v["vdd"]), pkg=v["pkg"], **dc_block(),
                        wmin=q("wmin", Kind.LENGTH, "min. width", True), wmax=q("wmax", Kind.LENGTH, "max. width"))
 
 
@@ -93,7 +109,9 @@ class MatchWindow(ToolWindow):
 
     def build_panel(self):
         self.v = v = {k: Var(d) for k, _, d, _ in FIELDS + VIAS}
-        v |= {"style": Var(next(iter(STYLES))), "mix": Var("0"), "bias": Var("1"), "dc": Var("1"), "pkg": Var("0603"),
+        v |= {"style": Var(next(iter(STYLES))), "mix": Var("0"), "bias": Var("1"), "pkg": Var("0603"),
+              "dc": Var("Capacitor values"), "dc_c": Var("100p"), "dc_pkg": Var("0603"), "dc_esr": Var(f"{M.DC_ESR:g}"),
+              "dc_esl": Var(""), "dc_file": Var(""),
               "bias_w": Var(""), "bias_end": Var("Capacitor to a via"), "bias_shape": Var("Straight"), "vdd": Var("28")}
         a = Group("Load-pull table (datasheet)")
         self.grids = {g: qt.Grid(L.COLUMNS, L.cell_error, L.split_cells, wide=(1, 2)) for g in L.GOALS}
@@ -112,14 +130,31 @@ class MatchWindow(ToolWindow):
         for k, text, _, hint in FIELDS:
             b.row(text, entry(v[k]), hint)
         b.row("Networks", Combo(v["style"], STYLES))
-        b.row("Capacitors", Combo(v["pkg"], M.CAP_W))
+        b.row("Capacitor package", Combo(v["pkg"], M.CAP_W), "shunt and DC feed")
         sl = qt.QtWidgets.QSlider(qt.Qt.Horizontal)
         sl.setRange(0, 100)
         sl.valueChanged.connect(lambda x: v["mix"].set(str(x)))
         lb = qt.label("0 %")
         v["mix"].trace(lambda: lb.setText(v["mix"].get() + " %"))
         b.row("Load goal", qt.box(qt.label("power"), sl, qt.label("efficiency"), lb, stretch=False))
-        b.wide(check("DC-block capacitor (100 pF)", v["dc"], on="1", off="0"))
+        dcb = Group("DC-block capacitor (at the Z0 port)")
+        dcb.row("Model", Combo(v["dc"], DC_MODES))
+        path = entry(v["dc_file"])
+        path.setPlaceholderText(".s2p (series or shunt) or .s1p")
+        wd = {"values": [dcb.row("Capacitance", entry(v["dc_c"]))],
+              "file": [dcb.row("S-parameter file", qt.box(path, button("Browse…", self.pick_dc_file), stretch=False))]}
+        pkg = dcb.row("Package", Combo(v["dc_pkg"], M.CAP_W))
+        wd["values"] += [dcb.row("ESR", entry(v["dc_esr"]), "Ω, from the data sheet at your frequency"),
+                         dcb.row("ESL", entry(v["dc_esl"]), "blank: body on the board only")]
+
+        def modes():
+            mode = DC_MODES[v["dc"].get()]
+            for m, ws in wd.items():
+                for w in ws:
+                    w.setEnabled(m == mode)
+            pkg.setEnabled(mode != "none")
+        v["dc"].trace(modes)
+        modes()
         e = Group("DC feed (quarter-wave line at the lead)")
         e.wide(check("gate bias and drain supply feeds", v["bias"], on="1", off="0"))
         e.row("Line width", entry(v["bias_w"]), "blank: 80 Ω line")
@@ -136,7 +171,7 @@ class MatchWindow(ToolWindow):
             ex.append(button("Export && open output network", lambda: self.export(True)))
         d.wide(qt.box(self.b_run, *ex))
         self.pb = d.wide(Busy())
-        return [a, b, e, c, self.substrate_group(), d]
+        return [a, b, dcb, e, c, self.substrate_group(), d]
 
     # ---- load-pull table
     def set_table(self, text: str):
@@ -156,6 +191,11 @@ class MatchWindow(ToolWindow):
                 self.set_table(Path(p).read_text())
             except (OSError, ValueError) as e:
                 qt.error(self, self.TITLE, f"{p}: {e}")
+
+    def pick_dc_file(self):
+        p = qt.open_file(self, "S-parameters of the DC-block capacitor", self.start_dir, "Touchstone (*.s2p *.s1p *.S2P *.S1P);;All files (*)")
+        if p:
+            self.v["dc_file"].set(p)
 
     def save_table(self):
         p = qt.save_file(self, "Save load-pull table", self.start_dir, suffix=".txt")

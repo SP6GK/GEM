@@ -347,6 +347,7 @@
     (property "Datasheet" "" (at 170.18 101.6 0) (effects (font (size 1.27 1.27)) hide))
     (property "Pkg" "0603" (at 170.18 101.6 0) (effects (font (size 1.27 1.27)) hide))
     (property "W" "1.073mm" (at 170.18 101.6 0) (effects (font (size 1.27 1.27)) hide))
+    (property "ESR" "0.1Ohm" (at 170.18 101.6 0) (effects (font (size 1.27 1.27)) hide))
     (pin "1" (uuid "f38c08dd-f3aa-5190-bc5a-28e2c17d3f15")) (pin "2" (uuid "3fe7d00d-03e6-59eb-b6dd-4165c28e12d2"))
     (instances (project "V40_pa_lines_out" (path "/d7719a97-3b00-5245-8c53-10fa95e5400d" (reference "C1") (unit 1))))
   )

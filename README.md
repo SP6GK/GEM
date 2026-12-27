@@ -2,22 +2,43 @@
 
 <img src="src/gem/gui/assets/logo.png" alt="GEM" width="240">
 
-Draw a microstrip circuit in KiCad, then simulate it as a circuit and with
-openEMS (FDTD EM). Default band DC–3 GHz. Licence: GPLv3.
+Draw a planar RF circuit in KiCad, then simulate it as a circuit (seconds) and with the openEMS field solver (minutes) from
+the same schematic. GEM generates the layout, the mesh, S-parameters and plots, and a KiCad footprint of the result.
+Default band DC–3 GHz, simple cases checked to 6 GHz.
 
-Status: **M14** — schematic import, checking, layout generation, circuit
-simulation with closed-form and EM-characterised discontinuity models
-("hammerstad" set incl. gaps, curves and vias, checked against openEMS),
-multi-conductor coupled lines,
-chip R/L/C on SMD pads, and openEMS EM simulation, wideband (causal)
-FR4-type dielectric model in both, KiCad footprint export, GUI, and a filter
-wizard (see `docs/design-spec.md` §12).
+- **Lines:** microstrip, stripline and other layer stacks, grounded coplanar waveguide with via fences, coupled lines.
+- **Circuit models** for bends, tees, steps, gaps, vias and stubs, many of them fitted to openEMS; wideband causal FR4 model.
+- **EM simulation** with openEMS: automatic mesh and ports, current and field maps with animation, antenna patterns.
+- **Design tools:** filters, dividers and couplers, antennas, transistor matching from load-pull data, a line calculator.
+  Each writes a normal KiCad schematic.
 
-## Setup
-1. Python ≥ 3.10, KiCad ≥ 8 (`kicad-cli` on PATH), openEMS with Python bindings.
-2. `python3 -m venv .venv && .venv/bin/pip install -e ".[dev]"`
-3. In KiCad, add `kicad/gem_rf.kicad_sym` to the symbol library table as `gem_rf`
-   (the example projects already reference it via a project `sym-lib-table`).
+Everything works from the graphical interface (`gem gui`) and from the command line. The methods, the model sources and all
+comparisons between circuit and EM results are in the [design specification](docs/design-spec.md).
+
+**State:** version 0.1.0, developed and tested on Linux. Read [Accuracy and limits](#accuracy-and-limits) before you order a board.
+
+## Installing the Linux package
+For Ubuntu 22.04, Linux Mint 21, Debian 12 and newer (amd64); tested on Ubuntu 24.04 and Mint 21. Python and openEMS are included.
+KiCad ≥ 8 is needed to read schematics (`kicad-cli` on PATH; Ubuntu's own KiCad may be older, see kicad.org), poppler-utils for
+schematic previews.
+```
+sudo apt install ./gem-rf_0.1.0_amd64.deb      # remove: sudo apt remove gem-rf
+gem-rf gui
+```
+The program is in the application menu as GEM. The command is `gem-rf`, because `gem` belongs to RubyGems; everything else
+below applies with `gem-rf` in place of `gem`. In KiCad, add `/usr/share/gem-rf/kicad/gem_rf.kicad_sym` to the symbol
+libraries as `gem_rf`. The examples are read-only in `/usr/share/gem-rf`; copy them together with the library:
+`cp -r /usr/share/gem-rf ~/gem-rf`.
+
+## Installing from source
+1. Install KiCad ≥ 8 (`kicad-cli` on PATH) and Python ≥ 3.10.
+2. In the GEM folder: `python3 -m venv .venv && .venv/bin/pip install -e ".[dev]"`. This gives circuit simulation, layout and all
+   design tools; start with `.venv/bin/gem gui`.
+3. For EM simulation, build [openEMS](https://docs.openems.de) and install its Python packages `CSXCAD` and `openEMS` into the same
+   `.venv`. GEM is tested with openEMS v0.37.0-87-gccb4472; the engines `newcpu` and `gpu` need such a recent version.
+4. In KiCad, add `kicad/gem_rf.kicad_sym` to the symbol library table as `gem_rf` (the examples already refer to it).
+
+Tests: `.venv/bin/python -m pytest -q`. Debian package: `packaging/build_deb.sh` (→ `dist/`; needs openEMS in `.venv`, dpkg-deb, strip).
 
 ## Drawing a circuit
 - Place an `MSUB` (substrate), optionally `SP` (sweep), and `PORT`s (`Num=1`, …).
@@ -33,16 +54,20 @@ wizard (see `docs/design-spec.md` §12).
   Microstrip elements: MLIN, MBEND, MCURVE, MTAPER, MSTEP, MOPEN, MGAP, MTEE,
   MCROSS, MCLIN, MCLIN3…MCLIN24 (N coupled lines, e.g. `W=1mm, S=0.5mm, S2=1mm,
   L=10mm`; line k = pins 2k−1/2k), MRSTUB, MVIA (parameters: spec §6.2).
-  Bare numbers: lengths in mm, frequencies in MHz.
+  Bare numbers: lengths in mm, frequencies in MHz. `gem list [TYPE]` prints all elements and parameters.
+- Stripline and other layers: `STACKUP` instead of `MSUB`, elements `S…` with `Layer=` (spec §5.2, §6.7). Grounded
+  coplanar waveguide: elements `CPW…` with side grounds and via fence (spec §6.8). Antennas: `PATCH`, `DIPOLE`,
+  `BOWTIE`, `YAGI`, `LPDA` (spec §6.6).
 - Chip R/L/C (gem_rf or KiCad `Device` symbols, value like `100`, `1p`, `10n`)
   get an SMD footprint (0603 by default, or from the KiCad Footprint field;
-  fields `Pkg`, `W`, `Ls`) and are simulated in EM as lumped elements across
-  their pads (spec §6.5). Connect a part to a line junction through an MTEE
+  fields `Pkg`, `W`, `Ls`, for capacitors also `ESR`) and are simulated in EM as lumped elements across
+  their pads (spec §6.5). `File=part.s2p` on a capacitor uses the manufacturer's S-parameters instead: as measured in the
+  circuit simulation, as a fitted series R-L-C in EM. Connect a part to a line junction through an MTEE
   branch and to ground through an MVIA.
 - Layout starts at PORT 1 heading +x; only bends and tees change direction
   (`Angle=+90` = left turn, `Flip=1` mirrors tees/coupled lines).
 
-## Usage
+## Command line
 ```
 gem check examples/V5_branchline/V5_branchline.kicad_sch
 ```
@@ -78,7 +103,36 @@ EM shows the layout preview, writes `mesh_xy.png`, asks for confirmation
 `--fast` gives a coarse smoke run, `--show-mesh` opens the mesh view.
 Optional `EMSETUP` symbol: `MeshRes`, `Margin`, `AirTop`, `Boundary`, `EndCrit`,
 `MaxTS`, `Metal` (`sheet` default, `thick` = extruded copper), `Losses`,
-`Excite`, `Ftand`, `GapCells` (spec §8.6).
+`Excite`, `Ftand`, `GapCells`, `Engine` (spec §8.6).
+
+## EM solver engine
+| Engine | What it is |
+|---|---|
+| `standard` (default) | the multithreaded CPU engine of openEMS |
+| `newcpu` | the newer CPU engine of openEMS: 2–7 times faster in our tests with the same results. openEMS calls it experimental |
+| `gpu` | graphics card, needs a plugin (below) |
+
+Choose it with `--engine`, in the EM settings of the GUI or with `Engine=` in `EMSETUP`. If the engine cannot run, GEM warns and uses the
+standard one. On an i5-12600K a GTX 1060 was faster than `newcpu` only on small boards, but it leaves the CPU free (spec §8.5).
+
+### Adding the GPU plugin
+The plugin is not part of GEM or of its package: it contains parts of NVIDIA's CUDA runtime, whose licence does not fit openEMS' GPL
+for distribution. You can build it for your own use (tested with a GTX 1060; needs an NVIDIA driver, git, CMake ≥ 3.24 and a C++ compiler).
+A plugin works only with the openEMS build it was made for, so this needs GEM installed from source with an openEMS you built yourself; it
+does not work with the Linux package.
+
+1. Keep the openEMS sources from which you built the installed openEMS.
+2. Build the plugin. The script downloads about 55 MB (NVIDIA CUDA 12.6 parts under NVIDIA's licence, AMD's HIP headers) into `build/gpu`,
+   needs no root rights and does not change openEMS:
+   ```
+   OPENEMS_SRC=~/openEMS-Project OPENEMS_PREFIX=~/opt/openEMS tools/build_gpu_plugin.sh ~/openems-gpu
+   ```
+   `OPENEMS_SRC` is the folder with the source trees, `OPENEMS_PREFIX` the folder in which openEMS is installed.
+3. Tell openEMS where it is, for example in `~/.profile`: `export OPENEMS_PLUGIN_PATH=~/openems-gpu`
+4. Check: `gem sim --em --engine gpu --fast --yes examples/V1_mlin50/V1_mlin50.kicad_sch` must not print a warning that the GPU is not usable.
+
+Build the plugin again after every openEMS update. AMD cards are supported by openEMS
+through ROCm, but this is not tested with GEM.
 
 ## GUI
 ```
@@ -152,6 +206,38 @@ gem coupler --type wilkinson --f0 1GHz --weights 1,2,2,1
 gem coupler --type coupled --f0 2GHz --coupling 15 --sub-from board.kicad_sch
 ```
 
+## Antenna wizard
+**Antenna…** in the top bar, or `gem antenna --gui`: inset-fed patch, printed dipole, bow-tie, Yagi and log-periodic array. The
+closed-form design can be tuned on EM runs (`--tune-em`); the *Radiation* tab shows patterns, gain and efficiency (spec §16).
+```
+gem antenna --list
+gem antenna --type patch --f0 2.4GHz -o designs
+gem sim --em designs/patch_2p4GHz/patch_2p4GHz.kicad_sch
+```
+
+## Transistor matching
+**Matching…** in the top bar, or `gem match --gui`: input and output networks for a power transistor from the load-pull table of its
+data sheet, over a band (spec §18).
+- Networks of rectangular line sections (default), lines with shunt capacitors, or lines with open stubs; 1–4 sections per side.
+- Quarter-wave DC feed with capacitor or radial stub, straight or meandered; source vias are part of the design.
+- DC-block capacitor: value, package, ESR and ESL, or the manufacturer's S-parameter file (`.s2p` in series or shunt
+  connection, `.s1p`), or no capacitor. An S-parameter file is copied next to the exported schematic.
+
+Load-pull table, one line per frequency (P, gain and efficiency are optional): `1840 ; 1.6 - j5.8 ; 3.0 - j1.2 ; 44 ; 19.6 ; 62.6`
+for f [MHz] ; Zs ; Zl ; P [W] ; gain [dB] ; efficiency [%]. Zs and Zl are the impedances the board presents to the transistor.
+```
+gem match --table loadpull.txt --f 1810MHz-1880MHz --sections 2 --sections-out 1 --vias 20 --sub "Er=3.66, H=0.508mm, TanD=0.0037" -o designs
+gem match --table loadpull.txt --f 1840MHz --dc-block 33p --dc-pkg 0402 --dc-esr 0.08 --no-write
+gem match --table loadpull.txt --f 1840MHz --dc-file GRM_100p.s2p -o designs
+```
+Power and gain are estimates from the table; GEM has no nonlinear simulation and does not check stability.
+
+## Line calculator
+**TX line…** in the top bar, or `gem txline`: width from impedance and back, length from phase, for microstrip, stripline and CPWG.
+```
+gem txline --type microstrip --z0 50 --f 2GHz --e 90 --sub "Er=4.4, H=1.6mm"
+```
+
 ## Overrides and plot options
 Any schematic value can be changed for one run without editing the schematic:
 ```
@@ -162,19 +248,32 @@ gem sim --traces S21,S11 --plots db,gd --funit GHz --plot-fmax 4GHz ...
 `--set 'TARGET: Key=value, ...'` takes SP, EM, SUB (the only substrate), a
 substrate or an element reference. Shortcuts: `--fstart --fstop --points
 --step --model --metal --mesh-res --gap-cells --via-cells --losses --excite --end-crit
---ftand --out`. `gem list [TYPE]` prints every element's parameters.
+--ftand --engine --fields --out`. `gem list [TYPE]` prints every element's parameters.
 
 ## Examples
-`examples/V1…V13` are the validation cases (spec §11), generated by
-`tools/gen_examples.py`; V12 is a 1 GHz Wilkinson divider with a 0603
-100 Ω resistor. V1, V2, V3, V6, V7 and V13 (2.5 GHz stepped-impedance
-low-pass on 0.8 mm FR4) use the wideband FR4 substrate and run to 6 GHz.
-V14–V17 (hairpin bandpass, open-stub lowpass, edge-coupled bandpass,
-interdigital bandpass) were generated by the filter wizard; in EM the
-edge-coupled filter matches the circuit model within 1 % and the open-stub
-lowpass is 5.8 % low in cutoff (tee width ratio 18, spec §13 Q10). V14 was
-redesigned in M12 (one coupled block, curved U-turns); the EM results of V14
-and V17 are in spec §11. V18–V22 (Wilkinson, branch-line, rat-race, compensated
-10 dB coupler, 1:4 Wilkinson tree at 2 GHz) were generated by the coupler wizard
-(`tools/gen_examples.py --couplers`; EM results in spec §15.7).
-`tools/validate_models.py` compares both model sets with the EM results.
+`examples/V1…V40` are the validation cases; spec §11, §15.7, §16 and §18 compare their circuit and EM results.
+
+| Examples | Content |
+|---|---|
+| V1–V13 | lines, stubs, bends, gap, couplers, via, radial stub, taper, Wilkinson divider with chip resistor, low-pass to 6 GHz |
+| V14–V17 | filter wizard: hairpin, open-stub low-pass, edge-coupled, interdigital |
+| V18–V22 | coupler wizard: Wilkinson, branch-line, rat-race, compensated coupler, 1:4 tree |
+| V23–V25, V36–V38 | antennas: patch, dipoles, bow-tie, Yagi, log-periodic |
+| V26–V33 | stripline, broadside coupler, layer transition, grounded coplanar waveguide |
+| V34, V35, V39, V40 | transistor matching with capacitors and with lines only |
+
+`tools/gen_examples.py` generates them, `tools/validate_models.py` compares the model sets with the EM results.
+
+## Accuracy and limits
+- The circuit models are compared with openEMS, not with measured boards. Resonances of the simple cases agree within about
+  1–2 %. Known larger differences: the match of the Wilkinson dividers V18 and V22 is centred about 8 % lower in EM, and the coupling peak
+  of the compensated coupler V21 about 28 % lower (spec §13 Q13, Q14).
+- Simulate the final layout in EM. If in doubt, repeat with a finer mesh (`--mesh-res`) and with `--metal thick`.
+- Microstrip copper is an infinitely thin sheet in EM by default, the ground plane is infinite except for antennas, and surface roughness is not
+  modelled.
+- Capacitors have no loss unless you enter an `ESR`. Large lossless capacitors can ring in EM (spec §18.3).
+- Not available: nonlinear simulation, thermal simulation, components inside packages, Windows and macOS packages.
+
+## Licence
+GPL-3.0-or-later, see [LICENSE](LICENSE). openEMS (GPL), CSXCAD (LGPL), Qt / PySide6 (LGPL), scikit-rf and the other libraries keep their own
+licences; the Linux package lists them in `/usr/share/doc/gem-rf`.

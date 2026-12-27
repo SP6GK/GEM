@@ -637,7 +637,7 @@ def cmd_match(args) -> int:
     from .synth import matching as M
     from .synth import mstrip
     from .synth import report as R
-    from .units import Kind, to_si
+    from .units import Kind, parse_component_value, to_si
     if args.gui:
         from .gui.match_wizard import run
         return run()
@@ -654,7 +654,10 @@ def cmd_match(args) -> int:
                            via_pitch=mm(args.via_pitch), via_rows=args.via_rows,
                            ls=float(to_si(args.ls, Kind.IND)) if args.ls else None, lead_w=mm(args.lead_w), lead_l=mm(args.lead_l),
                            bias=not args.no_bias, bias_w=mm(args.bias_w), bias_end=args.bias_end,
-                           bias_runs=args.bias_runs, vdd=args.vdd, dc_block=None if args.no_dc_block else 100e-12, pkg=args.pkg,
+                           bias_runs=args.bias_runs, vdd=args.vdd, pkg=args.pkg,
+                           dc_block=None if args.no_dc_block else parse_component_value(args.dc_block, "capacitance"),
+                           dc_file=args.dc_file, dc_pkg=args.dc_pkg, dc_esr=args.dc_esr,
+                           dc_esl=float(to_si(args.dc_esl, Kind.IND)) if args.dc_esl else 0.0,
                            wmin=mm(args.wmin), wmax=mm(args.wmax))
         sides = M.SIDES if args.side == "both" else (args.side,)
         d = M.design(spec, sub, sides, progress=lambda m: print(m, file=sys.stderr, flush=True))
@@ -685,12 +688,12 @@ def main(argv: list[str] | None = None) -> int:
     og.add_argument("--step", help="sweep step (SP Step)")
     og.add_argument("--model", choices=("hammerstad", "ideal"), help="circuit model set (SP Model)")
     og.add_argument("--metal", choices=("sheet", "thick"), help="EM copper model (EMSETUP Metal; default sheet)")
-    og.add_argument("--mesh-res", help="EM cells per wavelength (EMSETUP MeshRes)")
-    og.add_argument("--gap-cells", help="EM cells across narrow gaps (EMSETUP GapCells)")
-    og.add_argument("--via-cells", help="EM cells across a via drill (EMSETUP ViaCells)")
     og.add_argument("--engine", choices=("standard", "newcpu", "gpu"),
                     help="openEMS solver engine (EMSETUP Engine): newcpu is the newer, faster CPU engine; gpu needs an "
                          "openEMS GPU plugin and falls back to standard")
+    og.add_argument("--mesh-res", help="EM cells per wavelength (EMSETUP MeshRes)")
+    og.add_argument("--gap-cells", help="EM cells across narrow gaps (EMSETUP GapCells)")
+    og.add_argument("--via-cells", help="EM cells across a via drill (EMSETUP ViaCells)")
     og.add_argument("--losses", choices=("0", "1"), help="EM losses (EMSETUP Losses)")
     og.add_argument("--excite", help="EM excited ports, 'all' or '1,2' (EMSETUP Excite)")
     og.add_argument("--end-crit", help="EM energy end criterion in dB (EMSETUP EndCrit)")
@@ -859,8 +862,15 @@ def main(argv: list[str] | None = None) -> int:
                     help="RF short at the end of the DC feed: capacitor to a via (default) or radial stub")
     mt.add_argument("--bias-runs", type=int, default=0, choices=(0, 2, 4), help="meander of the DC feed: number of runs (0: straight)")
     mt.add_argument("--vdd", type=float, help="drain supply voltage: checks the DC current of the drain feed")
-    mt.add_argument("--no-dc-block", action="store_true", help="no series DC-block capacitor")
-    mt.add_argument("--pkg", default="0603", choices=("0402", "0603", "0805"), help="capacitor package")
+    dc = mt.add_mutually_exclusive_group()
+    dc.add_argument("--dc-block", default="100p", metavar="C", help="DC-block capacitor at the Z0 port (default 100p)")
+    dc.add_argument("--dc-file", metavar="FILE", help="S-parameter file of the real DC-block capacitor (.s1p, .s2p) instead of "
+                                                      "value, ESR and ESL; copied next to the schematics")
+    dc.add_argument("--no-dc-block", action="store_true", help="no DC-block capacitor")
+    mt.add_argument("--dc-pkg", choices=("0402", "0603", "0805"), help="its package (default: as --pkg)")
+    mt.add_argument("--dc-esr", type=float, default=0.1, help="its ESR [ohm] (default 0.1)")
+    mt.add_argument("--dc-esl", help="its inductance beyond that of the body on the board, e.g. 0.1nH (default 0)")
+    mt.add_argument("--pkg", default="0603", choices=("0402", "0603", "0805"), help="package of the other capacitors")
     mt.add_argument("--z0", type=float, default=50.0)
     mt.add_argument("--sub", help="substrate parameters (default 'Er=4.4, H=1.6mm, T=35um, TanD=0.02')")
     mt.add_argument("--sub-type", default="MSUB", choices=("MSUB", "MSUBW"))

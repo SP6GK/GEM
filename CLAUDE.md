@@ -96,6 +96,14 @@ tell the user.
 - EM threads per run: environment variable `GEM_EM_THREADS` (default all). On this machine (i5-12600K) openEMS is limited by cache and
   memory bandwidth, not cores: run cases one after another with 8 threads (small case 370 MC/s; 4 side by side with 3 threads 112 in
   total; a 1.6 Mcell board 100). Never SIGSTOP a run started with `&` + `wait`: the shell exits and the run is lost.
+- EM solver engines (M24, spec §8.5): `gem.em.engine.run_fdtd` is the only place that calls `fdtd.Run` for a simulation; `--engine
+  standard|newcpu|gpu`. GPU plugin: `tools/build_gpu_plugin.sh OUT_DIR`, then `OPENEMS_PLUGIN_PATH=OUT_DIR`. The end criterion is
+  checked every few seconds of run time: compare engines or meshes at equal timesteps (`--set 'EM: MaxTS=…, EndCrit=-200'`).
+- Capacitors (M25, spec §6.5, §18.3): `C` has `ESR` and `File` (Touchstone of the real part, `gem.circuit.measured`: circuit = measured
+  impedance, EM = fitted series R-L-C via `layout_params`). An element's `layout_params` may return `_notes` (list of texts): the placer reports them.
+  Matching tool: `--dc-block/--dc-pkg/--dc-esr/--dc-esl`, `--dc-file`, `--no-dc-block`. A lossless 100 pF chip rings inside its EM model
+  (1.92 GHz in V39/V40): give large capacitors an ESR.
+- The GPU plugin must not be committed, packaged or published (CUDA runtime inside, D46); `build/` is ignored by git.
 - `report.lossless()` keeps Er(f) of an MSUBW only for direct circuit calls; through a netlist the
   MSUBW is rebuilt from its text (TanD=0 -> no dispersion). Check wizard designs on an MSUB with Er(f0).
 - Filter wizard (M11, spec §14): `gem.synth` (prototype, mstrip, chain, filter, lowpass/highpass/bandpass/bandstop,
@@ -166,6 +174,9 @@ tell the user.
   its admittance over frequency, not by a board's notch: stub and tee errors can cancel (V9 did).
 - MCURVE EM characterisation (~5.5 h): `.venv/bin/python tools/curve_sweep.py docs/data/curve_em_sheet.json`,
   then `tools/curve_sweep.py --emit docs/data/curve_em_sheet.json src/gem/circuit/curve_table.py`.
+- Linux package (M23, spec §19): `packaging/build_deb.sh [OUT_DIR]` → `dist/gem-rf_<version>_amd64.deb` (~3 min; tests:
+  `SKIP_FREEZE=1 DEB_COMPRESS="-Zgzip -z1"`, ~15 s). Child processes and host programs go through `gem.host` (`gem_command()`,
+  `env()`); a new external program must use `host.env()`. New data files or dynamic imports: add them to `packaging/gem-rf.spec`.
 - Render a schematic for visual review: `kicad-cli sch export pdf` then
   `pdftoppm -png` (SVG→PNG via ImageMagick garbles KiCad text).
 

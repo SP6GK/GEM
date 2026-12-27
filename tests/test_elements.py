@@ -69,7 +69,7 @@ def test_pin_widths():
 def test_lumped():
     assert REGISTRY["R"].resolve_params({"_value": "4k7"}) == {"R": 4700.0, "Pkg": "0603", "Ls": 0.0}
     p = REGISTRY["C"].resolve_params({"_value": "0.5p", "Pkg": "0805", "Ls": "0.4n", "W": "1.2mm"})
-    assert p == pytest.approx({"C": 0.5e-12, "Pkg": "0805", "Ls": 0.4e-9, "W": 1.2e-3})
+    assert p == pytest.approx({"C": 0.5e-12, "Pkg": "0805", "Ls": 0.4e-9, "ESR": 0.0, "W": 1.2e-3})
     with pytest.raises(ParamError):
         REGISTRY["R"].resolve_params({"_value": "100", "Pkg": "0201"})
     with pytest.raises(ParamError):

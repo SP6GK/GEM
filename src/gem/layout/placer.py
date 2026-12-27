@@ -15,7 +15,7 @@ from shapely import set_precision, unary_union
 from shapely.geometry.base import BaseGeometry
 
 from ..design import Design, Substrate
-from ..diagnostics import Diagnostic, error, warning
+from ..diagnostics import Diagnostic, error, info, warning
 from ..elements import REGISTRY, Category, ParamError
 from .geometry import LocalGeometry, PinFrame, Via, angle_diff, wrap
 
@@ -103,10 +103,13 @@ def place(design: Design, closures: list | None = None) -> tuple[Layout | None, 
         return None, [error(None, "layout needs a connected PORT with Num=1")]
 
     local: dict[str, LocalGeometry] = {}
+    notes: list[Diagnostic] = []            # remarks of the elements about their EM model
     for e in design.elements:
         try:
             cls_ = REGISTRY[e.type]
-            local[e.ref] = cls_.geometry(cls_.layout_params(e.params, design, e.subst))
+            lp = cls_.layout_params(e.params, design, e.subst)
+            notes += [info(e.ref, t) for t in lp.get("_notes", ())]
+            local[e.ref] = cls_.geometry(lp)
         except ParamError as ex:
             diags.append(error(e.ref, str(ex)))
     if diags:
@@ -197,7 +200,7 @@ def place(design: Design, closures: list | None = None) -> tuple[Layout | None, 
                     set_precision(unary_union(bpolys), GRID) if bpolys else None,
                     {k: set_precision(unary_union(v), GRID) for k, v in sorted(by_layer.items())}, layout_vias)
     diags += _overlaps(design, elements)
-    return layout, diags
+    return layout, notes + diags
 
 
 def _resolve_layers(design: Design, elements: list[PlacedElement], subst) -> list[Diagnostic]:

@@ -1,12 +1,12 @@
 # GEM — Design Specification
 
-Status: **draft v0.2** (2026-11-26) — reviewed; M0 in progress.
+Status: **version 0.1.0, release preparation** (2026-12-27); implemented milestones: §12. The README is the user's introduction.
 Working name **GEM** (package/CLI `gem`). Licence: **GPLv3**.
 
 ## 1. Goal
 
-An external command-line tool that takes a **KiCad schematic** of a planar RF
-circuit (microstrip first, coplanar later) and:
+An external tool (command line and GUI) that takes a **KiCad schematic** of a planar RF
+circuit (microstrip, stripline, grounded coplanar waveguide, printed antennas) and:
 
 1. parses it into a front-end-independent **Design model**,
 2. runs a **circuit simulation** (closed-form models, seconds),
@@ -22,8 +22,9 @@ substrate (§11).
 ### Non-goals (v1)
 - Own schematic editor (KiCad is the front end).
 - Nonlinear / harmonic-balance simulation, active device models.
-- Lumped components *inside* an EM run (planned: EM–circuit co-simulation, §9).
-- Multilayer stackups, stripline, CPW (planned, §12).
+- EM–circuit co-simulation (§9). Chip R/L/C are in the EM run as lumped elements since M7 (§6.5).
+
+Multilayer stackups, stripline and grounded CPW were non-goals at first and came with M19 and M20.
 
 ## 2. Decisions taken
 
@@ -68,6 +69,10 @@ substrate (§11).
 | D43 | DC feed of the matching networks (M22b) | Quarter-wave line at the lead, labelled in the layout with the point where the supply connects; line width selectable (default 80 Ω); RF short by a capacitor to a via (default) or a **radial stub**; straight or **meandered** at the same electrical length; the drain feed's DC current is checked (user 2026-12-25) |
 | D39 | Milestone order | M19b (EM tables, stripline and CPWG discontinuities) first, then M22 (matching tool), then M21 (antennas part 2) (user 2026-12-23) |
 | D40 | CPWG step geometry (M19b) | The narrow side's side grounds are pulled back by its own slot width, so the end face of the wide strip has a slot in front of it; no taper. Butting the sections shorted the wide strip to the ground whenever W_wide/2 ≥ W_narrow/2 + S (user 2026-12-24) |
+| D44 | Linux package (M23) | `.deb` for amd64 with GEM, Python and openEMS frozen by PyInstaller (user 2026-12-26: .deb or AppImage). Not an AppImage: KiCad needs the symbol library at a fixed path, and an AppImage is mounted at a changing one. Command and package name `gem-rf`, since `gem` is RubyGems |
+| D45 | EM solver engine (M24) | Selectable: openEMS' standard CPU engine (default), its newer CPU engine, or a GPU (user 2026-12-26: "maybe add this as an option in the settings"). A chosen engine that cannot run falls back to the standard one with a warning, never stops the job. `standard` stays the default while openEMS calls the new engine experimental (user 2026-12-27) |
+| D46 | GPU plugin (M24) | Not shipped and not installed by GEM; the README tells users how to build it. User 2026-12-27: ship only what can be published under a free licence. The compiled plugin contains NVIDIA's CUDA runtime (static); the CUDA licence (1.2, item 5) forbids use that would put it under an open-source licence, openEMS is GPL-3.0. Own reading of the licences, not legal advice. The sources and the build script can be published |
+| D47 | DC block of the matching networks (M25) | Selectable: value with package, ESR and ESL; S-parameter file of the real part; or none (user 2026-12-27). ESR and file are parameters of the `C` element, so that both simulations and every schematic can use them (§6.5, §18.3) |
 | D41 | GUI toolkit | Qt (PySide6-Essentials, LGPL) replaces tkinter: dark theme, orange accent (user 2026-12-24); settings column left, plots right in every window, logo only as icon, splash screen and in documentation (user 2026-12-25). A deliberate exception to "no heavy frameworks"; only `gem/gui/` imports it, the CLI and the engines do not |
 | D23 | Via model (M13) | EM-characterised: Goldfarb–Pucel × k(W/H, D/H) of the line attached to the via, from an openEMS table (§9.1); EM mesher refines the drill and pad (ViaCells, §8.3) (user 2026-11-29) |
 | D22 | Hairpin U-turns (M12) | Curved (one 180° `MCURVE`, EM-characterised) instead of two square `MBEND`s: the Gupta square-corner model has no length and decides a hairpin's centre frequency (V14 +4.1 % vs EM; centreline model −8.7 %). The EM-characterised MBEND table (user 2026-11-29; §13 Q11) exists since M16c; hairpins keep the curves |
@@ -204,7 +209,7 @@ Top bar and page "Simulation":
 - **Substrate:** reference, model MSUB/MSUBW (`Type=` override), Er, H, T,
   TanD, Fref (MSUBW).
 - **Simulation:** Circuit / EM / Circuit + EM.
-- **EM simulation:** entries MeshRes, GapCells, EndCrit, MaxTS, Margin,
+- **EM simulation:** Solver engine (§8.5), entries MeshRes, GapCells, EndCrit, MaxTS, Margin,
   AirTop, Ftand (blank = default); drop-downs Metal, Boundary, Excite
   (editable); check boxes Losses, Fast smoke mode; "Save EM fields (3D results)" check box with a
   frequency entry (blank = sweep centre) → `EM: Fields=…` (§8.7); "Save field animations (GIF, one
@@ -359,7 +364,7 @@ local x-axis (swaps left/right) — the only handedness control.
 | `MCLIN3`…`MCLIN24` | 1..2N | W (all lines) / W1..WN, S (all gaps) / S1..S(N−1), **L**, Flip=0 | N rectangles | multi-conductor lines: MoM capacitance matrices + modal MTL, per-mode KJ dispersion (§9.2) |
 | `MVIA` | 1 | **D** (drill), Pad=2·D | pad + PEC cylinder to ground | Goldfarb–Pucel L × EM factor k(W/H, D/H) of the attached line (hammerstad, M13, §9.1); Goldfarb–Pucel L (ideal) |
 | `TLIN` | 1,2 | **Z**, **E** (deg), **F** | **not allowed in layout/EM** | ideal line |
-| `R`/`L`/`C` | 1,2 | KiCad value; fields Pkg=0603 (0402/0603/0805/1206/none, or from the KiCad Footprint field), W (pad width), Ls (ESL), Subst | two pads + body across the gap (§6.5); Pkg=none: circuit-only | pad MLIN – [component ∥ pad-gap π] – pad MLIN; EM: openEMS lumped element (§6.5) |
+| `R`/`L`/`C` | 1,2 | KiCad value; fields Pkg=0603 (0402/0603/0805/1206/none, or from the KiCad Footprint field), W (pad width), Ls (ESL), Subst; C also ESR, File | two pads + body across the gap (§6.5); Pkg=none: circuit-only | pad MLIN – [component ∥ pad-gap π] – pad MLIN; EM: openEMS lumped element (§6.5) |
 | `PATCH` | 1 | **W**, **L**, **Wf**, Inset=0, Gap=Wf/2 (notch) | patch with inset notch and feed strip; pin 1 at the patch edge | transmission-line model (§6.6); needs a ground plane |
 | `DIPOLE` | 1 (gap) | **L** (tip to tip), **W**, Gap=W | two strips along local y, gap port at the centre | induced EMF, printed-strip εeff (§6.6); Ground=none |
 | `SNP` (S1P…S4P) | 1..N (ground implicit) | **File** | **not allowed in EM (v1)** | Touchstone, interpolated |
@@ -421,6 +426,18 @@ carry an SMD footprint so they can be placed and simulated in EM (D16).
   pads 0.8×0.95 mm, gap 0.85 mm); body width 0.5/0.8/1.25/1.6 mm.
   `W=` overrides the pad width (e.g. full line width). `Ls=` adds a series
   inductance (ESL), default 0. `Pkg=none`: ideal, circuit-only.
+- **Loss and measured parts (C only, M25; `gem.circuit.measured`):** `ESR=` is a series resistance, default 0. `File=` names a Touchstone file
+  of the real part (relative to the schematic); it replaces value, ESR and Ls.
+  - Accepted: 2-port with the part in series or as shunt to ground (told apart by S11 + S21 = 1 or S21 − S11 = 1) and 1-port to ground.
+    Only the impedance between the terminals is used: B or 1/C of the ABCD matrix; stray elements at the ports of the 2-port are dropped.
+  - Circuit: the impedance as measured, interpolated; outside the file's range a series R-L-C fit, with a note. The file is taken to include the
+    inductance of the component body, so the body strip (below) adds none; its capacitance stays.
+  - EM: a series R-L-C fitted over 0.1–1 × f_stop, weighted by the effect on a 50 Ω line; a note gives the values and the largest error. The
+    lumped element gets the fitted ESL less the inductance L′·gap that the body has in the EM model anyway, at least 0. On thick substrates the
+    body alone can have more than a small part's ESL; the note says so.
+  - Check (0603 between 8 mm 50 Ω lines, RO4350B 0.508 mm, sheet copper in both, 0.5–5 GHz, largest \|ΔS11\| circuit vs openEMS): synthetic
+    file (10 pF, 0.12 Ω, 0.45 nH) 0.050; plain values 10 pF, ESR 0.5 Ω 0.066. The file reader is tested with synthetic files of all three
+    kinds, not yet with a manufacturer's file.
 - **Geometry** (local frame): pin 1 at the outer edge of pad 1 (origin),
   axis +x; pad 1 x∈[0,PL], gap x∈[PL,PL+G], pad 2 x∈[PL+G,2PL+G]; pin 2 at
   x=2PL+G. Pins carry the pad width, so lines connect like to an MLIN; a
@@ -794,18 +811,45 @@ layout's (V6: 0.0015 mm² from the via circle's polygon).
 - Designs with via fences use the CFL timestep (`SetTimeStepMethod(1)`): openEMS' default estimate is 4×
   too small at the posts (V33 8.6e-15 s instead of 3.3e-14 s; V31 results equal within 4e-5).
 - `GEM_EM_THREADS` limits the threads per run (default: all).
+- Solver engine: see "Solver engines" below.
 - End criterion −40 dB energy decay (default), max timesteps cap with a
   **non-convergence warning** in results.
 - `Excite=all` (default): one run per port → full S-matrix. `Excite=1`: only
   the first column (faster for 2-ports when reciprocal/symmetric).
 - Runs in `<name>.gem/em/port_<n>/`; uses all CPU cores.
 
+**Solver engines (M24, D45; `gem.em.engine`)**, `EMSETUP Engine`, CLI `--engine`, GUI "Solver engine":
+- `standard` (default): openEMS' multithreaded SSE engine. `newcpu`: openEMS' newer CPU engine (AVX2 where the processor has it,
+  several timesteps per pass through the memory); openEMS calls it experimental. `gpu`: openEMS' GPU plugin.
+- An engine that cannot run (no plugin, no graphics card, no such engine in an older openEMS) is replaced by `standard` for this
+  and the remaining ports, with the reason as a warning. If openEMS cannot set the model up at all, the run stops with an error.
+- GPU plugin: `tools/build_gpu_plugin.sh OUT_DIR` builds it for NVIDIA cards (tested: GTX 1060). openEMS looks for it in
+  `OPENEMS_PLUGIN_PATH` and in `<openEMS>/lib/openEMS/plugins`, and accepts it only from the same build of openEMS.
+- All engines solve the same equations. Benchmark (2026-12-27, i5-12600K, GTX 1060 6 GB, default mesh, all ports, wall time of `gem sim --em`):
+
+| Board | standard | newcpu | gpu | max \|ΔS\| to standard above 0.1·f_stop: newcpu / gpu |
+|---|---|---|---|---|
+| V1 line | 18 s | 10 s | 5 s | 9e-6 / 1e-5 |
+| V9 radial stub | 61 s | 16 s | 21 s | 3e-5 / 4e-5 |
+| V25 dipole | 37 s | 15 s | 14 s | 4e-7 / 4e-7 |
+| V31 CPWG line | 73 s | 22 s | 24 s | 2e-5 / 3e-5 |
+| V12 Wilkinson | 152 s | 46 s | 55 s | 4e-5 / 3e-5 |
+| V29 via transition | 1197 s | 180 s | – | 7e-4 (other number of timesteps) |
+| V39, port 1, 40 000 timesteps | 674 s | 93 s | 151 s | 3e-4 / 1.5e-4 (solver time only) |
+
+  Below 0.1·f_stop, where the pulse has little energy, the differences reach 0.015 (V31). Field maps (V1, `Fields=on`) agree within
+  1.3e-6 of their maximum. The times hold for an otherwise idle computer: next to another simulation on the same CPU `newcpu` was
+  slower than `standard` (V1 52 s against 38 s), the GPU was hardly affected.
+- **Where a run stops depends on the speed.** openEMS checks the end criterion only every few seconds of run time, so a slowly
+  ringing board stops at a different timestep on a faster engine or computer. V39 to −40 dB: 104 532 / 123 640 timesteps (standard) and
+  124 483 / 150 054 (newcpu) gave |ΔS| up to 0.06 at the 3.2 GHz null and up to 0.005 in the band; with equal timesteps 3e-4.
+
 ### 8.6 EMSETUP parameters
-`MeshRes=20, GapCells=4, ViaCells=4, Margin=10·H, AirTop=15·H, Boundary=PML8|MUR, EndCrit=-40dB,
+`Engine=standard|newcpu|gpu` (§8.5), `MeshRes=20, GapCells=4, ViaCells=4, Margin=10·H, AirTop=15·H, Boundary=PML8|MUR, EndCrit=-40dB,
 MaxTS=1e6, Metal=sheet|thick, Losses=1|0, Excite=all|<n,...>,
 Ftand=auto` (MSUB only; MSUBW uses the Debye material, §8.1), `Fields=off|on|<f list>`, `Animate=0|1` (§8.7),
 `Ground=plane|board|none`, `BoardMargin=auto`, `FarField=on|off|<f list>`, `FFPoints=11` (§8.8).
-Absent symbol → all defaults. Every value can be overridden per run (§4.4; CLI `--fields`, `--animate`).
+Absent symbol → all defaults. Every value can be overridden per run (§4.4; CLI `--engine`, `--fields`, `--animate`).
 
 ### 8.7 Field results ("3D results", M17)
 Optional, off by default: `Fields=on` (sweep centre) or a frequency list (`2GHz 2.4GHz`) adds
@@ -1436,6 +1480,9 @@ EM run times (4–4.5 GHz, 2 excitations): V14 20 min (0.33 Mcells), V15 41 min
 | M21 | Antennas, part 2: bow-tie, Yagi (printed, gap-fed driver), log-periodic dipole array on two layers (interleaved elements top/bottom, boom feed, apex gap port between the layers) | each against a published design / EM convergence — implemented; V36–V38 and two further designs vs EM: §16.7 (resonance within 2 %), KiCad DRC of the three footprints clean; EM mesh convergence: §16.7 — **done** (V38 not refined) |
 | M22 | Transistor matching tool from datasheet load-pull data (D38) | networks meet the interpolated targets over the band in the GEM model; at least one design per side checked in EM — implemented, §18: V34 EM worst \|Γ\| 0.124, V35 0.218 on the corrected mesh (limit 0.2 not met), 0.049 after EM tuning; chip-body model §6.5 |
 | M22b | Matching tool: line-only networks (default) with sections per side, load-pull spreadsheet grid, lead labels, separate gain / return loss and power plots (D42); DC feed options (D43) | circuit model meets the targets of the M22 case; EM check (boards re-synthesised after M16d): V39 worst \|Γ\| 0.123, V40 0.094 (limit 0.2), §18.3 — **done** |
+| M23 | Linux package `gem-rf` (.deb) with Python and openEMS (§19, D44) | installs with apt in a clean Ubuntu 24.04; circuit and EM results equal to the source version; GUI starts a run — implemented |
+| M24 | Selectable EM solver engine: standard, newer CPU engine, GPU plugin (§8.5, D45) | equal S-parameters on boards of every EM type; fallback without a GPU — implemented |
+| M25 | Capacitor ESR and measured capacitors (`C` File) in circuit and EM; DC-block options of the matching tool (D47) | element with a file equals the same R-L-C; circuit vs EM no worse than for plain values — implemented, §6.5 |
 | future PA1 | Nonlinear power transistors (§12.1): own harmonic-balance engine (linear network from GEM circuit / EM Touchstone at each harmonic, Newton on the device-port harmonics), device templates per technology (LDMOS VDMOS/MET-like + Rth; GaN Angelov + Rth, optional trap term; GaAs Angelov/Curtice), power sweeps, Pout / gain / DE / PAE / harmonics / AM-PM, ideal source/load-pull per harmonic with contours | HB matches ngspice long-transient steady state for the same model (community RD16HHF1 VDMOS model) |
 | future PA2 | Datasheet-calibrated models: staged fit (DC → C(V) → bias S-parameters → HB of the datasheet test fixture modelled in GEM, so its harmonic terminations are included); residuals, unconstrained parameters and prediction spread reported; synthetic-truth test (fit from a "datasheet" generated by a known model, compare load-pull away from the fitted points) | Synthetic-truth error quantified; RD16HHF1 bench amplifier (Pout, Id, η, harmonics) vs prediction |
 | future PA3 | Measurement-based extraction with the user's passive load-pull (10:1 VSWR tuner, variable gate/drain supplies): import of tuner/fixture S-parameters at f0/2f0/3f0 for de-embedding, multi-bias S-parameters, low-duty DC IV, load-pull tables; pre-matching fixture design for low-voltage parts (RD16HHF1 needs ≈ 14:1); fit with measured harmonic loads | Model from load-pull data predicts a held-back supply voltage / frequency |
@@ -1560,6 +1607,9 @@ Open (defaults in place, revisit when relevant):
     frequency of `MRSTUB`. Off resonance the plain March model has 1.2–1.9 times too small an admittance, and the stub's own resonance is
     up to 22 % low; in V9 the two errors cancel at the notch. Its low-frequency capacitance was below that of the bare sector area: no
     fringing at the straight sides.
+16. ~~**ESR of chip capacitors (found in M24)**~~ — resolved in M25: `C` has a parameter `ESR` (default 0) and can use measured S-parameters (§6.5);
+    the matching tool sets 0.1 Ω for its DC block unless told otherwise (§18.3). Open: V34 and V35 still have a lossless 100 pF DC block, and
+    the shunt and DC-feed capacitors of the matching tool have no ESR, which makes the estimated network loss of the `caps` style slightly too low.
 
 ## 14. Component wizards (M11)
 
@@ -2092,7 +2142,7 @@ power gain, phase assumed −90° (a FET well above its β cut-off): the main ef
 ### 18.3 Networks
 From the lead: pad line, quarter-wave DC feed (option, below), 1–4 sections (own number
 for the output, `sections_out`), Z0 line with a
-DC-block capacitor (option). Line widths between the Z0 width (drain current; editable) and 12 mm, width
+DC-block capacitor (below). Line widths between the Z0 width (drain current; editable) and 12 mm, width
 steps kept within 5:1 where possible (lines only: 17.5; warning above 17.5, the largest ratio checked against EM). Synthesis: global random
 search and least squares on a fast ABCD model, then tuning of lengths and capacitors on the GEM circuit
 model, capacitors to E24, lengths and widths once more; error = worst mismatch |Γ| over the band. (M16b: the tuning runs to
@@ -2111,6 +2161,15 @@ the lead.
   circuit model.** The V35 board gets 16 mm high instead of 35 mm with 2 runs.
 - Drain current = max(P/efficiency)/VDD of the table; heating of the trace by IPC-2221 (outer layer, an estimate); above 20 K
   a warning with the width that keeps it below. BLP9G0722: 2.6 A, about 48 K on the 0.43 mm default line, 0.73 mm for 20 K.
+
+**DC block** (D47, M25), in series 3 mm from the Z0 port, on pads of the Z0 line's width:
+- *Capacitor values* (default 100 pF, 0603): capacitance, package (own choice, apart from the shunt capacitors), ESR (default 0.1 Ω, an assumption
+  to be replaced by the data sheet's value at the design frequency) and ESL beyond that of the body (default 0).
+- *S-parameter file* (§6.5): must cover the band. The schematic's value is the fitted capacitance; the export copies the file next to the
+  schematic and refers to it by name. The report gives its impedance in the band.
+- *None*: the Z0 line ends at the port; with a DC feed a warning says that the supply voltage is on the port.
+- Search, tuning and network loss include the capacitor. A reactance above Z0/10 gives a warning.
+- CLI: `--dc-block 33p --dc-pkg 0402 --dc-esr 0.08 --dc-esl 0.1nH`, `--dc-file part.s2p` or `--no-dc-block`.
 
 Section styles (`style`, D42):
 - `lines` (default): microstrip lines in cascade, rectangular blocks joined by `MSTEP`; two degrees of freedom (W, L) per
@@ -2137,7 +2196,11 @@ V40 (output, 1 section), both with a DC feed of 2 meander runs and a radial stub
 |---|---|---|---|---|
 | V39 input | 0.124 | **0.123** (1810 MHz) | 0.07 dB | 0.011 |
 | V40 output | 0.102 | **0.094** (1880 MHz) | 0.04 dB | 0.009 |
+| **V39 with DC-block ESR 0.1 Ω (the example since M25)** | 0.123 | **0.122** (1810 MHz) | 0.07 dB | 0.006 |
+| **V40 with DC-block ESR 0.1 Ω (the example since M25)** | 0.103 | **0.099** (1880 MHz) | 0.04 dB | 0.007 |
 
+- The M25 rows use the same copper, only with an ESR in C1 (EM with the `newcpu` engine). The remarks below refer to the lossless runs. The wizard's
+  own result with ESR in the synthesis is another, equally good V39 (sections 11.94 × 8.17 and 2.24 × 8.34 mm); not checked in EM.
 - Both meet the limit of 0.2 as synthesised, without EM tuning: a line-only network has no capacitor bodies, which were the main
   error of V35.
 - The match is no test of the DC feed: its high impedance lies across a lead of 2-3 Ω. The feed shows outside the band, in the
@@ -2147,8 +2210,21 @@ V40 (output, 1 section), both with a DC feed of 2 meander runs and a radial stub
   instead of the band centre 1.845 GHz. Now the stub is 13.22 mm, the straight feed lines changed by 0.23 mm, the matching
   sections of V39 by at most 0.01 mm. EM worst |Γ| of the first design: 0.129 / 0.095, so the match did not depend on it.
 - S22 of both boards has an artefact at 1.92 GHz (|S22| up to about 0.05 low) in the run with port 2 excited; in V40 that run also
-  has a ripple of |S12|²+|S22|² from 0.97 to 1.01 around it. S11 comes from the other run and is smooth. |S12 − S21| is 0.003 in
+  has a ripple of |S12|²+|S22|² from 0.97 to 1.01 around it. Cause: the DC-block capacitor, see below. S11 comes from the other run and is smooth. |S12 − S21| is 0.003 in
   the band and up to 0.07 at the 3.2 GHz null. Below 0.38 GHz the EM data are invalid (outside the pulse, §8).
+- **Cause of the 1.92 GHz artefact (2026-12-27):** the lumped 100 pF DC block is spread over the parallel mesh cells of its body. Edge
+  and centre cells swing against each other at 1.92 and 2.71 GHz, the same on both boards; without loss resistance this ringing
+  loses only about 6 % of its amplitude in 20 ns. A longer run makes it worse: to −60 dB (up to 10⁶ timesteps, end criterion
+  not reached in 3 of 4 runs) the S22 error at 1.92 GHz grows to 0.13 (V39) and 0.38 (V40). With a trial ESR of 0.1 Ω it is gone, the worst-case
+  match hardly changes. Reciprocity at the 3.2 GHz null does not improve; its cause is open. Since M25 `C` has an ESR (§6.5) and the examples use it.
+
+  | EM run (newcpu except the first) | V39 worst \|Γ\| | V40 worst \|Γ\| | S22 jump at 1.92 GHz (second difference) V39 / V40 |
+  |---|---|---|---|
+  | as committed, −40 dB | 0.123 | 0.094 | 0.022 / 0.020 |
+  | −60 dB or 10⁶ timesteps | 0.125 | 0.090 | 0.315 / 0.808 |
+  | trial ESR 0.1 Ω, −40 dB | 0.122 | 0.097 | 0.004 / 0.001 |
+
+  The trial and the final ESR runs stopped at different timesteps (§8.5); they differ by at most 0.003 in S in the band and 0.024 outside.
 
 A line of 0.35 × the strip width separates every shunt tee from the next width step. Isolated 5.6 pF branch
 on a 12 mm line (openEMS): the branch inductance missing in the circuit model without the body term is
@@ -2195,3 +2271,32 @@ on both capacitors (not checked in EM). The step was done by script; the tool ha
 networks. `gen_examples.py --match` writes this V35; its V34 is the wizard's present result and differs slightly from
 the example file, which was synthesised with the body inductance only (§6.5, "L′ only").
 A run takes about 2.5–4 h (timestep 65 fs, ringing over 25 ns).
+
+## 19. Linux package (M23, D44)
+`packaging/build_deb.sh [OUT_DIR]` freezes GEM with PyInstaller (`packaging/gem-rf.spec`, entry `packaging/launcher.py`) and writes
+`gem-rf_<version>_amd64.deb`:
+
+- `/usr/lib/gem-rf` program, Python 3.10, Python packages, openEMS / CSXCAD and their libraries; `/usr/bin/gem-rf` is a link.
+- `/usr/share/gem-rf/kicad` and `/examples`: symbol library and example projects in the same relative places as in the repository.
+- Menu entry, icon, licences of all parts in `/usr/share/doc/gem-rf` (with the source commits of openEMS, CSXCAD and fparser).
+
+**Libraries:** C and C++ runtime, X11 / Wayland, GLib, D-Bus and font libraries come from the host (Depends), so that they match the
+host's graphics drivers. Built on Ubuntu 22.04, hence glibc ≥ 2.35. openEMS chooses its AVX2 kernels at run time.
+
+**Differences in the frozen program** (`gem.host`): the GUI starts the program itself as child process instead of `python -m gem.cli`;
+kicad-cli and pdftoppm get the user's `LD_LIBRARY_PATH`, not the package's; the launcher makes the output line-buffered (the
+frozen Python ignores `PYTHONUNBUFFERED`, which the GUI's progress display needs).
+
+**Build checks:** the script stops if a file names the build user's home folder. KiCad is only recommended, not required, because
+Ubuntu's own version can be older than 8.
+
+**Check (2026-12-26), clean Ubuntu 24.04 (fake-root sandbox, virtual screen, no KiCad):** apt installs it; V1 in EM (`--fast`) equals the
+source version within 5·10⁻¹⁵ in S; far field and field plots of V25 are written; filter, coupler and line tools run; the GUI
+runs a circuit simulation from its Run button. On the build machine with KiCad: V9 from the schematic, circuit result
+byte-identical. Not checked: other distributions, Wayland sessions, installation with KiCad on a second machine.
+
+**Solver engines (§8.5):** `newcpu` is part of the packaged openEMS. The GPU plugin is not included: it is compiled with NVIDIA's CUDA toolkit
+and carries parts of it (D46). The id that ties
+a plugin to its openEMS is made anew for every build, so users cannot build one for the package: GPU runs need a source installation
+(README). Checked on the build machine, where the plugin's openEMS is the packaged one:
+V1 with the frozen program on `newcpu` and on the GPU equals the source version (§8.5).

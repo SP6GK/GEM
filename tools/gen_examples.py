@@ -629,7 +629,10 @@ def write_line_matches():
     from gem.synth import report as R
     sub = R.substrate_from_text("Er=3.66, H=0.508mm, T=35um, TanD=0.0037")
     d = M.design(M.MatchSpec(L.parse_table(MATCH_TABLE), 1.81e9, 1.88e9, sections=2, sections_out=1, vias=20, via_pitch=1e-3,
-                             bias_w=0.75e-3, bias_end="radial", bias_runs=2, vdd=28.0), sub)
+                             bias_w=0.75e-3, bias_end="radial", bias_runs=2, vdd=28.0, dc_esr=0.0), sub)
+    d.spec.dc_esr = M.DC_ESR         # networks as synthesised and checked in EM with a lossless DC block; its ESR added after
+    for n in d.nets.values():
+        n.evaluate()
     print(M.report(d))
     for name, side in (("V39_pa_lines_in", "input"), ("V40_pa_lines_out", "output")):
         d.nets[side].write(ROOT / "examples" / name, name, "${KIPRJMOD}/../../kicad/gem_rf.kicad_sym", dated=False)

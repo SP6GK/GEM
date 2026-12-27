@@ -16,6 +16,7 @@ mismatch |Gamma| between the impedance presented to the device and the target, w
 from __future__ import annotations
 
 import math
+import shutil
 import warnings
 from dataclasses import dataclass, field
 from datetime import date
@@ -34,6 +35,7 @@ SIDES = ("input", "output")
 STYLES = {"lines": "microstrip lines only", "caps": "microstrip lines + shunt capacitors",
           "stubs": "microstrip lines + open stubs"}
 C_ESL = 0.3e-9                  # H, chip capacitor series inductance (0603, typical)
+DC_ESR = 0.1                    # ohm, assumed loss resistance of the DC block (spec §18.3)
 STEP_MAX = 5.0                   # largest width ratio of a step the synthesis aims for
 STEP_EM = 17.5                   # largest one checked against EM (V13, spec §11); limit of the line-only networks
 STEP_GAP = 0.35                 # line between a shunt tee and a width step, in line widths (step touching: +0.2 nH)
@@ -66,8 +68,12 @@ class MatchSpec:
     bias_end: str = "cap"           # RF short at its end: cap | radial
     bias_runs: int = 0              # meander runs: 0 (straight), 2, 4
     vdd: float | None = None        # drain supply voltage, for the DC current of the output feed (None: no check)
-    dc_block: float | None = 100e-12
-    pkg: str = "0603"
+    dc_block: float | None = 100e-12        # series capacitor at the Z0 port (None: no capacitor, unless dc_file)
+    dc_pkg: str | None = None       # its package (None: as pkg)
+    dc_esr: float = DC_ESR
+    dc_esl: float = 0.0             # inductance of the part beyond that of its body on the board
+    dc_file: str | None = None      # Touchstone file of the real part: replaces dc_block, dc_esr and dc_esl
+    pkg: str = "0603"               # shunt capacitors and DC feed
     wmax: float = 12e-3
     wmin: float | None = None       # narrowest section line (None: the Z0 line width - drain current, step model)
     points: int = 9
@@ -78,6 +84,28 @@ class MatchSpec:
     @property
     def fc(self) -> float:
         return 0.5 * (self.f1 + self.f2)
+
+    def dc_part(self):
+        """The measured DC block (gem.circuit.measured), None without a file."""
+        from ..circuit import measured
+        if not self.dc_file:
+            return None
+        try:
+            return measured.load(self.dc_file)
+        except measured.MeasuredError as e:
+            raise MatchError(f"DC block: {e}") from None
+
+    def dc_params(self, w: float) -> dict | None:
+        """Parameters of the DC-block element C on a line of width w; None: no capacitor."""
+        part = self.dc_part()
+        if part is None and not self.dc_block:
+            return None
+        p = {"C": self.dc_block, "Pkg": self.dc_pkg or self.pkg, "W": w}
+        if part is None:
+            p |= {"ESR": self.dc_esr, "Ls": self.dc_esl}
+        else:
+            p |= {"C": part.fit(self.f1, self.f2).c, "File": str(part.path)}
+        return p | {"_value": f"{p['C'] * 1e12:.4g}p"}
 
     def count(self, side: str) -> int:
         return self.sections_out if side == "output" and self.sections_out is not None else self.sections
@@ -154,10 +182,9 @@ class Network:
                 out.append(Part("MLIN", {"W": w, "L": max(round(STEP_GAP * w * 1e6), 1) * 1e-6}))
         go(w50)
         out.append(Part("MLIN", {"W": w50, "L": 3e-3}))
-        if s.dc_block:
-            c = s.dc_block
-            out += [Part("C", {"C": c, "_value": f"{c * 1e12:.4g}p", "Pkg": s.pkg, "W": w50}),
-                    Part("MLIN", {"W": w50, "L": 3e-3})]
+        dc = s.dc_params(w50)
+        if dc:
+            out += [Part("C", dc), Part("MLIN", {"W": w50, "L": 3e-3})]
         return out
 
     def board(self, name: str, f_stop: float | None = None, dated: bool = True) -> Board:
@@ -231,12 +258,20 @@ class Network:
 
     def write(self, folder: Path, name: str, lib_uri=None, dated=True) -> Path:
         parts, board = self.parts(), self.board(name, dated=dated)
+        folder = Path(folder)
+        for p in parts:                                   # the schematic gets its own copy of the measured part
+            if p.etype == "C" and p.params.get("File"):
+                src = Path(p.params["File"])
+                folder.mkdir(parents=True, exist_ok=True)
+                if src.resolve() != (folder / src.name).resolve():
+                    shutil.copyfile(src, folder / src.name)
+                p.params["File"] = src.name
         if self.feed is not None:
             number(parts)
             p, pin = self.feed.supply
             board.lines.insert(2, f"DC feed ({self.feed_name}): from {self.feed.parts[0].ref}, quarter wave; the supply connects at "
                                   f"{p.ref} pin {pin}")
-        return schematic(parts, board).write(Path(folder), lib_uri)
+        return schematic(parts, board).write(folder, lib_uri)
 
 
 def _bare(n: Network) -> Board:
@@ -262,6 +297,11 @@ class _Fast:
         self._lw, self._z, self._e = lw, ze[:, 0], ze[:, 1]
         self.lam = C0 / fc / math.sqrt(float(np.interp(math.log(self.w50), lw, self._e)))
         self.om = 2 * np.pi * f
+        part, self.z_dc = spec.dc_part(), None                 # DC block
+        if part is not None:
+            self.z_dc = part.at(f)
+        elif spec.dc_block:
+            self.z_dc = spec.dc_esr + 1j * self.om * (C_ESL + spec.dc_esl) + 1 / (1j * self.om * spec.dc_block)
         via_d = 0.3e-3 if sub.h < 1e-3 else 0.6e-3
         self.lvia = mstrip.via_inductance(sub, via_d, CAP_W[spec.pkg])
         self.z_feed = mstrip.line(spec.bias_w or biasfeed.default_width(sub, fc), sub, fc)[0]
@@ -283,8 +323,8 @@ class _Fast:
         m, n = w.shape
         one = np.ones(m)
         z = np.full((m, len(self.f)), s.z0, dtype=complex)
-        if s.dc_block:
-            z = z + 1j * self.om * C_ESL + 1 / (1j * self.om * s.dc_block)
+        if self.z_dc is not None:
+            z = z + self.z_dc
         z = self.lines(z, one * self.w50, one * 3e-3)
         for k in reversed(range(n)):
             if s.style == "lines":
@@ -457,8 +497,9 @@ def design(spec: MatchSpec, sub: Substrate, sides=SIDES, progress=lambda m: None
         raise MatchError("band: need 0 < f1 <= f2 <= 2 f1")
     if not 0 <= spec.mix <= 1:
         raise MatchError("mix must be 0 (power) .. 1 (efficiency)")
-    if spec.pkg not in CAP_W:
-        raise MatchError(f"package '{spec.pkg}' must be one of {', '.join(CAP_W)}")
+    for pkg in (spec.pkg, spec.dc_pkg or spec.pkg):
+        if pkg not in CAP_W:
+            raise MatchError(f"package '{pkg}' must be one of {', '.join(CAP_W)}")
     if spec.bias_end not in biasfeed.ENDS or spec.bias_runs not in biasfeed.RUNS:
         raise MatchError(f"DC feed: end must be one of {', '.join(biasfeed.ENDS)}, meander runs one of "
                          f"{', '.join(map(str, biasfeed.RUNS))}")
@@ -466,6 +507,7 @@ def design(spec: MatchSpec, sub: Substrate, sides=SIDES, progress=lambda m: None
         raise MatchError(f"DC feed: width {spec.bias_w * 1e3:g} mm is not usable for a quarter-wave line")
     if getattr(sub, "stackup", None) is not None:
         raise MatchError("the matching tool needs an MSUB / MSUBW substrate")
+    dc_notes = _check_dc_block(spec)
     f = spec.freqs()
     t = LP.targets(spec.table, f, spec.mix)
     if spec.ls is not None:
@@ -475,7 +517,7 @@ def design(spec: MatchSpec, sub: Substrate, sides=SIDES, progress=lambda m: None
     else:
         ls, lo_ls, hi_ls = LP.source_inductance(spec.vias, spec.via_d, sub.h, spec.via_pitch, spec.via_rows)
     zs, zl, dg = LP.with_source_inductance(t, ls)
-    notes = list(t.notes)
+    notes = list(t.notes) + dc_notes
     if ls > 0:
         what = (f"source inductance {ls * 1e12:.1f} pH (given)" if spec.ls is not None else
                 f"source vias {spec.vias} x {spec.via_d * 1e3:g} mm: about {ls * 1e12:.0f} pH "
@@ -528,6 +570,30 @@ def design(spec: MatchSpec, sub: Substrate, sides=SIDES, progress=lambda m: None
     return MatchDesign(spec, sub, t, ls, zs, zl, dg, nets, notes)
 
 
+def _check_dc_block(spec: MatchSpec) -> list[tuple[str, str]]:
+    """Errors in the DC block's specification; remarks for the report."""
+    from ..circuit.measured import MeasuredError
+    part = spec.dc_part()
+    if part is not None:
+        if not part.covers(spec.f1, spec.f2):
+            raise MatchError(f"DC block: {part.path.name} covers {part.f[0] / 1e6:g}-{part.f[-1] / 1e6:g} MHz, not the band")
+        try:
+            ft = part.fit(spec.f1, spec.f2)
+        except MeasuredError as e:
+            raise MatchError(f"DC block: {e}") from None
+        z = part.at(np.array([spec.fc]))[0]
+        return [("info", f"DC block from {part.path.name} ({part.kind} data): {z.real:.2g} {'-' if z.imag < 0 else '+'} j{abs(z.imag):.2g} ohm "
+                         f"at {spec.fc / 1e6:g} MHz; in the band like {ft.text()}")]
+    if not spec.dc_block:
+        return [("warning", "no DC block: the supply voltage of the DC feed is on the Z0 port")] if spec.bias else []
+    if spec.dc_block < 0 or spec.dc_esr < 0 or spec.dc_esl < 0:
+        raise MatchError("DC block: capacitance, ESR and ESL must not be negative")
+    x = 1 / (2 * math.pi * spec.f1 * spec.dc_block)
+    if x > 0.1 * spec.z0:
+        return [("warning", f"DC block: {spec.dc_block * 1e12:.3g} pF has {x:.1f} ohm at {spec.f1 / 1e6:g} MHz, more than a tenth of Z0")]
+    return []
+
+
 def drain_current(t: LP.Targets, vdd: float | None) -> float | None:
     """Largest DC drain current over the band from the table's power and efficiency; None without the data."""
     if not vdd or t.p_w is None or t.eff is None or np.min(t.eff) <= 0:
@@ -546,6 +612,15 @@ def _feed_current(spec, sub, t, feed) -> list[tuple[str, str]]:
     return [("warning", f"{msg}; {biasfeed.width_for(i, sub.t) * 1e3:.2f} mm keeps it below {biasfeed.RISE_MAX:g} K")]
 
 
+def _dc_text(s: MatchSpec) -> str:
+    if s.dc_file:
+        return f"{Path(s.dc_file).name}, {s.dc_pkg or s.pkg}"
+    if not s.dc_block:
+        return "none"
+    return (f"{s.dc_block * 1e12:.4g} pF, {s.dc_pkg or s.pkg}, ESR {s.dc_esr:g} ohm"
+            + (f", ESL {s.dc_esl * 1e9:.3g} nH besides the body" if s.dc_esl else ""))
+
+
 def report(d: MatchDesign) -> str:
     s = d.spec
     out = []
@@ -557,6 +632,7 @@ def report(d: MatchDesign) -> str:
             sh = ("" if s.style == "lines" else f"; shunt C {n.x[k] * 1e12:.3g} pF" if s.style == "caps" else
                   f"; shunt stub {n.ws * 1e3:.2f} x {n.x[k] * 1e3:.2f} mm")
             out.append(f"  {k + 1}: line W {w * 1e3:.3f} mm, L {ln * 1e3:.3f} mm{sh}")
+        out.append(f"  DC block: {_dc_text(s)}")
         if n.feed is not None:
             out.append(f"  DC feed ({n.feed_name}): {n.feed.text()}")
         out.append("    f [MHz]   target [ohm]    presented [ohm]  |G|    mismatch  network loss [dB]")

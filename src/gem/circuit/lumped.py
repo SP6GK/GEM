@@ -22,6 +22,13 @@ def series_impedance(freq: rf.Frequency, R=None, L=None, C=None) -> np.ndarray:
     return z
 
 
+def body_inductance(f: float, bw: float, gap: float, s: Substrate) -> float:
+    """Inductance of the body strip across the pad gap [H] (see footprint) at f."""
+    freq = rf.Frequency(f, f, 1, unit="Hz")
+    m = cm.mline_media(freq, bw, s)
+    return float(np.imag(m.gamma * m.z0_characteristic)[0] / (2 * np.pi * f)) * gap
+
+
 def _y_series(z: np.ndarray) -> np.ndarray:
     y = np.empty((len(z), 2, 2), dtype=complex)
     y[:, 0, 0] = y[:, 1, 1] = 1 / z
@@ -38,17 +45,19 @@ def series_element(freq: rf.Frequency, z: np.ndarray, name: str) -> rf.Network:
 
 
 def footprint(freq: rf.Frequency, z: np.ndarray, pw: float, pl: float, gap: float, s: Substrate,
-              name: str, gap_model: bool = True, bw: float | None = None) -> rf.Network:
+              name: str, gap_model: bool = True, bw: float | None = None, body_l: bool = True) -> rf.Network:
     """Pad line (pw, pl) - [component z || gap pi-network] - pad line.
 
     gap_model=False ("ideal" set): the pads' mutual/fringing capacitance and the body are left out.
     bw: body width; the body is a strip of this width across the gap: its line inductance is in series with z,
-    its line capacitance replaces the pads' open-end fringe (compared with openEMS in spec §6.5).
+    its line capacitance replaces the pads' open-end fringe (compared with openEMS in spec §6.5). body_l=False: z
+    already contains the inductance of the body (measured parts).
     """
     yb = None
     if gap_model and bw:
         m = cm.mline_media(freq, bw, s)
-        z = z + 1j * np.imag(m.gamma * m.z0_characteristic) * gap
+        if body_l:
+            z = z + 1j * np.imag(m.gamma * m.z0_characteristic) * gap
         yb = 1j * np.imag(m.gamma / m.z0_characteristic) * gap / 2
     y = _y_series(z)
     if gap_model:

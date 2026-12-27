@@ -6,6 +6,10 @@ Value field: KiCad notation ('100', '4k7', '0.5p'). Optional fields:
   W   = pad width (default: the package pad width), to match a line width
   Ls  = series inductance (ESL), default 0
   Subst = substrate (default: the only MSUB)
+Capacitors only:
+  ESR = series resistance, default 0
+  File = Touchstone file of the real part (1-port or 2-port, relative to the schematic); replaces the value, ESR and Ls.
+        The circuit uses the measured impedance, EM a series R-L-C fitted to it (gem.circuit.measured)
 
 Local frame: pin 1 at the outer edge of pad 1 (origin), axis +x; pad 1
 x in [0, PL], gap x in [PL, PL+G], pad 2 x in [PL+G, 2PL+G]; pin 2 at the outer
@@ -19,6 +23,7 @@ component alone between the pad lines). Without a substrate or with Pkg=none the
 """
 from __future__ import annotations
 
+from pathlib import Path
 from typing import Any
 
 import numpy as np
@@ -115,11 +120,17 @@ class _Lumped(ElementType):
     def circuit(cls, p, subst, freq, ctx):
         """Series element between pins 1 and 2 (either may be grounded); pads when laid out."""
         from ..circuit import lumped as lm
-        z = lm.series_impedance(freq, **cls.element_values(p))
+        z, own_body = cls.impedance(p, freq, ctx)
         if subst is None or not cls.has_layout(p):
             return lm.series_element(freq, z, ctx.name)
         pl, g, pw, bw = cls.footprint(p)
-        return lm.footprint(freq, z, pw, pl, g, subst, ctx.name, gap_model=ctx.hammerstad, bw=bw)
+        return lm.footprint(freq, z, pw, pl, g, subst, ctx.name, gap_model=ctx.hammerstad, bw=bw, body_l=not own_body)
+
+    @classmethod
+    def impedance(cls, p, freq, ctx):
+        """(impedance of the part, True if it already contains the inductance of the body)."""
+        from ..circuit import lumped as lm
+        return lm.series_impedance(freq, **cls.element_values(p)), False
 
 
 @register
@@ -138,3 +149,58 @@ class L(_Lumped):
 class C(_Lumped):
     name, quantity, ref_prefix, description = "C", "capacitance", "C", "Capacitor (SMD footprint)"
     example_value = "1p"
+    params = _Lumped.params + (Param("ESR", Kind.RES, default=0.0, min=0, doc="series resistance"),
+                               Param("File", Kind.STRING, doc="Touchstone file of the real part, relative to schematic"))
+
+    @classmethod
+    def element_values(cls, p):
+        if "_fit" in p:                         # measured part in EM (layout_params)
+            return dict(p["_fit"])
+        return {**super().element_values(p), "R": p.get("ESR") or None}
+
+    @classmethod
+    def measured(cls, p, base_dir: Path):
+        from ..circuit import measured as ms
+        try:
+            return ms.load(Path(base_dir) / p["File"])          # an absolute File wins
+        except ms.MeasuredError as e:
+            raise ParamError(str(e)) from None
+
+    @classmethod
+    def impedance(cls, p, freq, ctx):
+        if not p.get("File"):
+            return super().impedance(p, freq, ctx)
+        from ..circuit.measured import MeasuredError
+        try:
+            part = cls.measured(p, ctx.base_dir)
+            z, remark = part.impedance(freq.f)
+            ft = part.fit(float(freq.f.min()), float(freq.f.max()))
+        except MeasuredError as e:
+            raise ParamError(str(e)) from None
+        if remark:
+            ctx.note(remark)
+        if not 0.5 < ft.c / p["C"] < 2:
+            ctx.note(f"{part.path.name} is a {ft.c * 1e12:.3g} pF capacitor, the value says {p['C'] * 1e12:.3g} pF; "
+                     "the file is used")
+        return z, True
+
+    @classmethod
+    def layout_params(cls, params, design, subst=None):
+        """Measured part: series R-L-C fitted over the EM pulse band, less the inductance that EM adds for the body."""
+        if not params.get("File") or not cls.has_layout(params):
+            return params
+        from ..circuit.lumped import body_inductance
+        from ..circuit.measured import MeasuredError
+        stop = design.sweep.stop
+        try:
+            ft = cls.measured(params, Path(design.source).parent if design.source else Path(".")).fit(0.1 * stop, stop)
+        except MeasuredError as e:
+            raise ParamError(str(e)) from None
+        sub = design.substrates.get(subst)
+        _, g, _, bw = cls.footprint(params)
+        body = body_inductance(0.5 * stop, bw, g, sub.at(0.5 * stop)) if sub is not None else 0.0
+        note = (f"EM uses a series R-L-C fitted to {Path(params['File']).name}, {ft.f1 / 1e6:.0f}-{ft.f2 / 1e6:.0f} MHz: {ft.text()} "
+                f"(largest error {ft.err:.3f} in S11, 50 ohm); {min(body, ft.l) * 1e9:.2g} nH of the ESL is the body in the EM model")
+        if body > ft.l + 0.05e-9:
+            note += f", which has {(body - ft.l) * 1e9:.2g} nH more than the measured part"
+        return {**params, "_fit": {"R": ft.r or None, "L": max(ft.l - body, 0.0) or None, "C": ft.c}, "_notes": [note]}
