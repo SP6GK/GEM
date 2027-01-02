@@ -82,13 +82,14 @@ def readout(markers: list[Marker], results: dict, delta: bool = False, ref: str 
     """One text line per enabled marker and result set. With delta, markers other
     than the reference show differences to it (on their own trace)."""
     lines = []
+    w = max([8, *(len(k) for k in results)])
     refm = next((m for m in markers if m.name == ref and m.enabled and m.freq is not None), None) if delta else None
     for m in markers:
         if not m.enabled or m.freq is None:
             continue
         for label, net in results.items():
             v = value_at(net, m.trace, m.freq)
-            head = f"{m.name} {tname(m.trace)} {ffmt(m.freq):>14s} {label:8s}"
+            head = f"{m.name} {tname(m.trace)} {ffmt(m.freq):>14s} {label:{w}s}"
             if v is None:
                 lines.append(f"{head} (outside the data)")
                 continue
@@ -100,7 +101,7 @@ def readout(markers: list[Marker], results: dict, delta: bool = False, ref: str 
                     continue
                 dph = (np.degrees(np.angle(v)) - np.degrees(np.angle(r)) + 180) % 360 - 180
                 lines.append(f"Δ{m.name}-{refm.name} {tname(m.trace)}-{tname(refm.trace)} "
-                             f"Δf={ffmt(m.freq - refm.freq):>14s} {label:8s} "
+                             f"Δf={ffmt(m.freq - refm.freq):>14s} {label:{w}s} "
                              f"Δ={_db(v) - _db(r):8.3f} dB {dph:8.2f}°")
             else:
                 lines.append(f"{head} {describe(v, m.trace, z0)}" + ("  (ref)" if m is refm else ""))

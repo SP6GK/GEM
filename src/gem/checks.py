@@ -41,7 +41,11 @@ def check_design(d: Design) -> list[Diagnostic]:
             out.append(error(p.ref, "port is connected to ground"))
             continue
         others = [n for n in net.nodes if n[0] != p.ref]
-        if len(others) != 1:
+        if len(others) > 1 and all(n[0] in els and not is_physical(n[0]) for n in others):
+            # lumped / ideal parts only (e.g. an LC ladder): fine in a circuit, no reference plane in a layout
+            out.append(warning(p.ref, f"EM: port net '{p.net}' joins {len(others)} parts; for a layout put a line and an MTEE "
+                                      f"between them"))
+        elif len(others) != 1:
             out.append(error(p.ref, f"port net '{p.net}' must connect to exactly one element pin, "
                                     f"found {len(others)}"))
 

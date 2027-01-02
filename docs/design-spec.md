@@ -73,6 +73,7 @@ Multilayer stackups, stripline and grounded CPW were non-goals at first and came
 | D45 | EM solver engine (M24) | Selectable: openEMS' standard CPU engine (default), its newer CPU engine, or a GPU (user 2026-12-26: "maybe add this as an option in the settings"). A chosen engine that cannot run falls back to the standard one with a warning, never stops the job. `standard` stays the default while openEMS calls the new engine experimental (user 2026-12-27) |
 | D46 | GPU plugin (M24) | Not shipped and not installed by GEM; the README tells users how to build it. User 2026-12-27: ship only what can be published under a free licence. The compiled plugin contains NVIDIA's CUDA runtime (static); the CUDA licence (1.2, item 5) forbids use that would put it under an open-source licence, openEMS is GPL-3.0. Own reading of the licences, not legal advice. The sources and the build script can be published |
 | D47 | DC block of the matching networks (M25) | Selectable: value with package, ESR and ESL; S-parameter file of the real part; or none (user 2026-12-27). ESR and file are parameters of the `C` element, so that both simulations and every schematic can use them (§6.5, §18.3) |
+| D48 | LC Smith tool (M27) | Starts at the port impedance, moves to the wanted impedance (user 2027-01-01). "Wanted" is the impedance seen looking into the network; a tick box takes the conjugate for a source. S11 / S21 refer to the port impedance and the conjugate of the target (power waves), constant over frequency unless a file is given |
 | D41 | GUI toolkit | Qt (PySide6-Essentials, LGPL) replaces tkinter: dark theme, orange accent (user 2026-12-24); settings column left, plots right in every window, logo only as icon, splash screen and in documentation (user 2026-12-25). A deliberate exception to "no heavy frameworks"; only `gem/gui/` imports it, the CLI and the engines do not |
 | D23 | Via model (M13) | EM-characterised: Goldfarb–Pucel × k(W/H, D/H) of the line attached to the via, from an openEMS table (§9.1); EM mesher refines the drill and pad (ViaCells, §8.3) (user 2026-11-29) |
 | D22 | Hairpin U-turns (M12) | Curved (one 180° `MCURVE`, EM-characterised) instead of two square `MBEND`s: the Gupta square-corner model has no length and decides a hairpin's centre frequency (V14 +4.1 % vs EM; centreline model −8.7 %). The EM-characterised MBEND table (user 2026-11-29; §13 Q11) exists since M16c; hairpins keep the curves |
@@ -215,7 +216,8 @@ Top bar and page "Simulation":
   frequency entry (blank = sweep centre) → `EM: Fields=…` (§8.7); "Save field animations (GIF, one
   RF cycle)" check box with an orange file-size warning → `EM: Animate=1` (§8.7); antennas (§8.8):
   Ground (plane / board / none), board margin, far-field pattern frequencies, gain-vs-f points.
-- **Tools** (top bar): Filter (§14), Coupler (§15), Antenna (§16), Matching (§18), TX line (§9.4).
+- **Tools** (top bar): Filter (§14), Coupler (§15), Antenna (§16), Matching (§18), TX line (§9.4), LC / Smith (§20.2),
+  RF calc (§20.1).
 - **Layout / KiCad export:** footprint on/off, solder mask open/covered,
   port pad length, footprint name.
 - **Extra overrides:** free `TARGET: Key=value` lines.
@@ -235,7 +237,7 @@ surface; directivity / gain / realized gain / efficiency vs f; summary line; `gu
 (`kicad-cli sch export pdf` → `pdftoppm`, fit/zoom/scroll), Log (colour-coded
 errors/warnings, the exact command and overrides of every job). Page "Display": trace
 check boxes S_ij (default S_i1 + S22; every S_ij has one fixed colour, §10), circuit/EM visibility, frequency unit,
-dB axis bottom, results reload; markers M1–M4 (on, frequency, trace, max/min
+dB axis bottom, results reload; measured Touchstone files (§10.1); markers M1–M4 (on, frequency, trace, max/min
 search within the visible frequency range, click on a plot places the active
 marker; on the Smith chart the nearest reflection point), **delta mode**
 against a selectable reference marker (Δf, Δ dB, Δ phase). Readout per marker
@@ -403,7 +405,8 @@ structure** — the point where S-parameters are referenced (calibration /
 load plane), like a port in ADS/AWR.
 - One pin; its ground reference is implicit (substrate ground plane). Its net
   must contain exactly **one** other pin, belonging to a physical element
-  (or any element in circuit-only mode).
+  (or any element in circuit-only mode). Exception (M27): a port net that joins lumped or ideal parts only, e.g. the input of
+  an LC ladder, is accepted with an "EM:" warning.
 - `Num` must be unique and contiguous 1…N; it sets the S-matrix index.
   `Z` is the reference impedance for that port.
 - **The PORT location is the reference plane.** GEM never adds or de-embeds
@@ -1233,6 +1236,18 @@ wizard), independent of which traces are shown: **S11 blue, S21 orange**, S31 gr
 line style only. All traces are distinct up to 4 ports, the default traces (S_i1, S22) up to 18. The filter wizard
 compares models of the same trace, so there the colour stands for the model and |S11| is dotted.
 
+**Reference impedances in Touchstone files** (corrected with M26): the S-values refer to the PORT Z of each port. Touchstone v1 has one
+reference value, so files of a design with unequal PORT Z carry the impedances of all ports as comments at every frequency (HFSS style, read
+by scikit-rf) and R is that of port 1. Before, the mean of the port impedances was written without the S-values being converted to it.
+
+### 10.1 Measured data (M26, `gem.overlay`)
+Touchstone files shown with the circuit and EM curves: GUI page Display > Measured data, CLI `gem sim --measured FILE[@PORTS]`. Several files
+can be loaded, each with its line style; the trace colours stay (§10). `PORTS` / "port order" lists the ports of the file in the order of the
+GEM ports (`2,1`; ports left out stay terminated with the reference of the file). The data are converted to the PORT impedances of the simulation. The file
+keeps its own frequency points; plots show the simulated range. Markers read measured curves like the others. Largest |ΔS11| and |ΔS21|
+to circuit and EM over the common frequencies are shown. The GUI remembers the files per schematic (`gui.json`). GEM does not
+de-embed: the calibration planes of the measurement must be at the PORTs, or the fixture must be drawn in the schematic.
+
 ## 11. Validation (reference cases ≤ 3 GHz; V1–V3, V6, V7, V13 to 6 GHz since M8)
 
 Substrate for all unless noted: FR4, Er=4.4, H=1.6 mm, T=35 µm, TanD=0.02
@@ -1483,6 +1498,8 @@ EM run times (4–4.5 GHz, 2 excitations): V14 20 min (0.33 Mcells), V15 41 min
 | M23 | Linux package `gem-rf` (.deb) with Python and openEMS (§19, D44) | installs with apt in a clean Ubuntu 24.04; circuit and EM results equal to the source version; GUI starts a run — implemented |
 | M24 | Selectable EM solver engine: standard, newer CPU engine, GPU plugin (§8.5, D45) | equal S-parameters on boards of every EM type; fallback without a GPU — implemented |
 | M25 | Capacitor ESR and measured capacitors (`C` File) in circuit and EM; DC-block options of the matching tool (D47) | element with a file equals the same R-L-C; circuit vs EM no worse than for plain values — implemented, §6.5 |
+| M26 | Measured Touchstone data over the simulation, GUI and CLI (§10.1) | ports, impedances and formats against known networks — implemented |
+| M27 | RF calculator and LC matching on a live Smith chart (§20, D48) | published values, scikit-rf and GEM's own circuit simulation — implemented |
 | future PA1 | Nonlinear power transistors (§12.1): own harmonic-balance engine (linear network from GEM circuit / EM Touchstone at each harmonic, Newton on the device-port harmonics), device templates per technology (LDMOS VDMOS/MET-like + Rth; GaN Angelov + Rth, optional trap term; GaAs Angelov/Curtice), power sweeps, Pout / gain / DE / PAE / harmonics / AM-PM, ideal source/load-pull per harmonic with contours | HB matches ngspice long-transient steady state for the same model (community RD16HHF1 VDMOS model) |
 | future PA2 | Datasheet-calibrated models: staged fit (DC → C(V) → bias S-parameters → HB of the datasheet test fixture modelled in GEM, so its harmonic terminations are included); residuals, unconstrained parameters and prediction spread reported; synthetic-truth test (fit from a "datasheet" generated by a known model, compare load-pull away from the fitted points) | Synthetic-truth error quantified; RD16HHF1 bench amplifier (Pout, Id, η, harmonics) vs prediction |
 | future PA3 | Measurement-based extraction with the user's passive load-pull (10:1 VSWR tuner, variable gate/drain supplies): import of tuner/fixture S-parameters at f0/2f0/3f0 for de-embedding, multi-bias S-parameters, low-duty DC IV, load-pull tables; pre-matching fixture design for low-voltage parts (RD16HHF1 needs ≈ 14:1); fit with measured harmonic loads | Model from load-pull data predicts a held-back supply voltage / frequency |
@@ -2300,3 +2317,25 @@ and carries parts of it (D46). The id that ties
 a plugin to its openEMS is made anew for every build, so users cannot build one for the package: GPU runs need a source installation
 (README). Checked on the build machine, where the plugin's openEMS is the packaged one:
 V1 with the frozen program on `newcpu` and on the GPU equals the source version (§8.5).
+
+## 20. Calculators (M27, D48)
+### 20.1 RF calculator (`gem.synth.rfcalc`, `gem calc`, GUI Tools > RF calc)
+- **Level:** dBm, W, V rms / peak / pp, dBV, dBµV, A rms of a sine wave in a real Z0. **Reflection:** return loss, VSWR, |Γ|, mismatch loss,
+  reflected power; also from Z and Z0.
+- **Attenuators** between real Z1 and Z2: Pi, tee, bridged tee (Z1 = Z2), minimum-loss L pad. Attenuation and return losses are calculated from
+  the resistor values shown (nodal analysis), so the effect of E12 / E24 / E96 values is visible; share of the input power in each resistor.
+  The smallest attenuation between unequal impedances is 20 log(√r + √(r−1)), r = Z_high / Z_low.
+- **Resistive splitters:** star of n+1 resistors Z0 (n−1)/(n+1), loss 20 log n; delta of three resistors Z0 (2 outputs).
+- **LC match:** all networks of at most two L / C between complex load and source (shunt or series part at the load, both signs).
+
+### 20.2 LC matching on the Smith chart (`gem.synth.lcsmith`, `gem calc smith`, GUI Tools > LC / Smith)
+A ladder of series and shunt L, C from the port impedance (a constant or a 1-port Touchstone file) towards the target. The value of the active part is the
+one whose chart point is closest to the cursor, searched on a logarithmic grid of |X| from 10⁻³ to 10³ of the impedance before the part and
+refined between neighbours; this holds for lossy parts (Q of L and C, constant over frequency) too. With snapping, values within 0.045 of
+the cursor point are preferred where the path crosses the constant-R or constant-G circle of the target or its reactance / susceptance:
+from there one more part reaches the target. Plots: |S11| = |(Zin − Zt)/(Zin + Zt*)| and |S21|² = transducer gain between the port impedance and
+Zt*. Export: KiCad schematic with ideal parts (`Pkg=none`) when both impedances are real (PORT Z is real).
+
+Checks (tests): 0 dBm, 2:1 VSWR, 6 dB pads, 75 / 50 Ω pad (5.72 dB, 43.3 and 86.6 Ω) against published values; power balance of every pad;
+L match 200 → 50 Ω at 100 MHz (137.8 nH, 13.78 pF); response of a lossy four-part ladder equal to scikit-rf (1e-9); exported schematic simulated by GEM equal
+to scikit-rf (2e-4); lossless networks between complex impedances: |S11|² + |S21|² = 1.

@@ -21,6 +21,7 @@ import numpy as np
 from PySide6 import QtCore, QtWidgets
 
 from .. import host
+from .. import overlay as ovl
 from ..trace_colors import trace_color
 from ..units import Kind, UnitError, to_si
 from . import markers as mk
@@ -34,6 +35,7 @@ from .runner import Runner
 
 CONFIG = Path.home() / ".config" / "gem" / "gui.json"
 STYLES = {"circuit": "-", "EM": "--"}
+OVERLAY_STYLES = (":", "-.", (0, (5, 1, 1, 1, 1, 1)))            # measured data, in the order of the list
 PLOT_TABS = ("Magnitude", "Phase", "Smith", "Group delay")
 SUB_HINTS = {"Er": "at Fref", "H": "thickness", "T": "copper", "TanD": "at Fref", "Fref": "MSUBW only"}
 NO_MARKERS = "no markers: tick one on the Display page and enter a frequency, or click a plot"
@@ -49,6 +51,7 @@ class App(QtWidgets.QMainWindow):
         self.snap: Snapshot | None = None
         self.sch: Path | None = None
         self.results: dict = {}
+        self.overlays: list[tuple[ovl.Overlay, Var, Var]] = []      # data, shown, port order
         self.job: Job | None = None
         self.progress: Progress | None = None
         self.job_lines: list[str] = []
@@ -113,7 +116,9 @@ class App(QtWidgets.QMainWindow):
             ("Filter…", self.open_filter_wizard, "filter wizard"), ("Coupler…", self.open_coupler_wizard, "coupler wizard"),
             ("Antenna…", self.open_antenna_wizard, "antenna wizard"),
             ("Matching…", self.open_match, "transistor matching from load-pull data"),
-            ("TX line…", self.open_txline, "transmission line calculator"))]
+            ("TX line…", self.open_txline, "transmission line calculator"),
+            ("LC / Smith…", self.open_lcsmith, "LC matching on a live Smith chart"),
+            ("RF calc…", self.open_rfcalc, "dBm, VSWR, attenuators, splitters, LC match"))]
         run = qt.box(Combo(self.var_mode, MODES), self.btns["sim"], self.btn_stop, self.btns["check"], self.btns["layout"],
                      self.btns["mesh"], self.pbar, self.lbl_status, qt.label("Tools", muted=True), *tools, stretch=False)
         run.layout().setStretchFactor(self.lbl_status, 1)
@@ -191,6 +196,15 @@ class App(QtWidgets.QMainWindow):
         tr.wide(qt.box(check("circuit (solid)", self.var_show_c, self.redraw),
                        check("EM (dashed)", self.var_show_e, self.redraw), None,
                        button("Reload results", self.load_results), stretch=False))
+        ms = Group("Measured data (Touchstone)")
+        self.ovl_list = QtWidgets.QGridLayout()
+        self.ovl_list.setContentsMargins(0, 0, 0, 0)
+        self.ovl_list.setColumnStretch(0, 1)
+        holder = QtWidgets.QWidget()
+        holder.setLayout(self.ovl_list)
+        ms.wide(holder)
+        ms.wide(qt.box(button("Add file…", self.browse_overlay)))
+        self.lbl_ovl = ms.wide(qt.label("", muted=True, wrap=True))
         po = Group("Plot")
         self.var_unit, self.var_ymin, self.var_unwrap = Var("auto"), Var("-60"), Var(False)
         po.row("Frequency unit", Combo(self.var_unit, ("auto", "MHz", "GHz"), self.redraw))
@@ -222,7 +236,8 @@ class App(QtWidgets.QMainWindow):
         mf.wide(qt.box(check("Delta mode, reference", self.var_delta, self.markers_changed),
                        Combo(self.var_ref, [m.name for m in self.markers], self.markers_changed, width=3), None,
                        button("Clear", self.clear_markers), stretch=False))
-        return [tr, po, mf]
+        self._overlay_rows()
+        return [tr, ms, po, mf]
 
     # ---------------------------------------------------------------- results
     def _build_tabs(self):
@@ -278,6 +293,8 @@ class App(QtWidgets.QMainWindow):
         except FileNotFoundError as e:
             qt.error(self, "GEM", str(e))
             return
+        if sch != self.sch:
+            self.overlays = []                # measured data belong to one schematic
         self.sch = sch
         self.var_sch.set(str(sch))
         if not self.var_out.get().strip():
@@ -309,6 +326,7 @@ class App(QtWidgets.QMainWindow):
         warns = [str(x) for x in diags if x.level == "warning"]
         self.status(f"{d.name}: {len(d.elements)} elements, {len(d.ports)} ports, "
                     f"{len(errs)} error(s), {len(warns)} warning(s)")
+        self._restore_overlays()
         self._save_cfg()
         self.load_results()
         self.load_images()
@@ -577,12 +595,96 @@ class App(QtWidgets.QMainWindow):
         self._trace_boxes()
         self.redraw()
 
+    # ---- measured data
+    def browse_overlay(self):
+        p = qt.open_file(self, "Measured S-parameters", self._start_dir(), ovl.FILTER)
+        if p:
+            self.add_overlay(p)
+
+    def add_overlay(self, path, ports: str = "", shown: bool = True) -> bool:
+        try:
+            o = ovl.load(path, ports, [x[0].name for x in self.overlays] + list(STYLES))
+        except ovl.OverlayError as e:
+            qt.error(self, "GEM: measured data", str(e))
+            return False
+        self.overlays.append((o, Var(shown), Var(ports)))
+        self.log(f"measured data: {o.path} ({o.net.nports}-port, {len(o.net.f)} points, "
+                 f"{mk.ffmt(o.net.f[0])} to {mk.ffmt(o.net.f[-1])})", "info")
+        self._overlay_rows()
+        self._trace_boxes()
+        self.overlay_changed()
+        return True
+
+    def remove_overlay(self, k: int):
+        del self.overlays[k]
+        self._overlay_rows()
+        self._trace_boxes()
+        self.overlay_changed()
+
+    def overlay_changed(self):
+        for o, _, ports in self.overlays:
+            old, o.ports = o.ports, ports.get()
+            try:
+                o.port_list()
+            except ovl.OverlayError as e:
+                o.ports = old
+                ports.set(old)
+                qt.error(self, "GEM: measured data", str(e))
+        self._save_cfg()
+        self.redraw()
+
+    def _overlay_rows(self):
+        g = self.ovl_list
+        while g.count():
+            w = g.takeAt(0).widget()
+            w.setParent(None)
+            w.deleteLater()
+        if not self.overlays:
+            g.addWidget(qt.label("no file", muted=True), 0, 0)
+            return
+        for c, t in enumerate(("file", "port order")):
+            g.addWidget(qt.label(t, muted=True), 0, c)
+        for k, (o, on, ports) in enumerate(self.overlays):
+            b = check(o.name, on, self.overlay_changed)
+            b.setToolTip(str(o.path))
+            e = entry(ports, self.overlay_changed, width=8)
+            e.setPlaceholderText(",".join(str(i + 1) for i in range(o.net.nports)))
+            e.setToolTip("ports of the file in the order of the GEM ports, e.g. 2,1")
+            for c, w in enumerate((b, e, button("Remove", lambda k=k: self.remove_overlay(k)))):
+                g.addWidget(w, k + 1, c)
+
+    def _restore_overlays(self):
+        """Files that were shown with this schematic the last time."""
+        if self.overlays:
+            return
+        for path, ports, shown in self._load_cfg().get("overlays", {}).get(str(self.sch), []):
+            try:
+                o = ovl.load(path, ports, [x[0].name for x in self.overlays] + list(STYLES))
+            except ovl.OverlayError as e:
+                self.log(f"measured data: {e}", "warning")
+                continue
+            self.overlays.append((o, Var(shown), Var(ports)))
+        self._overlay_rows()
+
+    def _overlay_info(self, res: dict):
+        """Largest difference of the shown measurements to the shown simulations, for S11 and S21."""
+        lines = []
+        for o, on, _ in self.overlays:
+            for label in STYLES:
+                if on.get() and label in res and o.name in res:
+                    d = ovl.difference(res[o.name], res[label])
+                    t = ", ".join(f"{mk.tname(k)} {d[k]:.3f}" for k in ((0, 0), (1, 0)) if k in d)
+                    lines.append(f"{o.name} vs {label}: " + (f"max |ΔS| {t}" if t else "no common frequencies"))
+        self.lbl_ovl.setText("\n".join(lines))
+        self.lbl_ovl.setVisible(bool(lines))
+
     def _trace_boxes(self):
         while self.trace_grid.count():
             w = self.trace_grid.takeAt(0).widget()
             w.setParent(None)
             w.deleteLater()
-        n = max((net.nports for net in self.results.values()), default=0)
+        n = max((net.nports for net in self.results.values()), default=0) or \
+            max((len(o.port_list()) for o, *_ in self.overlays), default=0)
         self.lbl_traces.setVisible(not n)
         if not n:
             self.trace_vars = {}
@@ -601,10 +703,19 @@ class App(QtWidgets.QMainWindow):
             out["circuit"] = self.results["circuit"]
         if self.var_show_e.get() and "EM" in self.results:
             out["EM"] = self.results["EM"]
+        z0 = ovl.reference(self.results)
+        for o, on, _ in self.overlays:
+            if on.get():
+                out[o.name] = o.network(z0)
         return out
 
+    def _fmax(self) -> float:
+        """End of the frequency axis data: of the simulation, or of the measurement when there is none."""
+        nets = self.results.values() or [o.net for o, *_ in self.overlays]
+        return max((n.f[-1] for n in nets), default=1e9)
+
     def _unit(self):
-        fmax = max((n.f[-1] for n in self.results.values()), default=1e9)
+        fmax = self._fmax()
         u = self.var_unit.get()
         u = u if u != "auto" else ("GHz" if fmax >= 2e9 else "MHz")
         return u, {"MHz": 1e6, "GHz": 1e9}[u]
@@ -617,6 +728,9 @@ class App(QtWidgets.QMainWindow):
             ymin = float(self.var_ymin.get())
         except ValueError:
             ymin = -60.0
+        styles = dict(STYLES)
+        styles.update({o.name: OVERLAY_STYLES[k % len(OVERLAY_STYLES)] for k, (o, *_) in enumerate(self.overlays)})
+        self._overlay_info(res)
         for name, tab in self.tabs.items():
             fig = tab.fig
             fig.clear()
@@ -624,13 +738,15 @@ class App(QtWidgets.QMainWindow):
             if name == "Smith":
                 from .smith import draw_grid
                 draw_grid(ax, "#3f464c", "#7a828a")
-            for k, (label, net) in enumerate(res.items()):
+            for label, net in res.items():
+                if label not in STYLES and self.results:        # measured data: only the simulated range is drawn
+                    net = self._clip(net)
                 f = net.f / sc
                 for t in traces:
                     i, j = t
                     if i >= net.nports or j >= net.nports:
                         continue
-                    kw = dict(color=trace_color(i, j), ls=STYLES.get(label, "-"), lw=1.3,
+                    kw = dict(color=trace_color(i, j), ls=styles[label], lw=1.3 if label in STYLES else 1.7,
                               label=f"{mk.tname(t)} {label}" if len(res) > 1 else mk.tname(t))
                     s = net.s[:, i, j]
                     if name == "Magnitude":
@@ -657,6 +773,11 @@ class App(QtWidgets.QMainWindow):
             tab.tight()
             tab.canvas.draw_idle()
         self._readout()
+
+    def _clip(self, net):
+        lo, hi = min(n.f[0] for n in self.results.values()), max(n.f[-1] for n in self.results.values())
+        k = (net.f >= lo) & (net.f <= hi)
+        return net[np.flatnonzero(k)[0]:np.flatnonzero(k)[-1] + 1] if k.any() and not k.all() else net
 
     def _draw_markers(self, tab: str, ax, res: dict, sc: float):
         delta, ref = self.var_delta.get(), self.var_ref.get()
@@ -720,7 +841,7 @@ class App(QtWidgets.QMainWindow):
 
     def on_plot_click(self, tab: str, e):
         t = self.tabs[tab]
-        if e.inaxes is None or t.busy_tool() or e.button != 1 or not self.results:
+        if e.inaxes is None or t.busy_tool() or e.button != 1 or not (self.results or self.overlays):
             return
         k = int(self.var_active.get()[1:]) - 1
         if tab == "Smith":
@@ -793,6 +914,16 @@ class App(QtWidgets.QMainWindow):
         from .txline import TxLineWindow
         self._tool("txline", lambda: TxLineWindow(self._wizard_hooks()[0]))
 
+    def open_lcsmith(self, ladder=None):
+        from .lcsmith import LcSmithWindow
+        if ladder is not None and "lcsmith" in self.tools:
+            self.tools.pop("lcsmith").close()              # opened with a network: a new window
+        self._tool("lcsmith", lambda: LcSmithWindow(ladder))
+
+    def open_rfcalc(self):
+        from .rfcalc import RfCalcWindow
+        self._tool("rfcalc", lambda: RfCalcWindow(self.open_lcsmith))
+
     def _wizard_hooks(self):
         def get_sub():
             if self.snap is None:
@@ -816,8 +947,13 @@ class App(QtWidgets.QMainWindow):
     def _save_cfg(self):
         try:
             CONFIG.parent.mkdir(parents=True, exist_ok=True)
+            ov = self._load_cfg().get("overlays", {})
+            if self.sch is not None:
+                ov.pop(str(self.sch), None)
+                if self.overlays:
+                    ov[str(self.sch)] = [[str(o.path), o.ports, bool(on.get())] for o, on, _ in self.overlays]
             CONFIG.write_text(json.dumps({"schematic": self.var_sch.get(), "out": self.var_out.get(),
-                                          "mode": self.var_mode.get(),
+                                          "mode": self.var_mode.get(), "overlays": dict(list(ov.items())[-30:]),
                                           "window": bytes(self.saveGeometry().toBase64()).decode()}, indent=1))
         except OSError:
             pass

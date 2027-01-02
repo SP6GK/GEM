@@ -275,7 +275,21 @@ def cmd_sim(args) -> int:
             return 1
         results["EM"] = net
     from .results import plot, plot_substrates
+    from . import overlay as ovl
     title = f"{design.name} ({' vs '.join(results)})"
+    sims, z0 = dict(results), ovl.reference(results)
+    try:
+        for spec in args.measured or []:
+            path_, _, ports = spec.partition("@")
+            o = ovl.load(path_, ports, results)
+            results[o.name] = net = o.network(z0)
+            for label, ref in sims.items():
+                d = ovl.difference(net, ref)
+                print(f"{o.name} vs {label}: " + ("max |dS| " + ", ".join(f"S{i + 1}{j + 1} {v:.3f}" for (i, j), v in d.items())
+                                                  if d else "no common frequencies"))
+    except ovl.OverlayError as e:
+        print(f"gem: {e}")
+        return 1
     try:
         popts = plot_options_from_args(args)
         files = plot(results, out / "plots", title, show=not args.no_show, opts=popts)
@@ -631,6 +645,58 @@ def cmd_txline(args) -> int:
     return 0
 
 
+def cmd_calc(args) -> int:
+    """RF calculator (spec §20.1)."""
+    import math
+    from .synth import lcsmith as S
+    from .synth import rfcalc as R
+    from .units import Kind, UnitError, to_si
+    if args.what == "gui":
+        from .gui.rfcalc import run
+        return run()
+    if args.what == "smith":
+        from .gui.lcsmith import run
+        return run()
+    db = lambda v: "inf" if v == math.inf else f"{v:.3f}"                                             # noqa: E731
+    series = None if args.series == "exact" else args.series
+    try:
+        need = {"level": 1, "vswr": 1, "rl": 1, "pad": 1, "splitter": 0, "lmatch": 2}[args.what]
+        if len(args.values) != need:
+            raise R.CalcError(f"'{args.what}' takes {need} value(s)")
+        if args.what == "level":
+            text, unit = args.values[0].strip(), args.unit
+            if unit is None:
+                unit = next((u for u in ("dBm", "dBuV", "dBV", "Vrms", "Vpp", "Vp", "Irms", "W") if text.endswith(u)), "dBm")
+                text = text.removesuffix(unit)
+            for u, v in R.level(R.num(text), unit, args.z0).items():
+                print(f"{R.LEVEL_UNITS[u]:8s} " + (f"{round(v, 3) + 0.0:.3f}" if u.startswith("dB") else
+                                                   R.eng(v, {"W": "W", "Irms": "A"}.get(u, "V"))))
+        elif args.what in ("vswr", "rl"):
+            for u, v in R.mismatch(R.num(args.values[0]), "VSWR" if args.what == "vswr" else "RL").items():
+                print(f"{R.MATCH_UNITS[u]:22s} {v:.5g}")
+        elif args.what == "pad":
+            z2 = args.z2 or args.z0
+            p = R.pad(args.kind, 0.0 if args.kind == "l" else R.num(args.values[0]), args.z0, z2, series)
+            print(f"{R.PAD_KINDS[args.kind]}, {args.z0:g} to {z2:g} ohm: " + ", ".join(f"{k} {R.eng(v, 'Ω')}" for k, v in p.r.items()))
+            print(f"attenuation {p.loss_db:.3f} dB, return loss {db(p.rl1_db)} / {db(p.rl2_db)} dB")
+        elif args.what == "splitter":
+            s = R.splitter(args.n, args.z0, args.kind if args.kind == "delta" else "star", series)
+            print(f"{s.count} x {R.eng(s.r, 'Ω')} ({s.kind}), {s.loss_db:.2f} dB to each of {s.n} outputs, return loss {db(s.rl_db)} dB")
+        else:
+            zs, zl = (R.parse_z(t) for t in args.values)
+            f = to_si(args.f, Kind.FREQ)
+            for parts in R.l_match(zl, zs.conjugate(), f):
+                parts = [R.Part(p.how, p.kind, R.nearest(p.value, series)) for p in parts]
+                ld = S.Ladder(zl, zs.conjugate(), f, parts=parts)
+                print("from the source: " + (", ".join(f"{S.HOW[p.how]} {R.eng(p.value, 'H' if p.kind == 'L' else 'F')}"
+                                                       for p in parts[::-1]) or "already matched")
+                      + f"   (|S11| {20 * math.log10(max(abs(ld.mismatch(ld.nodes()[-1])), 1e-5)):.1f} dB, Q {R.l_q(zl, parts, f):.2f})")
+    except (R.CalcError, UnitError) as e:
+        print(f"gem calc: {e}", file=sys.stderr)
+        return 2
+    return 0
+
+
 def cmd_match(args) -> int:
     """Transistor matching networks from a datasheet load-pull table (spec §18)."""
     from .synth import loadpull as L
@@ -729,6 +795,8 @@ def main(argv: list[str] | None = None) -> int:
     sm.add_argument("--fast", action="store_true", help="EM smoke mode: coarse mesh, -20 dB end criterion (antennas -30 dB)")
     sm.add_argument("--show-mesh", action="store_true", help="also show the EM mesh preview window")
     pg = sm.add_argument_group("plots")
+    pg.add_argument("--measured", action="append", metavar="FILE[@PORTS]",
+                    help="overlay a Touchstone file, e.g. board.s2p or board.s2p@2,1 (port order); repeatable")
     pg.add_argument("--traces", help="S-parameters to plot, e.g. 'S11,S21,S32' or 'all' (default S_i1 and S22)")
     pg.add_argument("--plots", help="plot kinds: db,phase,smith,gd (default db,phase,smith)")
     pg.add_argument("--funit", choices=("auto", "MHz", "GHz"), help="frequency axis unit")
@@ -836,6 +904,18 @@ def main(argv: list[str] | None = None) -> int:
     tx.add_argument("--e", help="electrical length [deg] -> physical length")
     tx.add_argument("--l", help="physical length -> electrical length (phase shift)")
     tx.set_defaults(func=cmd_txline)
+    ca = sub.add_parser("calc", help="RF calculator: dBm/W/V, VSWR/return loss, attenuators, splitters, LC match")
+    ca.add_argument("what", choices=("level", "vswr", "rl", "pad", "splitter", "lmatch", "gui", "smith"),
+                    help="level 10dBm | vswr 1.5 | rl 20 | pad 6 | splitter | lmatch ZS ZL | gui | smith (live Smith chart)")
+    ca.add_argument("values", nargs="*", help="e.g. 10dBm, 632mVpp; impedances as 50 or 12.5-j8 (a leading minus: after --)")
+    ca.add_argument("--unit", choices=("dBm", "W", "Vrms", "Vp", "Vpp", "dBV", "dBuV", "Irms"), help="unit of the level")
+    ca.add_argument("--z0", type=float, default=50.0, help="impedance (pad: input)")
+    ca.add_argument("--z2", type=float, help="output impedance of the pad")
+    ca.add_argument("--kind", default="pi", choices=("pi", "tee", "bridged", "l", "star", "delta"), help="pad or splitter circuit")
+    ca.add_argument("--n", type=int, default=2, help="outputs of the splitter")
+    ca.add_argument("--series", default="exact", choices=("exact", "E12", "E24", "E96"), help="preferred values")
+    ca.add_argument("--f", default="1GHz", help="frequency of the LC match")
+    ca.set_defaults(func=cmd_calc)
     mt = sub.add_parser("match", help="transistor matching networks from datasheet load-pull data")
     mt.add_argument("--gui", action="store_true", help="open the tool window (Tools > Transistor matching)")
     mt.add_argument("--table", metavar="FILE", help="load-pull table: 'f ; Zs ; Zl [; P W ; G dB ; eff %%]' per line, "

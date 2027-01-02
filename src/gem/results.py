@@ -13,17 +13,23 @@ STYLES = ["-", "--", ":", "-."]
 
 
 def write_touchstone(net: rf.Network, path_stem: Path) -> Path:
-    """Write <stem>.sNp; returns the file path."""
+    """Write <stem>.sNp; returns the file path. Touchstone v1 has one reference impedance. When the ports differ (PORT Z, or
+    the measured port lines of an EM run with some ports excited), the S-values stay referenced to each port, and the
+    impedances are written as comments at every frequency (HFSS style, read by scikit-rf); R is that of port 1."""
     path_stem.parent.mkdir(parents=True, exist_ok=True)
     z0 = np.asarray(net.z0)
-    if not np.allclose(z0, z0.flat[0]):
-        # incomplete EM matrix (subset of ports excited): it stays referenced to the measured port-line
-        # impedances (cannot be renormalised with unknown entries); Touchstone v1 takes one reference,
-        # the mean is written (the per-port values differ by < 1 % for lines matched to the PORT Z)
-        net = net.copy()
-        net.z0 = np.full(z0.shape, float(np.mean(np.real(z0))))
-    net.write_touchstone(filename=path_stem.name, dir=str(path_stem.parent), skrf_comment=False)
-    return path_stem.with_suffix(f".s{net.nports}p")
+    same = np.allclose(z0, z0.flat[0])
+    net.write_touchstone(filename=path_stem.name, dir=str(path_stem.parent), skrf_comment=False, write_z0=not same)
+    path = path_stem.with_suffix(f".s{net.nports}p")
+    if not same:
+        z = np.real(z0).mean(axis=0)
+        head = ("! Reference impedance per port: " + ", ".join(f"P{k + 1} {v:.6g} Ohm" for k, v in enumerate(z))
+                + "\n! The R value below is that of port 1 only\n")
+        text = path.read_text().split("\n")
+        k = next(i for i, ln in enumerate(text) if ln.startswith("#"))
+        text[k] = f"{text[k].rstrip()} {z[0]:.6g}"
+        path.write_text(head + "\n".join(text))
+    return path
 
 
 @dataclass
@@ -95,6 +101,8 @@ def plot(results: dict[str, rf.Network], out_dir: Path, title: str, show: bool,
         for k, (label, net) in enumerate(results.items()):
             f = net.f / scale
             for i, j in tr:
+                if i >= net.nports or j >= net.nports:
+                    continue
                 name = f"S{i + 1}{j + 1}" + (f" {label}" if multi else "")
                 kw = dict(color=trace_color(i, j), ls=STYLES[k % len(STYLES)], lw=1.4)
                 s = net.s[:, i, j]
@@ -134,7 +142,7 @@ def plot(results: dict[str, rf.Network], out_dir: Path, title: str, show: bool,
         fig2, ax2 = plt.subplots(figsize=(7, 7))
         refl = sorted({i for i, j in tr if i == j}) or list(range(first.nports))
         for k, (label, net) in enumerate(results.items()):
-            for i in refl:
+            for i in (i for i in refl if i < net.nports):
                 net.plot_s_smith(m=i, n=i, ax=ax2, color=trace_color(i, i), ls=STYLES[k % len(STYLES)],
                                  label=f"S{i + 1}{i + 1}" + (f" {label}" if multi else ""), draw_labels=True)
         ax2.set_title(f"{title} — reflection")

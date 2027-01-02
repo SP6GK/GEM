@@ -13,8 +13,10 @@ Default band DC–3 GHz, simple cases checked to 6 GHz.
 - **Lines:** microstrip, stripline and other layer stacks, grounded coplanar waveguide with via fences, coupled lines.
 - **Circuit models** for bends, tees, steps, gaps, vias and stubs, many of them fitted to openEMS; wideband causal FR4 model.
 - **EM simulation** with openEMS: automatic mesh and ports, current and field maps with animation, antenna patterns.
-- **Design tools:** filters, dividers and couplers, antennas, transistor matching from load-pull data, a line calculator.
-  Each writes a normal KiCad schematic.
+- **Design tools:** filters, dividers and couplers, antennas, transistor matching from load-pull data. Each writes a normal KiCad
+  schematic.
+- **Calculators:** LC matching on a live Smith chart, line calculator, RF calculator (levels, VSWR, attenuators, splitters).
+- **Measurements:** Touchstone files of a real board in the same plots as the simulation.
 
 Everything works from the graphical interface (`gem gui`) and from the command line. The methods, the model sources and all
 comparisons between circuit and EM results are in the [design specification](docs/design-spec.md).
@@ -38,6 +40,10 @@ Interdigital bandpass filter on FR4 (example V17): circuit model (solid) and ope
 <tr>
 <td width="50%" valign="top"><a href="docs/images/gui_filter.png"><img src="docs/images/gui_filter.png" alt="Filter wizard, response" width="400"></a><br>Filter wizard: hairpin bandpass, ideal and with losses</td>
 <td width="50%" valign="top"><a href="docs/images/gui_filter_layout.png"><img src="docs/images/gui_filter_layout.png" alt="Filter wizard, layout" width="400"></a><br>The layout of the same filter</td>
+</tr>
+<tr>
+<td width="50%" valign="top"><a href="docs/images/gui_smith.png"><img src="docs/images/gui_smith.png" alt="LC matching on the Smith chart" width="400"></a><br>LC matching: the part value follows the cursor</td>
+<td width="50%" valign="top"><a href="docs/images/gui_rfcalc.png"><img src="docs/images/gui_rfcalc.png" alt="RF calculator" width="400"></a><br>RF calculator: attenuator with standard resistors</td>
 </tr>
 </table>
 
@@ -169,6 +175,11 @@ Layout or Mesh in the top bar. Tabs on the right show |S| dB, phase, Smith chart
 schematic, 3D fields, radiation patterns and the log. Traces and markers M1–M4 with max/min
 search and delta mode are on the *Display* page (click a plot to place the active marker).
 
+**Measured data:** *Display > Measured data > Add file…* puts Touchstone files of a real board into all plots and into the marker readout,
+and shows the largest difference to the simulation. *Port order* `2,1` swaps the ports of a file. The data are converted to the PORT
+impedances of the schematic. GEM remembers the files of each schematic. On the command line:
+`gem sim --both --measured board.s2p design.kicad_sch` (with port order: `board.s2p@2,1`).
+
 ## Filter wizard
 The **Filter…** button in the top bar (or `gem filter --gui`)
 designs distributed microstrip filters and writes them as a GEM schematic:
@@ -260,6 +271,26 @@ Power and gain are estimates from the table; GEM has no nonlinear simulation and
 **TX line…** in the top bar, or `gem txline`: width from impedance and back, length from phase, for microstrip, stripline and CPWG.
 ```
 gem txline --type microstrip --z0 50 --f 2GHz --e 90 --sub "Er=4.4, H=1.6mm"
+```
+
+## LC matching on the Smith chart
+**LC / Smith…** (or `gem calc smith`): enter the impedance of the port and the impedance to match to, and add a series or parallel L or C.
+Its value follows the cursor on the Smith chart; a click keeps it. The circuit and S11 / S21 over frequency follow at once. The value snaps
+to the circles from which the next part reaches the target. Values can also be typed, moved again or taken from E12 / E24, with a Q for L
+and C. The port impedance can come from a measured `.s1p` file, e.g. of an antenna. The network can be exported as a KiCad schematic when
+both impedances are real.
+
+## RF calculator
+**RF calc…** (or `gem calc gui`) calculates while you type:
+- dBm, W, V rms, V peak, V pp, dBV, dBµV and current in any Z0
+- return loss, VSWR, |Γ|, mismatch loss and reflected power, also from an impedance
+- Pi, tee and bridged-tee attenuators and minimum-loss pads, also between different impedances, with E12–E96 values and the power in
+  each resistor
+- resistive splitters (star with 2 to 16 outputs, delta)
+- all two-part LC matches between two complex impedances, with their response
+```
+gem calc level 632mVpp          gem calc vswr 1.5          gem calc rl 20
+gem calc pad 10 --series E24    gem calc splitter --n 3    gem calc lmatch 50 10-j5 --f 1GHz
 ```
 
 ## Overrides and plot options

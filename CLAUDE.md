@@ -103,6 +103,10 @@ tell the user.
   impedance, EM = fitted series R-L-C via `layout_params`). An element's `layout_params` may return `_notes` (list of texts): the placer reports them.
   Matching tool: `--dc-block/--dc-pkg/--dc-esr/--dc-esl`, `--dc-file`, `--no-dc-block`. A lossless 100 pF chip rings inside its EM model
   (1.92 GHz in V39/V40): give large capacitors an ESR.
+- Measured data (M26, spec §10.1): `gem.overlay`, CLI `--measured FILE[@PORTS]`, GUI Display > Measured data. `write_touchstone` keeps unequal PORT
+  impedances as comments (read by skrf): never write a mean reference again.
+- Calculators (M27, spec §20): `gem.synth.rfcalc` + `gem/gui/rfcalc.py` (CLI `gem calc`), LC matching on a live Smith chart `gem.synth.lcsmith` +
+  `gem/gui/lcsmith.py` (`Layer` = curves over a cached background; a full redraw is too slow for the mouse), drawings `gem/gui/circuit_view.py`.
 - The GPU plugin must not be committed, packaged or published (CUDA runtime inside, D46); `build/` is ignored by git.
 - `report.lossless()` keeps Er(f) of an MSUBW only for direct circuit calls; through a netlist the
   MSUBW is rebuilt from its text (TanD=0 -> no dispersion). Check wizard designs on an MSUB with Er(f0).
