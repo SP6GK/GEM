@@ -1,6 +1,6 @@
 # GEM — Design Specification
 
-Status: **version 0.1.0, release preparation** (2026-12-27); implemented milestones: §12. The README is the user's introduction.
+Status: **version 0.1.0, release preparation** (2027-01-02; the schematic editor is part of it, user decision); implemented milestones: §12. The README is the user's introduction.
 Working name **GEM** (package/CLI `gem`). Licence: **GPLv3**.
 
 ## 1. Goal

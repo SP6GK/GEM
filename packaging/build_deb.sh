@@ -73,9 +73,9 @@ Depends: libc6 (>= 2.35), libstdc++6 (>= 12), libgcc-s1, libglib2.0-0, libdbus-1
 Recommends: kicad (>= 8), poppler-utils
 Description: RF circuit and EM simulation from KiCad schematics
  GEM reads microstrip, stripline, grounded-CPW and printed-antenna circuits
- drawn in KiCad, simulates them as a circuit and with the openEMS FDTD solver,
- and includes design wizards for filters, couplers, antennas and transistor
- matching. Python and openEMS are included.
+ drawn in KiCad or in its own schematic editor, simulates them as a circuit
+ and with the openEMS FDTD solver, and includes design wizards for filters,
+ couplers, antennas and transistor matching. Python and openEMS are included.
  .
  The command is gem-rf (the name gem belongs to RubyGems).
 C
