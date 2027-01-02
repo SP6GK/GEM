@@ -53,7 +53,8 @@ tell the user.
   resonator arrays give `ideal_only`; `Implementation.mask_options` for mask-derived options. Search uses the ideal
   model, verification the GEM lossy model (user decisions D24). A full automatic bandpass search takes ~45 s.
 - S-parameter colours: always `gem.trace_colors.trace_color(i, j)` (fixed per trace, S11 blue, S21 orange; user
-  decision, spec §10), never by position in the list of visible traces.
+  decision, spec §10), never by position in the list of visible traces
+  (exception: a color the user picked for a measured file, line style then per S-parameter).
 - Coupler wizard (M15, spec §15): `gem.synth.coupler` (Wilkinson / branch-line / rat-race / coupled lines, trees,
   star), GUI `gem/gui/coupler_wizard.py`, CLI `.venv/bin/gem coupler --type … --f0 … [--coupling dB | -n N --weights]`.
   Designs are `chain.Chains` (rows joined by net labels, `GND` label = ground, multi-port `Board.ports`). Loops are
@@ -103,7 +104,7 @@ tell the user.
   impedance, EM = fitted series R-L-C via `layout_params`). An element's `layout_params` may return `_notes` (list of texts): the placer reports them.
   Matching tool: `--dc-block/--dc-pkg/--dc-esr/--dc-esl`, `--dc-file`, `--no-dc-block`. A lossless 100 pF chip rings inside its EM model
   (1.92 GHz in V39/V40): give large capacitors an ESR.
-- Measured data (M26, spec §10.1): `gem.overlay`, CLI `--measured FILE[@PORTS]`, GUI Display > Measured data. `write_touchstone` keeps unequal PORT
+- Measured data (M26, spec §10.1): `gem.overlay`, CLI `--measured FILE[@PORTS]`, GUI Display > Measured data (own color per file possible). `write_touchstone` keeps unequal PORT
   impedances as comments (read by skrf): never write a mean reference again.
 - Schematic editor (M28, spec §21): `gem.schematic` (`sexpr`, `document` with undo, `netlist` in-process connections, `palette`), no Qt; window
   `gem/gui/sch_editor.py`, `sch_canvas.py`, `live.py` (CLI `gem edit`). Items are never changed in place: `Document._edit(node)` first, `memo` caches by

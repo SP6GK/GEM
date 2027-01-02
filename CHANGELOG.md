@@ -1,7 +1,9 @@
 # Changelog
 
 ## Unreleased
-- Schematic editor for KiCad files: parts by category, wiring, one field per parameter, undo; tuning sliders with live response and layout
+- Schematic editor for KiCad files: parts by category, wiring, one field per parameter, undo; tuning sliders with live response and layout;
+  "Use in GEM" checks the schematic and generates the layout in the main window
+- Measured data: a colour of your choice for the traces of a file
 
 ## 0.1.0
 First public release.

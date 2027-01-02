@@ -96,10 +96,30 @@ def test_gui_overlay(gui, monkeypatch, tmp_path):
     app.overlays[0][2].set("7")
     app.overlay_changed()
     assert gui.shown == ["error"] and app.overlays[0][0].ports == "2,1"
+
+    from gem.trace_colors import trace_color
+    from PySide6 import QtWidgets
+    from gem.gui import qt
+    look = lambda: {ln.get_label(): (ln.get_color(), ln.get_linestyle()) for ln in app.tabs["Magnitude"].ax.lines}  # noqa: E731
+    was = look()
+    assert was["S11 board"][0] == trace_color(0, 0) and was["S21 board"][0] == trace_color(1, 0)
+    assert app.add_overlay(p)                                                  # builds the rows again; the old buttons are gone
+    app.remove_overlay(1)
+    gui.app.sendPostedEvents(None, qt.QtCore.QEvent.DeferredDelete)            # as the event loop does
+    b = app.findChildren(qt.ColorButton)[-1]
+    b.choose("#ffe14a")
+    now = look()
+    assert now["S11 board"][0] == now["S21 board"][0] == "#ffe14a" and now["S11 board"][1] != now["S21 board"][1]
+    assert now["S11 circuit"] == was["S11 circuit"] and now["S21 circuit"] == was["S21 circuit"]
+    b.choose("")
+    assert look() == was
+    monkeypatch.setattr(QtWidgets.QColorDialog, "getColor", lambda *a: qt.QtGui.QColor("#123456"))
+    b._dialog()
+    assert look()["S22 board"][0] == "#123456"
     app.close()
     again = App(str(sch))
     assert gui.wait(lambda: again.snap is not None)
-    assert [(o.name, o.ports) for o, *_ in again.overlays] == [("board", "2,1")]
+    assert [(o.name, o.ports, c.get()) for o, _, _, c in again.overlays] == [("board", "2,1", "#123456")]
     again.remove_overlay(0)
     assert not again.overlays and not again._load_cfg()["overlays"]
     again.close()

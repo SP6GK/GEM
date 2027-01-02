@@ -290,3 +290,55 @@ def test_main_window_follows_the_editor(gui, tmp_path, monkeypatch):
     assert "12.5mm" in p.read_text()
     a.close()
     assert not e.isVisible()
+
+
+def test_use_in_gem_checks_and_makes_the_layout(gui, tmp_path, monkeypatch):
+    """Use in GEM: check, then layout; again without a change; stops at errors; not lost while a job runs."""
+    from gem.gui import app
+    monkeypatch.setattr(app, "CONFIG", tmp_path / "gui.json")
+    if shutil.which("kicad-cli") is None:
+        pytest.skip("kicad-cli not installed")
+    p = Path(shutil.copy(EXAMPLES / "V1_mlin50" / "V1_mlin50.kicad_sch", tmp_path))
+    a = app.App()
+    a.show()
+    gui.wait(lambda: not a.loading)
+    a.new_schematic()
+    e = a.tools["editor"]
+    assert e.load(p)
+    done = []
+    real = a._done
+    monkeypatch.setattr(a, "_done", lambda rc: (done.append((a.job.action, rc)), real(rc)))
+    idle = lambda n: lambda: len(done) >= n and not a.runner.busy and not a.loading                  # noqa: E731
+    out = tmp_path / "V1_mlin50.gem"
+
+    e.simulate()                                                # a schematic that the main window did not know
+    assert gui.wait(idle(2)) and done == [("check", 0), ("layout", 0)]
+    assert a.sch == p.resolve() and (out / "check.txt").is_file() and (out / "layout.png").is_file()
+    assert a.nb.currentWidget() is a.img_layout
+
+    line = lambda: next(s for s in e.doc.symbols if s.type == "MLIN")                                # noqa: E731
+    e.doc.set_param(line(), "L", "12.5mm")                      # a change: saved, loaded once, both jobs with the new value
+    e.canvas._done()
+    n = a.load_id
+    e.simulate()
+    assert gui.wait(idle(4)) and done[2:] == [("check", 0), ("layout", 0)] and a.load_id == n + 1
+    assert "L=12.5 mm" in (out / "check.txt").read_text()
+
+    e.simulate()                                                # no change: not loaded again
+    assert a.load_id == n + 1 and a.runner.busy
+    gui.shown.clear()
+    e.doc.set_param(line(), "L", "13mm")                        # while the job runs: told, and used the next time
+    e.canvas._done()
+    e.simulate()
+    assert gui.shown == ["info"]
+    assert gui.wait(idle(6)) and len(done) == 6
+    e.simulate()
+    assert gui.wait(idle(8)) and "L=13 mm" in (out / "check.txt").read_text()
+
+    gui.shown.clear()
+    e.doc.set_param(line(), "W", "0mm")                         # an error: reported, no layout
+    e.canvas._done()
+    e.simulate()
+    assert gui.wait(lambda: bool(gui.shown)) and gui.wait(lambda: not a.loading and not a.runner.busy)
+    assert gui.shown == ["error"] and a.nb.currentWidget() is a.txt_log and ("layout", 1) not in done
+    a.close()

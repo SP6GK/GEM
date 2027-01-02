@@ -22,7 +22,7 @@ from PySide6 import QtCore, QtWidgets
 
 from .. import host
 from .. import overlay as ovl
-from ..trace_colors import trace_color
+from ..trace_colors import trace_color, trace_index
 from ..units import Kind, UnitError, to_si
 from . import markers as mk
 from . import qt
@@ -35,7 +35,9 @@ from .runner import Runner
 
 CONFIG = Path.home() / ".config" / "gem" / "gui.json"
 STYLES = {"circuit": "-", "EM": "--"}
-OVERLAY_STYLES = (":", "-.", (0, (5, 1, 1, 1, 1, 1)))            # measured data, in the order of the list
+# Measured data: one style per file; a file with a color of its own has one style per S-parameter (S11, S21, S12, S22 differ)
+OVERLAY_STYLES = (":", "-.", (0, (5, 1, 1, 1, 1, 1)), (0, (1, 3)))
+JOBS_AFTER_EDIT = ("check", "layout")                            # "Use in GEM" in the schematic editor
 PLOT_TABS = ("Magnitude", "Phase", "Smith", "Group delay")
 SUB_HINTS = {"Er": "at Fref", "H": "thickness", "T": "copper", "TanD": "at Fref", "Fref": "MSUBW only"}
 NO_MARKERS = "no markers: tick one on the Display page and enter a frequency, or click a plot"
@@ -51,7 +53,7 @@ class App(QtWidgets.QMainWindow):
         self.snap: Snapshot | None = None
         self.sch: Path | None = None
         self.results: dict = {}
-        self.overlays: list[tuple[ovl.Overlay, Var, Var]] = []      # data, shown, port order
+        self.overlays: list[tuple[ovl.Overlay, Var, Var, Var]] = []      # data, shown, port order, color ("" = per trace)
         self.job: Job | None = None
         self.progress: Progress | None = None
         self.job_lines: list[str] = []
@@ -83,7 +85,10 @@ class App(QtWidgets.QMainWindow):
         self.var_out.set("" if initial else cfg.get("out", ""))
         if cfg.get("mode") in MODES:
             self.var_mode.set(cfg["mode"])
-        self.after_load: tuple[str | None, bool] = (None, False)     # job to start after loading, no message boxes
+        self.after_load: tuple[tuple[str, ...], bool] = ((), False)  # jobs to start after loading, no message boxes
+        self.load_id, self.loading, self.loaded_stamp = 0, False, None    # number of the latest load, state of the file it read
+        self.next_jobs: tuple[str, ...] = ()                         # jobs that follow the running one if it has no errors
+        self.held_warnings: list[str] = []                           # of the jobs before the last one, shown together
         self.timer = QtCore.QTimer(self, interval=150)
         self.timer.timeout.connect(self._poll)
         self.timer.start()
@@ -199,7 +204,7 @@ class App(QtWidgets.QMainWindow):
         tr.wide(qt.box(check("circuit (solid)", self.var_show_c, self.redraw),
                        check("EM (dashed)", self.var_show_e, self.redraw), None,
                        button("Reload results", self.load_results), stretch=False))
-        ms = Group("Measured data (Touchstone)")
+        ms = Group("Measured data (reference trace from .s2p)")
         self.ovl_list = QtWidgets.QGridLayout()
         self.ovl_list.setContentsMargins(0, 0, 0, 0)
         self.ovl_list.setColumnStretch(0, 1)
@@ -306,6 +311,8 @@ class App(QtWidgets.QMainWindow):
         self.log(f"=== load {sch}", "cmd")
         self.pbar.start()
         self.pbar.show()
+        self.load_id += 1
+        self.loading, self.loaded_stamp, n = True, self._stamp(), self.load_id
 
         def work():
             try:
@@ -313,11 +320,19 @@ class App(QtWidgets.QMainWindow):
                 from ..cli import load_design
                 d, diags = load_design(sch)
                 diags = diags + check_design(d)
-                self.q.put(("loaded", d, diags))
+                self.q.put(("loaded", n, d, diags))
             except Exception as e:           # noqa: BLE001 - shown to the user
-                self.q.put(("loaderr", f"{type(e).__name__}: {e}"))
+                self.q.put(("loaderr", n, f"{type(e).__name__}: {e}"))
         threading.Thread(target=work, daemon=True).start()
         self.render_schematic()
+
+    def _stamp(self):
+        """State of the schematic file, to see whether it was written since it was loaded."""
+        try:
+            st = self.sch.stat()
+            return st.st_mtime_ns, st.st_size
+        except OSError:
+            return None
 
     def _loaded(self, d, diags):
         self.pbar.hide()
@@ -333,12 +348,14 @@ class App(QtWidgets.QMainWindow):
         self._save_cfg()
         self.load_results()
         self.load_images()
-        (action, quiet), self.after_load = self.after_load, (None, False)
-        if action and not errs:
-            self.start_job(action)
-        elif quiet and not action:                   # saved by the editor, which shows the checks itself
+        (jobs, quiet), self.after_load = self.after_load, ((), False)
+        if jobs and not errs:
+            self.start_job(*jobs)
+        elif quiet and not jobs:                     # saved by the editor, which shows the checks itself
             return
         elif errs:
+            if jobs:
+                self.nb.setCurrentWidget(self.txt_log)
             qt.error(self, "GEM: schematic errors", "\n".join(errs[:20]))
         elif warns:
             qt.warning(self, "GEM: warnings", "\n".join(warns[:20]))
@@ -430,9 +447,13 @@ class App(QtWidgets.QMainWindow):
         return f
 
     # ---------------------------------------------------------------- jobs
-    def start_job(self, action: str):
+    def start_job(self, action: str, *then: str):
+        """Run one job; the jobs in `then` follow as long as there are no errors."""
         if self.runner.busy:
             return
+        follows, self.next_jobs = bool(self.next_jobs), ()
+        if not follows:
+            self.held_warnings = []
         if self.snap is None or self.sch is None:
             qt.info(self, "GEM", "Load a schematic first.")
             return
@@ -441,10 +462,10 @@ class App(QtWidgets.QMainWindow):
         except UnitError as e:
             qt.error(self, "GEM: invalid field", str(e))
             return
-        if self._unsaved_edits() and qt.ask(self, "GEM", "The schematic editor has changes that are not saved. Save them and use them "
+        if not follows and self._unsaved_edits() and qt.ask(self, "GEM", "The schematic editor has changes that are not saved. Save them and use them "
                                             "for this run?"):
             if self._unsaved_edits().save():             # loads the schematic again; the run starts when it is loaded
-                self.after_load = (action, True)
+                self.after_load = ((action, *then), True)
             return
         mode = MODES.get(self.var_mode.get(), "circuit")
         self.job = Job(action, self.sch, self.out_dir(), ov, mode=mode, fast=self.var_fast.get(),
@@ -465,6 +486,7 @@ class App(QtWidgets.QMainWindow):
         except (OSError, RuntimeError) as e:
             qt.error(self, "GEM", f"cannot start: {e}")
             return
+        self.next_jobs = then
         self.t_start = time.time()
         self._busy(True)
         if not self.progress.determinate:
@@ -504,6 +526,13 @@ class App(QtWidgets.QMainWindow):
         errs, warns = diagnostics(self.job_lines)
         if rc != 0 and not errs:
             errs = [ln for ln in self.job_lines[-12:]] or [f"exit code {rc}"]
+        warns = self.held_warnings = list(dict.fromkeys(self.held_warnings + warns))
+        if errs and self.next_jobs:
+            self.nb.setCurrentWidget(self.txt_log)
+        elif self.next_jobs:
+            self.start_job(*self.next_jobs)
+            return
+        self.next_jobs = ()
         if errs:
             qt.error(self, f"GEM: {job.action} errors", "\n".join(errs[:20]))
         elif warns:
@@ -530,12 +559,16 @@ class App(QtWidgets.QMainWindow):
             elif kind == "done":
                 self._done(msg[1])
             elif kind == "loaded":
-                self._loaded(msg[1], msg[2])
+                if msg[1] == self.load_id:           # else: loaded again in the meantime
+                    self.loading = False
+                    self._loaded(msg[2], msg[3])
             elif kind == "loaderr":
-                self.pbar.hide()
-                self.log(msg[1], "error")
-                self.status("load failed")
-                qt.error(self, "GEM: cannot load", msg[1])
+                if msg[1] == self.load_id:
+                    self.loading, self.after_load = False, ((), False)
+                    self.pbar.hide()
+                    self.log(msg[2], "error")
+                    self.status("load failed")
+                    qt.error(self, "GEM: cannot load", msg[2])
             elif kind == "schimg":
                 self.img_sch.load(msg[1])
             elif kind == "schimgerr":
@@ -614,13 +647,13 @@ class App(QtWidgets.QMainWindow):
         if p:
             self.add_overlay(p)
 
-    def add_overlay(self, path, ports: str = "", shown: bool = True) -> bool:
+    def add_overlay(self, path, ports: str = "", shown: bool = True, color: str = "") -> bool:
         try:
             o = ovl.load(path, ports, [x[0].name for x in self.overlays] + list(STYLES))
         except ovl.OverlayError as e:
             qt.error(self, "GEM: measured data", str(e))
             return False
-        self.overlays.append((o, Var(shown), Var(ports)))
+        self.overlays.append((o, Var(shown), Var(ports), Var(color)))
         self.log(f"measured data: {o.path} ({o.net.nports}-port, {len(o.net.f)} points, "
                  f"{mk.ffmt(o.net.f[0])} to {mk.ffmt(o.net.f[-1])})", "info")
         self._overlay_rows()
@@ -635,7 +668,7 @@ class App(QtWidgets.QMainWindow):
         self.overlay_changed()
 
     def overlay_changed(self):
-        for o, _, ports in self.overlays:
+        for o, _, ports, _ in self.overlays:
             old, o.ports = o.ports, ports.get()
             try:
                 o.port_list()
@@ -655,34 +688,35 @@ class App(QtWidgets.QMainWindow):
         if not self.overlays:
             g.addWidget(qt.label("no file", muted=True), 0, 0)
             return
-        for c, t in enumerate(("file", "port order")):
+        for c, t in enumerate(("file", "port order", "color")):
             g.addWidget(qt.label(t, muted=True), 0, c)
-        for k, (o, on, ports) in enumerate(self.overlays):
+        for k, (o, on, ports, color) in enumerate(self.overlays):
             b = check(o.name, on, self.overlay_changed)
             b.setToolTip(str(o.path))
             e = entry(ports, self.overlay_changed, width=8)
             e.setPlaceholderText(",".join(str(i + 1) for i in range(o.net.nports)))
             e.setToolTip("ports of the file in the order of the GEM ports, e.g. 2,1")
-            for c, w in enumerate((b, e, button("Remove", lambda k=k: self.remove_overlay(k)))):
+            cb = qt.ColorButton(color, self.overlay_changed, auto="as S-parameter", auto_colors=(trace_color(0, 0), trace_color(1, 0)))
+            for c, w in enumerate((b, e, cb, button("Remove", lambda k=k: self.remove_overlay(k)))):
                 g.addWidget(w, k + 1, c)
 
     def _restore_overlays(self):
         """Files that were shown with this schematic the last time."""
         if self.overlays:
             return
-        for path, ports, shown in self._load_cfg().get("overlays", {}).get(str(self.sch), []):
+        for path, ports, shown, *color in self._load_cfg().get("overlays", {}).get(str(self.sch), []):
             try:
                 o = ovl.load(path, ports, [x[0].name for x in self.overlays] + list(STYLES))
             except ovl.OverlayError as e:
                 self.log(f"measured data: {e}", "warning")
                 continue
-            self.overlays.append((o, Var(shown), Var(ports)))
+            self.overlays.append((o, Var(shown), Var(ports), Var(color[0] if color else "")))
         self._overlay_rows()
 
     def _overlay_info(self, res: dict):
         """Largest difference of the shown measurements to the shown simulations, for S11 and S21."""
         lines = []
-        for o, on, _ in self.overlays:
+        for o, on, *_ in self.overlays:
             for label in STYLES:
                 if on.get() and label in res and o.name in res:
                     d = ovl.difference(res[o.name], res[label])
@@ -717,7 +751,7 @@ class App(QtWidgets.QMainWindow):
         if self.var_show_e.get() and "EM" in self.results:
             out["EM"] = self.results["EM"]
         z0 = ovl.reference(self.results)
-        for o, on, _ in self.overlays:
+        for o, on, *_ in self.overlays:
             if on.get():
                 out[o.name] = o.network(z0)
         return out
@@ -743,6 +777,7 @@ class App(QtWidgets.QMainWindow):
             ymin = -60.0
         styles = dict(STYLES)
         styles.update({o.name: OVERLAY_STYLES[k % len(OVERLAY_STYLES)] for k, (o, *_) in enumerate(self.overlays)})
+        own = {o.name: color.get() for o, _, _, color in self.overlays if color.get()}
         self._overlay_info(res)
         for name, tab in self.tabs.items():
             fig = tab.fig
@@ -759,7 +794,8 @@ class App(QtWidgets.QMainWindow):
                     i, j = t
                     if i >= net.nports or j >= net.nports:
                         continue
-                    kw = dict(color=trace_color(i, j), ls=styles[label], lw=1.3 if label in STYLES else 1.7,
+                    ls = OVERLAY_STYLES[trace_index(i, j) % len(OVERLAY_STYLES)] if label in own else styles[label]
+                    kw = dict(color=own.get(label) or trace_color(i, j), ls=ls, lw=1.3 if label in STYLES else 1.7,
                               label=f"{mk.tname(t)} {label}" if len(res) > 1 else mk.tname(t))
                     s = net.s[:, i, j]
                     if name == "Magnitude":
@@ -925,14 +961,25 @@ class App(QtWidgets.QMainWindow):
     def _edited(self, path: Path):
         """The editor saved a file."""
         if self.sch is not None and path.resolve() == self.sch:
-            self.after_load = (None, True)
-            self.load()
+            if not self.runner.busy:                 # else the file is read again with "Use in GEM" or Load
+                self.after_load = ((), True)
+                self.load()
 
     def _use_edited(self, path: Path):
-        if self.sch is None or path.resolve() != self.sch:
-            self._open(str(path))
+        """The button "Use in GEM": show the schematic in this window, check it and generate the layout."""
         self.raise_()
         self.activateWindow()
+        if self.runner.busy:
+            qt.info(self, "GEM", "A job is running. Press \"Use in GEM\" again when it has finished.")
+            return
+        if self.sch is None or path.resolve() != self.sch:
+            self._open(str(path))
+        elif not self.loading and self.loaded_stamp != self._stamp():
+            self.load()
+        if self.loading:
+            self.after_load = (JOBS_AFTER_EDIT, True)
+        elif self.snap is not None:
+            self.start_job(*JOBS_AFTER_EDIT)
 
     def _unsaved_edits(self):
         """The editor window, if it has changes of the loaded schematic that are not saved."""
@@ -997,7 +1044,8 @@ class App(QtWidgets.QMainWindow):
             if self.sch is not None:
                 ov.pop(str(self.sch), None)
                 if self.overlays:
-                    ov[str(self.sch)] = [[str(o.path), o.ports, bool(on.get())] for o, on, _ in self.overlays]
+                    ov[str(self.sch)] = [[str(o.path), o.ports, bool(on.get()), color.get()]
+                                         for o, on, _, color in self.overlays]
             CONFIG.write_text(json.dumps({"schematic": self.var_sch.get(), "out": self.var_out.get(),
                                           "mode": self.var_mode.get(), "overlays": dict(list(ov.items())[-30:]),
                                           "window": bytes(self.saveGeometry().toBase64()).decode()}, indent=1))

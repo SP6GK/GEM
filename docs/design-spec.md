@@ -5,7 +5,7 @@ Working name **GEM** (package/CLI `gem`). Licence: **GPLv3**.
 
 ## 1. Goal
 
-An external tool (command line and GUI) that takes a **KiCad schematic** of a planar RF
+An external tool (command line and GUI) that takes a **KiCad schematic**, drawn in KiCad or in GEM's own editor (§21), of a planar RF
 circuit (microstrip, stripline, grounded coplanar waveguide, printed antennas) and:
 
 1. parses it into a front-end-independent **Design model**,
@@ -83,6 +83,9 @@ Multilayer stackups, stripline and grounded CPW were non-goals at first and came
 ## 3. Architecture
 
 ```
+ KiCad  or  GEM schematic editor (§21; its live results skip kicad-cli)
+     │
+     ▼
 .kicad_sch ──kicad-cli──► netlist XML ──► [import] ──► Design model (JSON-serialisable)
                                                            │
                          ┌─────────────────────────────────┼──────────────────────┐
@@ -204,6 +207,8 @@ below. The tool windows are arranged the same way. The logo is the window icon a
 Top bar and page "Simulation":
 - **Files:** schematic (`File…`, or `Folder…` = folder with one schematic or
   one named like the folder), output directory (blank: `<name>.gem`).
+- **Edit… / New…** (top bar): schematic editor (§21). When it saves the loaded schematic, the window loads it again. Its button *Use in GEM*
+  also runs Check and then Layout here, and shows the layout; errors stop the sequence and open the log.
 - **Frequency sweep:** Start/Stop and Points or Step, read from the SP
   symbol; circuit model set. Fields that differ from the schematic become
   overrides (`SP: Start=…, Stop=…, Points|Step=…`); "Reset" restores the
@@ -1234,7 +1239,7 @@ same mesh rules, and fits a small equivalent circuit at the element's pins:
 **Trace colours** (user 2026-12-25): every S_ij has one fixed colour in all plots (GUI, PNG files, coupler
 wizard), independent of which traces are shown: **S11 blue, S21 orange**, S31 green, S41 red, S22 purple, S12 gold
 (`gem.trace_colors.trace_color`; same hues for the light PNG and the dark GUI background). Circuit and EM differ by
-line style only. All traces are distinct up to 4 ports, the default traces (S_i1, S22) up to 18. The filter wizard
+line style only; a measured file can have a colour of its own (§10.1). All traces are distinct up to 4 ports, the default traces (S_i1, S22) up to 18. The filter wizard
 compares models of the same trace, so there the colour stands for the model and |S11| is dotted.
 
 **Reference impedances in Touchstone files** (corrected with M26): the S-values refer to the PORT Z of each port. Touchstone v1 has one
@@ -1243,10 +1248,11 @@ by scikit-rf) and R is that of port 1. Before, the mean of the port impedances w
 
 ### 10.1 Measured data (M26, `gem.overlay`)
 Touchstone files shown with the circuit and EM curves: GUI page Display > Measured data, CLI `gem sim --measured FILE[@PORTS]`. Several files
-can be loaded, each with its line style; the trace colours stay (§10). `PORTS` / "port order" lists the ports of the file in the order of the
+can be loaded, each with its line style; the trace colours stay (§10) unless the user chooses a colour for the file in the GUI (user 2027-01-02):
+then all its traces have that colour and the line style tells the S-parameters apart. `PORTS` / "port order" lists the ports of the file in the order of the
 GEM ports (`2,1`; ports left out stay terminated with the reference of the file). The data are converted to the PORT impedances of the simulation. The file
 keeps its own frequency points; plots show the simulated range. Markers read measured curves like the others. Largest |ΔS11| and |ΔS21|
-to circuit and EM over the common frequencies are shown. The GUI remembers the files per schematic (`gui.json`). GEM does not
+to circuit and EM over the common frequencies are shown. The GUI remembers the files, port orders and colours per schematic (`gui.json`). GEM does not
 de-embed: the calibration planes of the measurement must be at the PORTs, or the fixture must be drawn in the schematic.
 
 ## 11. Validation (reference cases ≤ 3 GHz; V1–V3, V6, V7, V13 to 6 GHz since M8)
@@ -2369,6 +2375,10 @@ cross without a dot are not connected. This serves live results only; `gem sim` 
 - Every value in a Value string is a field of its own: click to edit, Tab to the next, arrow keys or Ctrl + wheel to step (Shift: fine). The panel on
   the right has one field per parameter with its default; with several parts of one type selected it changes all of them.
 - KiCad's keys: W, P, L, T, R, X, Y, M, Del, Ctrl+C/X/V/D/Z/Y. Texts are placed by KiCad's rules, so a drawing looks the same in both programs.
+
+- *Use in GEM* (user 2027-01-02): saves, loads the schematic in the main window, runs `gem check` and `gem layout` as child processes and shows the
+  layout. Warnings of both are shown once at the end; an error stops the sequence. An unchanged file that is already loaded is not loaded
+  again, so settings changed in the main window stay. While another job runs, the button only says so.
 
 ### 21.4 Live tuning
 After every change the circuit (model set of the SP symbol) and the layout are calculated in a worker thread that always takes the latest state:

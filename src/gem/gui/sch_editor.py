@@ -578,7 +578,7 @@ class SchEditor(QtWidgets.QWidget):
                        button("Delete", lambda: c("del"), tip="Del"), button("Fit", lambda: c("fit"), tip="Home"), None,
                        qt.check("Live simulation", self.live_on, lambda: self.update_live(fast=False)),
                        button("Open in KiCad", self.open_kicad, tip="save and open the schematic in KiCad"),
-                       *([button("Use in GEM", self.simulate, accent=True, tip="save and load it in the main window (EM, plots, layout export)")]
+                       *([button("Use in GEM", self.simulate, accent=True, tip="save, load in the main window, check and generate the layout")]
                          if self.on_simulate else []), stretch=False)
         self.side = qt.tab_widget()
         self.side.addTab(self.layout_view, "Layout")

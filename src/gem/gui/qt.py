@@ -148,7 +148,12 @@ class Var:
         if v != self._v:
             self._v = v
             for cb in list(self._cbs):
-                cb()
+                try:
+                    cb()
+                except RuntimeError as e:
+                    if "already deleted" not in str(e):
+                        raise
+                    self._cbs.remove(cb)            # its widget is gone (rows that were built again)
 
     def trace(self, cb: Callable[[], None]) -> None:
         self._cbs.append(cb)
@@ -263,6 +268,49 @@ def button(text: str, command, accent: bool = False, tip: str = "", width: int =
         w.setFixedWidth(width)
         w.setStyleSheet("padding: 3px 2px;")
     return w
+
+
+class ColorButton(QtWidgets.QPushButton):
+    """Color choice for a Var: "" = automatic, else "#rrggbb". A menu offers usual colors and the color dialog."""
+    COLORS = (("white", "#f2f4f5"), ("yellow", "#ffe14a"), ("lime", "#8cff5a"), ("cyan", "#5ff2ff"), ("magenta", "#ff4fd8"), ("red", "#ff3b30"))
+
+    def __init__(self, var: Var, on_change=None, auto: str = "automatic", auto_colors=(MUTED,)):
+        super().__init__()
+        self.var, self.on_change, self.auto_colors = var, on_change, auto_colors
+        self.setToolTip("trace color")
+        m = QtWidgets.QMenu(self)
+        m.addAction(self._icon(*auto_colors), auto, lambda: self.choose(""))
+        for name, c in self.COLORS:
+            m.addAction(self._icon(c), name, lambda c=c: self.choose(c))
+        m.addSeparator()
+        m.addAction("Other…", self._dialog)
+        self.setMenu(m)
+        self._show()
+        var.trace(self._show)
+
+    @staticmethod
+    def _icon(*colors) -> QtGui.QIcon:
+        pm = QtGui.QPixmap(28, 14)
+        p = QtGui.QPainter(pm)
+        for k, c in enumerate(colors):
+            p.fillRect(QtCore.QRectF(k * 28 / len(colors), 0, 28 / len(colors), 14), QtGui.QColor(c))
+        p.end()
+        return QtGui.QIcon(pm)
+
+    def _show(self):
+        self.setIconSize(QtCore.QSize(28, 14))
+        self.setIcon(self._icon(*([self.var.get()] if self.var.get() else self.auto_colors)))
+
+    def choose(self, color: str) -> None:
+        if color != self.var.get():
+            self.var.set(color)
+            if self.on_change:
+                self.on_change()
+
+    def _dialog(self):
+        c = QtWidgets.QColorDialog.getColor(QtGui.QColor(self.var.get() or self.COLORS[0][1]), self, "Trace color")
+        if c.isValid():
+            self.choose(c.name())
 
 
 def label(text: str = "", muted: bool = False, wrap: bool = False) -> QtWidgets.QLabel:

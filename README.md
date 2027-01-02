@@ -6,8 +6,8 @@
 
 ▶ [Watch the demonstration on YouTube](https://youtu.be/rNuVVgVvQyQ)
 
-Draw a planar RF circuit in KiCad or in GEM's own schematic editor, then simulate it as a circuit (seconds) and with the openEMS field solver (minutes) from
-the same schematic. GEM generates the layout, the mesh, S-parameters and plots, and a KiCad footprint of the result.
+Draw a planar RF circuit in KiCad or in GEM's own schematic editor ([which one?](#kicad-or-the-built-in-editor)), then simulate it as a
+circuit (seconds) and with the openEMS field solver (minutes) from the same schematic. GEM generates the layout, the mesh, S-parameters and plots, and a KiCad footprint of the result.
 Default band DC–3 GHz, simple cases checked to 6 GHz.
 
 - **Lines:** microstrip, stripline and other layer stacks, grounded coplanar waveguide with via fences, coupled lines.
@@ -15,8 +15,8 @@ Default band DC–3 GHz, simple cases checked to 6 GHz.
 - **EM simulation** with openEMS: automatic mesh and ports, current and field maps with animation, antenna patterns.
 - **Design tools:** filters, dividers and couplers, antennas, transistor matching from load-pull data. Each writes a normal KiCad
   schematic.
-- **Schematic editor** for KiCad files with live tuning: response and layout follow while you change a dimension.
-- **Calculators:** LC matching on a live Smith chart, line calculator, RF calculator (levels, VSWR, attenuators, splitters).
+- **[Schematic editor](#the-built-in-editor)** for KiCad files with live tuning: response and layout follow while you change a dimension.
+- **Calculators:** [LC matching on a live Smith chart](#lc-matching-on-the-smith-chart), line calculator, RF calculator (levels, VSWR, attenuators, splitters).
 - **Measurements:** Touchstone files of a real board in the same plots as the simulation.
 
 Everything works from the graphical interface (`gem gui`) and from the command line. The methods, the model sources and all
@@ -43,11 +43,8 @@ Interdigital bandpass filter on FR4 (example V17): circuit model (solid) and ope
 <td width="50%" valign="top"><a href="docs/images/gui_filter_layout.png"><img src="docs/images/gui_filter_layout.png" alt="Filter wizard, layout" width="400"></a><br>The layout of the same filter</td>
 </tr>
 <tr>
-<td width="50%" valign="top"><a href="docs/images/gui_smith.png"><img src="docs/images/gui_smith.png" alt="LC matching on the Smith chart" width="400"></a><br>LC matching: the part value follows the cursor</td>
-<td width="50%" valign="top"><a href="docs/images/gui_rfcalc.png"><img src="docs/images/gui_rfcalc.png" alt="RF calculator" width="400"></a><br>RF calculator: attenuator with standard resistors</td>
-</tr>
-<tr>
-<td colspan="2" valign="top"><a href="docs/images/gui_editor.png"><img src="docs/images/gui_editor.png" alt="Schematic editor" width="810"></a><br>Schematic editor: tuning an open stub with live response and layout (dashed: before)</td>
+<td width="50%" valign="top"><a href="docs/images/gui_editor.png"><img src="docs/images/gui_editor.png" alt="Schematic editor" width="400"></a><br><a href="#the-built-in-editor">Schematic editor</a> with live response and layout</td>
+<td width="50%" valign="top"><a href="docs/images/gui_smith_done.png"><img src="docs/images/gui_smith_done.png" alt="LC matching on the Smith chart" width="400"></a><br><a href="#lc-matching-on-the-smith-chart">LC matching</a> on a live Smith chart</td>
 </tr>
 </table>
 
@@ -60,7 +57,7 @@ sudo apt install ./gem-rf_0.1.0_amd64.deb      # remove: sudo apt remove gem-rf
 gem-rf gui
 ```
 The program is in the application menu as GEM. The command is `gem-rf`, because `gem` belongs to RubyGems; everything else
-below applies with `gem-rf` in place of `gem`. In KiCad, add `/usr/share/gem-rf/kicad/gem_rf.kicad_sym` to the symbol
+below applies with `gem-rf` in place of `gem`. To draw in KiCad, add `/usr/share/gem-rf/kicad/gem_rf.kicad_sym` to the symbol
 libraries as `gem_rf`. The examples are read-only in `/usr/share/gem-rf`; copy them together with the library:
 `cp -r /usr/share/gem-rf ~/gem-rf`.
 
@@ -70,11 +67,54 @@ libraries as `gem_rf`. The examples are read-only in `/usr/share/gem-rf`; copy t
    design tools; start with `.venv/bin/gem gui`.
 3. For EM simulation, build [openEMS](https://docs.openems.de) and install its Python packages `CSXCAD` and `openEMS` into the same
    `.venv`. GEM is tested with openEMS v0.37.0-87-gccb4472; the engines `newcpu` and `gpu` need such a recent version.
-4. In KiCad, add `kicad/gem_rf.kicad_sym` to the symbol library table as `gem_rf` (the examples already refer to it).
+4. To draw in KiCad, add `kicad/gem_rf.kicad_sym` to its symbol library table as `gem_rf` (the examples already refer to it).
 
 Tests: `.venv/bin/python -m pytest -q`. Debian package: `packaging/build_deb.sh` (→ `dist/`; needs openEMS in `.venv`, dpkg-deb, strip).
 
+## KiCad or the built-in editor
+GEM has one schematic format, the normal KiCad file (`.kicad_sch`). You can draw it in KiCad or in GEM's own editor, and change between the two
+at any time. Nothing has to be converted.
+
+<table>
+<tr>
+<td width="50%" valign="top"><a href="docs/images/sch_kicad.png"><img src="docs/images/sch_kicad.png" alt="Schematic drawn by KiCad" width="400"></a><br>Example V2 as KiCad draws it</td>
+<td width="50%" valign="top"><a href="docs/images/sch_gem.png"><img src="docs/images/sch_gem.png" alt="The same schematic in the GEM editor" width="400"></a><br>The same file in the GEM editor</td>
+</tr>
+</table>
+
+| | KiCad | Built-in editor |
+|---|---|---|
+| Start | open the schematic in KiCad, then load it in GEM | **Edit…** or **New…** in the top bar, or `gem edit [design.kicad_sch]` |
+| Setup | add the `gem_rf` symbol library once | none; the GEM parts are in a list by category |
+| Change a dimension | edit the Value text, e.g. `W=3.02mm, L=20mm` | click the single value, or use a field or a slider |
+| Result while you draw | none; press Run in GEM | circuit response, layout and checks follow every change |
+| Hierarchical sheets and buses | yes | no, such files are refused |
+| Good for | schematics with other electronics around the RF part, habits and libraries you already have | pure RF circuits, tuning dimensions, a quick start |
+
+Save in one program before you change the file in the other. If the file was changed by another program, GEM asks before it overwrites it.
+KiCad must be installed in both cases: GEM reads the saved file with `kicad-cli` when it simulates.
+
+### The built-in editor
+[![Schematic editor with live response and layout](docs/images/gui_editor.png)](docs/images/gui_editor.png)
+
+*Tuning an open stub: the curves and the layout follow the slider (dashed: before).*
+
+- Pick a part from the list on the left and click in the drawing. Click a pin to start a wire. `W` wire, `P` ground, `L` net label, `R` rotate, `X` / `Y`
+  mirror, `M` move, `Del` delete, `Ctrl+Z` undo.
+- Click a value next to a symbol to change only that value; `Tab` goes to the next one. *Ctrl* + mouse wheel over a value tunes it. The panel on the
+  right shows every parameter of the selected parts.
+- **Tune** next to a parameter gives a slider. The circuit response and the layout follow while you move it; *Keep as reference* leaves the present
+  curves dashed for comparison. Parts selected together (the two arms of a divider, for example) share one slider.
+- A click on copper in the layout selects the part in the schematic.
+- **Use in GEM** saves the file, loads it in the main window, checks it and generates the layout, which is then shown. From there, run the circuit
+  or EM simulation.
+
+[![Main window after Use in GEM: the checked schematic and its layout](docs/images/gui_layout.png)](docs/images/gui_layout.png)
+
+*The main window after* Use in GEM *(Wilkinson divider, example V12).*
+
 ## Drawing a circuit
+This applies to both editors.
 - Place an `MSUB` (substrate), optionally `SP` (sweep), and `PORT`s (`Num=1`, …).
   The PORT location is the reference plane.
 - For wideband work use `MSUBW` instead of `MSUB`: Er and TanD are given at
@@ -172,7 +212,7 @@ through ROCm, but this is not tested with GEM.
 ```
 gem gui [design.kicad_sch]
 ```
-Choose the schematic (file or folder) and the output folder, adjust the
+Choose the schematic (file or folder) or draw one with **New…**, set the output folder, adjust the
 sweep, substrate, EM and footprint settings (fields read from the schematic;
 changed ones are passed as overrides) in the column on the left, then Run, Check,
 Layout or Mesh in the top bar. Tabs on the right show |S| dB, phase, Smith chart, group delay, layout, mesh, the
@@ -180,23 +220,10 @@ schematic, 3D fields, radiation patterns and the log. Traces and markers M1–M4
 search and delta mode are on the *Display* page (click a plot to place the active marker).
 
 **Measured data:** *Display > Measured data > Add file…* puts Touchstone files of a real board into all plots and into the marker readout,
-and shows the largest difference to the simulation. *Port order* `2,1` swaps the ports of a file. The data are converted to the PORT
+and shows the largest difference to the simulation. *Port order* `2,1` swaps the ports of a file. *Color* gives the traces of a file one
+colour of your choice, and the line style then tells S11, S21 and the others apart; without it they have the colours of the S-parameters. The data are converted to the PORT
 impedances of the schematic. GEM remembers the files of each schematic. On the command line:
 `gem sim --both --measured board.s2p design.kicad_sch` (with port order: `board.s2p@2,1`).
-
-## Schematic editor
-**Edit…** and **New…** in the top bar, or `gem edit [design.kicad_sch]`. The editor reads and writes normal KiCad schematics: draw in KiCad, in GEM,
-or in both by turns.
-- Pick a part from the list on the left and click in the drawing. Click a pin to start a wire. `W` wire, `P` ground, `L` net label, `R` rotate, `X` / `Y`
-  mirror, `M` move, `Del` delete, `Ctrl+Z` undo.
-- Click a value next to a symbol to change only that value; `Tab` goes to the next one. *Ctrl* + mouse wheel over a value tunes it. The panel on the
-  right shows every parameter of the selected parts.
-- **Tune** next to a parameter gives a slider. The circuit response and the layout follow while you move it; *Keep as reference* leaves the present
-  curves dashed for comparison. Parts selected together (the two arms of a divider, for example) share one slider.
-- A click on copper in the layout selects the part in the schematic.
-- **Use in GEM** saves the file and loads it in the main window for EM simulation, plots and export.
-
-Schematics with hierarchical sheets or buses cannot be edited in GEM. Save in one program before you change the file in the other.
 
 ## Filter wizard
 The **Filter…** button in the top bar (or `gem filter --gui`)
@@ -292,14 +319,29 @@ gem txline --type microstrip --z0 50 --f 2GHz --e 90 --sub "Er=4.4, H=1.6mm"
 ```
 
 ## LC matching on the Smith chart
-**LC / Smith…** (or `gem calc smith`): enter the impedance of the port and the impedance to match to, and add a series or parallel L or C.
-Its value follows the cursor on the Smith chart; a click keeps it. The circuit and S11 / S21 over frequency follow at once. The value snaps
-to the circles from which the next part reaches the target. Values can also be typed, moved again or taken from E12 / E24, with a Q for L
-and C. The port impedance can come from a measured `.s1p` file, e.g. of an antenna. The network can be exported as a KiCad schematic when
-both impedances are real.
+**LC / Smith…** in the top bar, or `gem calc smith`: build a matching network part by part and see how each L or C moves the impedance.
+
+<table>
+<tr>
+<td width="50%" valign="top"><a href="docs/images/gui_smith.png"><img src="docs/images/gui_smith.png" alt="Smith chart tool, value follows the cursor" width="400"></a><br>The parallel C follows the cursor</td>
+<td width="50%" valign="top"><a href="docs/images/gui_smith_done.png"><img src="docs/images/gui_smith_done.png" alt="Smith chart tool, finished match" width="400"></a><br>The finished match, 10 − j20 Ω to 50 Ω at 1 GHz</td>
+</tr>
+</table>
+
+1. Enter the impedance of the port, the impedance to match to and the frequency. The port impedance can also come from a measured `.s1p` file,
+   e.g. of an antenna.
+2. Press *Series L*, *Series C*, *Parallel L* or *Parallel C* and move the cursor over the chart. The value follows the cursor; a click keeps it.
+   The circuit and S11 / S21 over frequency follow at once.
+3. Add parts until the path ends at the star. The value snaps to the circles from which the next part reaches the target.
+
+Values can be typed, moved again or taken from E12 / E24, and L and C can have a Q. The network can be exported as a KiCad schematic when both
+impedances are real.
 
 ## RF calculator
 **RF calc…** (or `gem calc gui`) calculates while you type:
+
+[<img src="docs/images/gui_rfcalc.png" alt="RF calculator: attenuator with standard resistors" width="600">](docs/images/gui_rfcalc.png)
+
 - dBm, W, V rms, V peak, V pp, dBV, dBµV and current in any Z0
 - return loss, VSWR, |Γ|, mismatch loss and reflected power, also from an impedance
 - Pi, tee and bridged-tee attenuators and minimum-loss pads, also between different impedances, with E12–E96 values and the power in
