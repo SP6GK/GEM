@@ -6,7 +6,7 @@
 
 ▶ [Watch the demonstration on YouTube](https://youtu.be/rNuVVgVvQyQ)
 
-Draw a planar RF circuit in KiCad, then simulate it as a circuit (seconds) and with the openEMS field solver (minutes) from
+Draw a planar RF circuit in KiCad or in GEM's own schematic editor, then simulate it as a circuit (seconds) and with the openEMS field solver (minutes) from
 the same schematic. GEM generates the layout, the mesh, S-parameters and plots, and a KiCad footprint of the result.
 Default band DC–3 GHz, simple cases checked to 6 GHz.
 
@@ -15,6 +15,7 @@ Default band DC–3 GHz, simple cases checked to 6 GHz.
 - **EM simulation** with openEMS: automatic mesh and ports, current and field maps with animation, antenna patterns.
 - **Design tools:** filters, dividers and couplers, antennas, transistor matching from load-pull data. Each writes a normal KiCad
   schematic.
+- **Schematic editor** for KiCad files with live tuning: response and layout follow while you change a dimension.
 - **Calculators:** LC matching on a live Smith chart, line calculator, RF calculator (levels, VSWR, attenuators, splitters).
 - **Measurements:** Touchstone files of a real board in the same plots as the simulation.
 
@@ -44,6 +45,9 @@ Interdigital bandpass filter on FR4 (example V17): circuit model (solid) and ope
 <tr>
 <td width="50%" valign="top"><a href="docs/images/gui_smith.png"><img src="docs/images/gui_smith.png" alt="LC matching on the Smith chart" width="400"></a><br>LC matching: the part value follows the cursor</td>
 <td width="50%" valign="top"><a href="docs/images/gui_rfcalc.png"><img src="docs/images/gui_rfcalc.png" alt="RF calculator" width="400"></a><br>RF calculator: attenuator with standard resistors</td>
+</tr>
+<tr>
+<td colspan="2" valign="top"><a href="docs/images/gui_editor.png"><img src="docs/images/gui_editor.png" alt="Schematic editor" width="810"></a><br>Schematic editor: tuning an open stub with live response and layout (dashed: before)</td>
 </tr>
 </table>
 
@@ -179,6 +183,20 @@ search and delta mode are on the *Display* page (click a plot to place the activ
 and shows the largest difference to the simulation. *Port order* `2,1` swaps the ports of a file. The data are converted to the PORT
 impedances of the schematic. GEM remembers the files of each schematic. On the command line:
 `gem sim --both --measured board.s2p design.kicad_sch` (with port order: `board.s2p@2,1`).
+
+## Schematic editor
+**Edit…** and **New…** in the top bar, or `gem edit [design.kicad_sch]`. The editor reads and writes normal KiCad schematics: draw in KiCad, in GEM,
+or in both by turns.
+- Pick a part from the list on the left and click in the drawing. Click a pin to start a wire. `W` wire, `P` ground, `L` net label, `R` rotate, `X` / `Y`
+  mirror, `M` move, `Del` delete, `Ctrl+Z` undo.
+- Click a value next to a symbol to change only that value; `Tab` goes to the next one. *Ctrl* + mouse wheel over a value tunes it. The panel on the
+  right shows every parameter of the selected parts.
+- **Tune** next to a parameter gives a slider. The circuit response and the layout follow while you move it; *Keep as reference* leaves the present
+  curves dashed for comparison. Parts selected together (the two arms of a divider, for example) share one slider.
+- A click on copper in the layout selects the part in the schematic.
+- **Use in GEM** saves the file and loads it in the main window for EM simulation, plots and export.
+
+Schematics with hierarchical sheets or buses cannot be edited in GEM. Save in one program before you change the file in the other.
 
 ## Filter wizard
 The **Filter…** button in the top bar (or `gem filter --gui`)

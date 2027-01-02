@@ -330,6 +330,11 @@ def cmd_gui(args) -> int:
     return run(args.input)
 
 
+def cmd_edit(args) -> int:
+    from .gui.sch_editor import run
+    return run(args.input)
+
+
 def cmd_list(args) -> int:
     """Element types and their parameters (for users and front ends)."""
     from .units import fmt as _fmt
@@ -814,6 +819,9 @@ def main(argv: list[str] | None = None) -> int:
     gu = sub.add_parser("gui", help="graphical front end (Qt)")
     gu.add_argument("input", nargs="?", help="schematic to open")
     gu.set_defaults(func=cmd_gui)
+    ed = sub.add_parser("edit", help="schematic editor with live tuning (reads and writes KiCad schematics)")
+    ed.add_argument("input", nargs="?", help="schematic to edit (default: a new one)")
+    ed.set_defaults(func=cmd_edit)
     fl = sub.add_parser("filter", help="filter wizard: synthesise a microstrip filter into a GEM schematic")
     fl.add_argument("--list", action="store_true", help="list implementations, options and approximations")
     fl.add_argument("--gui", action="store_true", help="open the wizard window (same as Tools > Filter wizard)")

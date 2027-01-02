@@ -83,6 +83,7 @@ class App(QtWidgets.QMainWindow):
         self.var_out.set("" if initial else cfg.get("out", ""))
         if cfg.get("mode") in MODES:
             self.var_mode.set(cfg["mode"])
+        self.after_load: tuple[str | None, bool] = (None, False)     # job to start after loading, no message boxes
         self.timer = QtCore.QTimer(self, interval=150)
         self.timer.timeout.connect(self._poll)
         self.timer.start()
@@ -100,6 +101,8 @@ class App(QtWidgets.QMainWindow):
         e_sch.returnPressed.connect(self.load)
         files = qt.box(qt.label("Schematic"), e_sch, button("File…", self.browse_sch),
                        button("Folder…", self.browse_sch_dir), button("Load", self.load),
+                       button("Edit…", self.open_editor, tip="schematic editor with live tuning"),
+                       button("New…", self.new_schematic, tip="draw a new schematic"),
                        qt.label("  Output"), e_out, button("Browse…", self.browse_out), stretch=False)
         files.layout().setStretchFactor(e_sch, 3)
         files.layout().setStretchFactor(e_out, 2)
@@ -330,7 +333,12 @@ class App(QtWidgets.QMainWindow):
         self._save_cfg()
         self.load_results()
         self.load_images()
-        if errs:
+        (action, quiet), self.after_load = self.after_load, (None, False)
+        if action and not errs:
+            self.start_job(action)
+        elif quiet and not action:                   # saved by the editor, which shows the checks itself
+            return
+        elif errs:
             qt.error(self, "GEM: schematic errors", "\n".join(errs[:20]))
         elif warns:
             qt.warning(self, "GEM: warnings", "\n".join(warns[:20]))
@@ -432,6 +440,11 @@ class App(QtWidgets.QMainWindow):
             ov = overrides(self.snap, self.gui_fields())
         except UnitError as e:
             qt.error(self, "GEM: invalid field", str(e))
+            return
+        if self._unsaved_edits() and qt.ask(self, "GEM", "The schematic editor has changes that are not saved. Save them and use them "
+                                            "for this run?"):
+            if self._unsaved_edits().save():             # loads the schematic again; the run starts when it is loaded
+                self.after_load = (action, True)
             return
         mode = MODES.get(self.var_mode.get(), "circuit")
         self.job = Job(action, self.sch, self.out_dir(), ov, mode=mode, fast=self.var_fast.get(),
@@ -894,6 +907,39 @@ class App(QtWidgets.QMainWindow):
     def _wizard(self, key: str, cls):
         self._tool(key, lambda: cls(*self._wizard_hooks(), start_dir=str(self.sch.parent.parent) if self.sch else ""))
 
+    def open_editor(self, new: bool = False):
+        """Schematic editor; it edits the loaded schematic, and this window follows when it is saved."""
+        from .sch_editor import SchEditor
+        path = None if new or self.sch is None or self.sch.suffix != ".kicad_sch" else self.sch
+        ed = self.tools.get("editor")
+        if ed is not None and ed.isVisible() and (new or path is not None and ed.doc.path != path):
+            if new:
+                ed.new()
+            elif ed.may_drop():
+                ed.load(path)
+        self._tool("editor", lambda: SchEditor(path, self._edited, self._use_edited, str(self.sch.parent.parent) if self.sch else ""))
+
+    def new_schematic(self):
+        self.open_editor(new=True)
+
+    def _edited(self, path: Path):
+        """The editor saved a file."""
+        if self.sch is not None and path.resolve() == self.sch:
+            self.after_load = (None, True)
+            self.load()
+
+    def _use_edited(self, path: Path):
+        if self.sch is None or path.resolve() != self.sch:
+            self._open(str(path))
+        self.raise_()
+        self.activateWindow()
+
+    def _unsaved_edits(self):
+        """The editor window, if it has changes of the loaded schematic that are not saved."""
+        ed = self.tools.get("editor")
+        ok = ed is not None and ed.isVisible() and ed.doc.dirty and ed.doc.path is not None and ed.doc.path.resolve() == self.sch
+        return ed if ok else None
+
     def open_filter_wizard(self):
         from .filter_wizard import FilterWizard
         self._wizard("filter", FilterWizard)
@@ -963,11 +1009,14 @@ class App(QtWidgets.QMainWindow):
             if not qt.ask(self, "GEM", "A job is running. Stop it and quit?"):
                 e.ignore()
                 return
+        for w in self.tools.values():
+            if not w.close():                            # the editor asks about unsaved changes
+                e.ignore()
+                return
+        if self.runner.busy:
             self.runner.stop()
         self.timer.stop()
         self.tab_fields.stop()
-        for w in self.tools.values():
-            w.close()
         self._save_cfg()
         super().closeEvent(e)
 

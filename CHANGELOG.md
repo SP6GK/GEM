@@ -1,5 +1,8 @@
 # Changelog
 
+## Unreleased
+- Schematic editor for KiCad files: parts by category, wiring, one field per parameter, undo; tuning sliders with live response and layout
+
 ## 0.1.0
 First public release.
 

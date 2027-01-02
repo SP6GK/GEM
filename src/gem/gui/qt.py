@@ -579,6 +579,35 @@ class Plot(QtWidgets.QWidget):
         self.canvas.draw_idle()
 
 
+class Layer:
+    """Curves drawn over a cached background, so that they can follow the mouse (a full redraw takes ~30 ms per figure)."""
+
+    def __init__(self, plot: "Plot"):
+        self.canvas, self.artists, self.back = plot.canvas, [], None
+        self.canvas.mpl_connect("draw_event", self._drawn)
+
+    def set(self, artists):
+        for a in artists:
+            a.set_animated(True)
+        self.artists, self.back = list(artists), None
+
+    def _drawn(self, _e):
+        self.back = self.canvas.copy_from_bbox(self.canvas.figure.bbox)
+        self._paint()
+
+    def _paint(self):
+        for a in self.artists:
+            self.canvas.figure.draw_artist(a)
+
+    def update(self):
+        if self.back is None:
+            self.canvas.draw_idle()
+            return
+        self.canvas.restore_region(self.back)
+        self._paint()
+        self.canvas.blit(self.canvas.figure.bbox)
+
+
 class _Picture(QtWidgets.QWidget):
     def __init__(self, view):
         super().__init__()

@@ -105,6 +105,9 @@ tell the user.
   (1.92 GHz in V39/V40): give large capacitors an ESR.
 - Measured data (M26, spec §10.1): `gem.overlay`, CLI `--measured FILE[@PORTS]`, GUI Display > Measured data. `write_touchstone` keeps unequal PORT
   impedances as comments (read by skrf): never write a mean reference again.
+- Schematic editor (M28, spec §21): `gem.schematic` (`sexpr`, `document` with undo, `netlist` in-process connections, `palette`), no Qt; window
+  `gem/gui/sch_editor.py`, `sch_canvas.py`, `live.py` (CLI `gem edit`). Items are never changed in place: `Document._edit(node)` first, `memo` caches by
+  item. After any change to editing or connections run `tests/test_schematic.py` (compares with kicad-cli) and `tests/test_sch_editor.py`.
 - Calculators (M27, spec §20): `gem.synth.rfcalc` + `gem/gui/rfcalc.py` (CLI `gem calc`), LC matching on a live Smith chart `gem.synth.lcsmith` +
   `gem/gui/lcsmith.py` (`Layer` = curves over a cached background; a full redraw is too slow for the mouse), drawings `gem/gui/circuit_view.py`.
 - The GPU plugin must not be committed, packaged or published (CUDA runtime inside, D46); `build/` is ignored by git.

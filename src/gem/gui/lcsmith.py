@@ -15,7 +15,7 @@ from ..trace_colors import trace_color
 from ..units import Kind, UnitError, to_si
 from . import qt
 from .circuit_view import CircuitView, Item
-from .qt import Combo, Group, Plot, TextBox, Var, button, check, entry
+from .qt import Combo, Group, Layer, Plot, TextBox, Var, button, check, entry
 from .smith import draw_grid
 
 PARTS = (("series", "L"), ("series", "C"), ("shunt", "L"), ("shunt", "C"))
@@ -24,35 +24,6 @@ SNAP = 0.045                                   # catch radius on the chart
 IDLE = ("Add a part, then move the cursor over the chart. Click a part in the circuit, or drag a point of the path, "
         "to change its value.")
 LIVE = "Move the cursor to set {}. Left click: keep the value. Right click or Esc: cancel."
-
-
-class Layer:
-    """Curves drawn over a cached background, so that they can follow the mouse (a full redraw takes ~30 ms per figure)."""
-
-    def __init__(self, plot: Plot):
-        self.canvas, self.artists, self.back = plot.canvas, [], None
-        self.canvas.mpl_connect("draw_event", self._drawn)
-
-    def set(self, artists):
-        for a in artists:
-            a.set_animated(True)
-        self.artists, self.back = list(artists), None
-
-    def _drawn(self, _e):
-        self.back = self.canvas.copy_from_bbox(self.canvas.figure.bbox)
-        self._paint()
-
-    def _paint(self):
-        for a in self.artists:
-            self.canvas.figure.draw_artist(a)
-
-    def update(self):
-        if self.back is None:
-            self.canvas.draw_idle()
-            return
-        self.canvas.restore_region(self.back)
-        self._paint()
-        self.canvas.blit(self.canvas.figure.bbox)
 
 
 class LcSmithWindow(QtWidgets.QWidget):
